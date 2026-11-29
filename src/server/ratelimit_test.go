@@ -4,11 +4,15 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/apimgr/countries/src/config"
+	"github.com/apimgr/countries/src/database"
+	"github.com/apimgr/countries/src/testutil"
 )
 
 func TestTorCircuitIdentityUsesOnlyTheLow32Bits(t *testing.T) {
@@ -28,14 +32,230 @@ func TestRequestClientIPDoesNotTreatULAAsTorOutsideTorListener(t *testing.T) {
 	}
 }
 
-func TestWeightedWindowCountsCurrentAndPreviousBuckets(t *testing.T) {
+func TestWeightedCounterUsesCurrentAndPreviousBuckets(t *testing.T) {
 	start := time.Unix(1000, 0)
-	events := []time.Time{start.Add(-9 * time.Second), start.Add(-time.Second), start.Add(2 * time.Second)}
-	if got := weightedWindowCount(events, start.Add(2*time.Second), 10*time.Second); got != 2.6 {
+	state := rateLimitWindow{count: 1, previous: 2, windowStart: start.Unix(), windowSecond: 10}
+	if got := weightedCounter(state, start.Add(2*time.Second), 10*time.Second); got != 2.6 {
 		t.Fatalf("weighted count at bucket start = %.2f, want 2.60", got)
 	}
-	if got := weightedWindowCount(events, start.Add(9*time.Second), 10*time.Second); got != 1.2 {
+	if got := weightedCounter(state, start.Add(9*time.Second), 10*time.Second); got != 1.2 {
 		t.Fatalf("weighted count near bucket end = %.2f, want 1.20", got)
+	}
+}
+
+func TestFixedWindowCounterAdvancesExactlyOneWindow(t *testing.T) {
+	limiter := &rateLimiter{}
+	state := rateLimitWindow{count: 7, previous: 3, windowStart: 100, windowSecond: 10}
+	state = limiter.advanceCounter(state, time.Unix(110, 0), 10*time.Second)
+	if state.count != 0 || state.previous != 7 || state.windowStart != 110 {
+		t.Fatalf("one-window advancement = %+v, want current=0 previous=7 start=110", state)
+	}
+	state.count = 2
+	state = limiter.advanceCounter(state, time.Unix(130, 0), 10*time.Second)
+	if state.count != 0 || state.previous != 0 || state.windowStart != 130 {
+		t.Fatalf("multi-window advancement = %+v, want both counts reset at 130", state)
+	}
+}
+
+func TestRateLimiterPersistsAndRestoresHMACCounterSnapshots(t *testing.T) {
+	db, err := database.Open(filepath.Join(testutil.TempDir(t), "rate-limits.db"))
+	if err != nil {
+		t.Fatalf("database.Open() error = %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	cfg := config.RateLimitConfig{
+		Read:        config.RateLimitRuleConfig{Requests: 5, Window: 10},
+		Write:       config.RateLimitRuleConfig{Requests: 5, Window: 10},
+		Health:      config.RateLimitRuleConfig{Requests: 5, Window: 10},
+		GlobalBurst: 20,
+	}
+	now := time.Now().UTC().Truncate(10 * time.Second).Add(2 * time.Second)
+	windowStart := now.Unix() - now.Unix()%10
+	first := newRateLimiter(cfg, db)
+	first.now = func() time.Time { return now }
+	legacyTimestamp := windowStart - 5
+	legacyKey := "hmac:" + first.identityClassKey("192.0.2.44", "read") + ":" + strconv.FormatInt(legacyTimestamp, 10) + "-1"
+	if _, err := db.Exec(`INSERT INTO rate_limits(key,count,prev_count,window_start,updated_at) VALUES(?,1,0,?,?)`, legacyKey, legacyTimestamp, legacyTimestamp); err != nil {
+		t.Fatalf("insert legacy event row: %v", err)
+	}
+	if allowed, _, err := first.allow(context.Background(), "192.0.2.44", "read", cfg.Read); err != nil || !allowed {
+		t.Fatalf("first request = (%v, %v), want allowed", allowed, err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("flush first limiter: %v", err)
+	}
+	key := "hmac:" + first.identityClassKey("192.0.2.44", "read")
+	var count, previous, start int64
+	if err := db.QueryRow(`SELECT count, prev_count, window_start FROM rate_limits WHERE key=?`, key).Scan(&count, &previous, &start); err != nil {
+		t.Fatalf("read persisted counter: %v", err)
+	}
+	if count != 1 || previous != 1 || start != windowStart || strings.Contains(key, "192.0.2.44") {
+		t.Fatalf("persisted snapshot=(%d,%d,%d), key=%q", count, previous, start, key)
+	}
+	var retainedLegacy int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM rate_limits WHERE key=?`, "legacy:"+legacyKey).Scan(&retainedLegacy); err != nil || retainedLegacy != 1 {
+		t.Fatalf("legacy event retention = (%d, %v), want one retained row", retainedLegacy, err)
+	}
+	second := newRateLimiter(cfg, db)
+	second.now = func() time.Time { return now }
+	if err := second.seedMemoryFromDatabase("192.0.2.44", "read", now); err != nil {
+		t.Fatalf("seed restored counter: %v", err)
+	}
+	state := second.windows[rateLimitKey{client: second.identityClassKey("192.0.2.44", "read"), class: "read"}]
+	if state.count != 1 || state.previous != 1 || state.windowStart != windowStart {
+		t.Fatalf("restored counter = %+v, want current=1 previous=1 start=%d", state, windowStart)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatalf("close second limiter: %v", err)
+	}
+}
+
+func TestRateLimiterFailsClosedWhenDatabaseSeedFails(t *testing.T) {
+	db, err := database.Open(filepath.Join(testutil.TempDir(t), "rate-limit-seed-failure.db"))
+	if err != nil {
+		t.Fatalf("database.Open() error = %v", err)
+	}
+	limiter := newRateLimiter(config.RateLimitConfig{
+		Read:        config.RateLimitRuleConfig{Requests: 5, Window: 60},
+		GlobalBurst: 20,
+	}, db)
+	if err := limiter.Close(); err != nil {
+		t.Fatalf("close limiter before database failure: %v", err)
+	}
+	if err := database.Close(db); err != nil {
+		t.Fatalf("close database: %v", err)
+	}
+	allowed, _, err := limiter.allow(context.Background(), "192.0.2.48", "read", limiter.config.Read)
+	if err == nil || allowed {
+		t.Fatalf("allow() with unavailable database = (%v, %v), want a closed failure", allowed, err)
+	}
+}
+
+func TestQueueRedisSnapshotKeepsNewestWindowState(t *testing.T) {
+	limiter := newRateLimiter(config.RateLimitConfig{
+		Read: config.RateLimitRuleConfig{Requests: 10, Window: 10},
+	})
+	client := "192.0.2.45"
+	newer := []interface{}{int64(8), int64(3), int64(200), int64(10)}
+	older := []interface{}{int64(2), int64(1), int64(190), int64(10)}
+	limiter.queueRedisSnapshot(client, "read", newer)
+	limiter.queueRedisSnapshot(client, "read", older)
+
+	key := "hmac:" + limiter.identityClassKey(client, "read")
+	got := limiter.pending[key]
+	if got.count != 8 || got.previous != 3 || got.windowStart != 200 {
+		t.Fatalf("pending snapshot after stale response = %+v, want count=8 previous=3 start=200", got)
+	}
+}
+
+func TestQueueRedisSnapshotDoesNotReplacePersistedState(t *testing.T) {
+	limiter := newRateLimiter(config.RateLimitConfig{
+		Read: config.RateLimitRuleConfig{Requests: 10, Window: 10},
+	})
+	client := "192.0.2.49"
+	key := "hmac:" + limiter.identityClassKey(client, "read")
+	limiter.persisted[key] = rateLimitSnapshot{
+		key: key, class: "read", count: 8, previous: 3, windowStart: 200, windowSecond: 10,
+	}
+	limiter.queueRedisSnapshot(client, "read", []interface{}{int64(2), int64(1), int64(190), int64(10)})
+	if len(limiter.pending) != 0 {
+		t.Fatalf("stale Redis snapshot was queued after persisted state: %+v", limiter.pending[key])
+	}
+
+	limiter.config.Read.Window = 20
+	limiter.queueRedisSnapshot(client, "read", []interface{}{int64(1), int64(0), int64(200), int64(20)})
+	if got := limiter.pending[key]; got.windowSecond != 20 {
+		t.Fatalf("snapshot for current configured window = %+v, want 20-second window", got)
+	}
+}
+
+func TestPruningExpiredCountersAlsoPrunesSeedMarkers(t *testing.T) {
+	limiter := newRateLimiter(config.RateLimitConfig{})
+	key := rateLimitKey{client: "hmac-digest", class: "read"}
+	limiter.windows[key] = rateLimitWindow{count: 1, windowStart: 1}
+	limiter.seeded[key] = true
+	limiter.mu.Lock()
+	limiter.pruneCountersLocked(time.Unix(48*60*60+2, 0))
+	limiter.mu.Unlock()
+	if _, exists := limiter.windows[key]; exists {
+		t.Fatal("expired rate-limit counter was retained")
+	}
+	if _, exists := limiter.seeded[key]; exists {
+		t.Fatal("seed marker remained after its counter was pruned")
+	}
+}
+
+func TestRateLimiterWindowChangeResetsPersistedCounterOnRestart(t *testing.T) {
+	db, err := database.Open(filepath.Join(testutil.TempDir(t), "rate-limit-window-change.db"))
+	if err != nil {
+		t.Fatalf("database.Open() error = %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	oldConfig := config.RateLimitConfig{
+		Read:        config.RateLimitRuleConfig{Requests: 10, Window: 10},
+		GlobalBurst: 20,
+	}
+	now := time.Unix(200, 0).UTC()
+	first := newRateLimiter(oldConfig, db)
+	first.now = func() time.Time { return now }
+	if allowed, _, err := first.allow(context.Background(), "192.0.2.46", "read", oldConfig.Read); err != nil || !allowed {
+		t.Fatalf("old-window request = (%v, %v), want allowed", allowed, err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("flush old-window limiter: %v", err)
+	}
+
+	newConfig := oldConfig
+	newConfig.Read.Window = 20
+	second := newRateLimiter(newConfig, db)
+	second.now = func() time.Time { return now }
+	if err := second.seedMemoryFromDatabase("192.0.2.46", "read", now); err != nil {
+		t.Fatalf("seed changed-window counter: %v", err)
+	}
+	state := second.windows[rateLimitKey{client: second.identityClassKey("192.0.2.46", "read"), class: "read"}]
+	if state.count != 0 || state.previous != 0 || state.windowSecond != 20 {
+		t.Fatalf("counter after window change = %+v, want reset counters and 20-second window", state)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatalf("flush new-window limiter: %v", err)
+	}
+	var count, previous, seconds int64
+	key := "hmac:" + second.identityClassKey("192.0.2.46", "read")
+	if err := db.QueryRow(`SELECT count, prev_count FROM rate_limits WHERE key=?`, key).Scan(&count, &previous); err != nil {
+		t.Fatalf("read new-window snapshot: %v", err)
+	}
+	var storedSeconds string
+	if err := db.QueryRow(`SELECT value FROM server_state WHERE key=?`, "rate_limit_window:"+key).Scan(&storedSeconds); err != nil {
+		t.Fatalf("read persisted counter window: %v", err)
+	}
+	seconds, err = strconv.ParseInt(storedSeconds, 10, 64)
+	if err != nil || count != 0 || previous != 0 || seconds != 20 {
+		t.Fatalf("persisted new-window snapshot = (%d,%d,%d), want (0,0,20); parse error=%v", count, previous, seconds, err)
+	}
+}
+
+func TestRateLimiterWindowChangeResetsMemoryCounterOnReload(t *testing.T) {
+	oldConfig := config.RateLimitConfig{
+		Read:        config.RateLimitRuleConfig{Requests: 10, Window: 10},
+		GlobalBurst: 20,
+	}
+	limiter := newRateLimiter(oldConfig)
+	now := time.Unix(200, 0).UTC()
+	limiter.now = func() time.Time { return now }
+	client := "192.0.2.47"
+	if allowed, _, err := limiter.allow(context.Background(), client, "read", oldConfig.Read); err != nil || !allowed {
+		t.Fatalf("old-window request = (%v, %v), want allowed", allowed, err)
+	}
+
+	newConfig := oldConfig
+	newConfig.Read.Window = 20
+	limiter.config = newConfig
+	if allowed, _, err := limiter.allow(context.Background(), client, "read", newConfig.Read); err != nil || !allowed {
+		t.Fatalf("new-window request = (%v, %v), want allowed", allowed, err)
+	}
+	state := limiter.windows[rateLimitKey{client: limiter.identityClassKey(client, "read"), class: "read"}]
+	if state.count != 1 || state.previous != 0 || state.windowSecond != 20 || state.windowStart != 200 {
+		t.Fatalf("counter after configuration reload = %+v, want current=1 previous=0 start=200 window=20s", state)
 	}
 }
 

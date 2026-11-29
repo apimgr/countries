@@ -520,6 +520,9 @@ func (s *Server) handleSecurityReport(w http.ResponseWriter, r *http.Request) {
 	}
 	clientIP := requestClientIP(r.RemoteAddr)
 	reportRule := s.config.Web.Reports
+	denied := false
+	backendFailed := false
+	maxRetry := 0
 	for _, limit := range []struct {
 		class    string
 		requests int
@@ -530,14 +533,27 @@ func (s *Server) handleSecurityReport(w http.ResponseWriter, r *http.Request) {
 	} {
 		allowed, retry, err := s.rateLimiter.recordClass(r.Context(), clientIP, limit.class, time.Now(), limit.requests, limit.window)
 		if err != nil {
-			writeRateLimitUnavailable(w)
-			return
+			backendFailed = true
+			continue
 		}
 		if !allowed {
-			w.Header().Set("Retry-After", retry)
-			w.WriteHeader(http.StatusTooManyRequests)
-			return
+			denied = true
+			if seconds, parseErr := strconv.Atoi(retry); parseErr == nil && seconds > maxRetry {
+				maxRetry = seconds
+			}
 		}
+	}
+	if backendFailed {
+		writeRateLimitUnavailable(w)
+		return
+	}
+	if denied {
+		if maxRetry < 1 {
+			maxRetry = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(maxRetry))
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
 	}
 	defer func() {
 		if err := r.Body.Close(); err != nil {

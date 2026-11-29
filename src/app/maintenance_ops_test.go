@@ -155,7 +155,7 @@ func TestMaintenanceComplianceReport(t *testing.T) {
 func TestMaintenanceSecurityReportLifecycle(t *testing.T) {
 	db, root := maintenanceTestDB(t)
 	created := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := db.Exec(`INSERT INTO security_reports (tracking_id, security_id, severity, component, status, body_enc, body_alg, credit_pref, token_hash, created_at, updated_at) VALUES (?, '', 'high', 'api\ncomponent', 'received', ?, 'pgp', 'anon', 'hash', ?, ?)`, "SR-TEST-1", []byte("encrypted"), created, created); err != nil {
+	if _, err := db.Exec(`INSERT INTO security_reports (tracking_id, security_id, id_window, severity, component, status, body_enc, body_alg, credit_pref, token_hash, created_at, updated_at) VALUES (?, '', 0, 'high', 'api\ncomponent', 'received', ?, 'pgp', 'anon', 'hash', ?, ?)`, "SR-TEST-1", []byte("encrypted"), created, created); err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.DefaultConfig()

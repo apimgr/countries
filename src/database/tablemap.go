@@ -8,7 +8,7 @@ var serverDatabaseIdentifiers = map[string]struct{}{
 	"api_tokens": {}, "app_secrets": {}, "audit_log": {}, "backups": {},
 	"captcha_challenges": {}, "config": {}, "config_meta": {}, "health_request_hours": {},
 	"health_request_stats": {}, "owners": {}, "pgp_keys": {}, "rate_limits": {},
-	"scheduler_history": {}, "scheduler_tasks": {}, "security_reports": {}, "security_thanks": {},
+	"scheduler_history": {}, "scheduler_tasks": {}, "security_reports": {}, "security_thanks": {}, "server_state": {},
 	"idx_api_tokens_active": {}, "idx_api_tokens_hash": {}, "idx_api_tokens_owner": {},
 	"idx_api_tokens_prefix": {}, "idx_api_tokens_primary": {}, "idx_api_tokens_token_hash": {},
 	"idx_audit_actor_ip": {}, "idx_audit_category": {}, "idx_audit_target": {},

@@ -63,13 +63,12 @@ func TestAllowlistMiddlewareMarksTrustedClientAndRateLimitBypasses(t *testing.T)
 	called := false
 	now := time.Now()
 	limiter := &rateLimiter{
-		config: config.RateLimitConfig{Read: config.RateLimitRuleConfig{Requests: 1, Window: 60}, GlobalBurst: 1},
-		windows: map[rateLimitKey]rateLimitWindow{
-			{client: "198.51.100.4", class: "read"}:   {events: []time.Time{now}},
-			{client: "198.51.100.4", class: "global"}: {events: []time.Time{now}},
-		},
-		now: func() time.Time { return now },
+		config:  config.RateLimitConfig{Read: config.RateLimitRuleConfig{Requests: 1, Window: 60}, GlobalBurst: 1},
+		windows: make(map[rateLimitKey]rateLimitWindow),
+		now:     func() time.Time { return now },
 	}
+	limiter.windows[rateLimitKey{client: limiter.identityClassKey("198.51.100.4", "read"), class: "read"}] = rateLimitWindow{count: 1, windowStart: fixedWindowStart(now, time.Minute), windowSecond: 60}
+	limiter.windows[rateLimitKey{client: limiter.identityClassKey("198.51.100.4", "global"), class: "global"}] = rateLimitWindow{count: 1, windowStart: fixedWindowStart(now, time.Minute), windowSecond: 60}
 	handler := server.allowlistMiddleware(limiter.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = isAllowlisted(r.Context())
 		w.WriteHeader(http.StatusNoContent)

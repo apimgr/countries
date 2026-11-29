@@ -121,7 +121,7 @@ func TestMCPAliasesListToolsAndCallInProcess(t *testing.T) {
 		t.Fatalf("country tool call response = %d %q, want Testland result", response.Code, response.Body.String())
 	}
 	for key, window := range s.rateLimiter.windows {
-		if key.class == "read" && len(window.events) != 0 {
+		if key.class == "read" && (window.count != 0 || window.previous != 0) {
 			t.Fatalf("MCP tool dispatch ran API middleware a second time: %+v", key)
 		}
 	}

@@ -8,6 +8,7 @@ func TestDatabaseIdentifier(t *testing.T) {
 	}{
 		{"sqlite", "api_tokens", "api_tokens"},
 		{"libsql", "api_tokens", "srv_api_tokens"},
+		{"libsql", "server_state", "srv_server_state"},
 		{"turso", "idx_api_tokens_hash", "srv_idx_api_tokens_hash"},
 		{"libsql", "srv_api_tokens", "srv_api_tokens"},
 		{"libsql", "token_hash", "token_hash"},

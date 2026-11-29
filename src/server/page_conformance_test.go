@@ -38,7 +38,7 @@ func TestRegisteredPagesConformToHTMLRules(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	statusToken := "page-conformance-status-token"
 	statusHash := sha256.Sum256([]byte(statusToken))
-	if _, err := db.Exec(`INSERT INTO security_reports(tracking_id,severity,component,body_enc,body_alg,token_hash) VALUES(?,?,?,?,?,?)`, "sec_0123456789abcdef", "high", "api", []byte("encrypted"), "aes-256-gcm", hex.EncodeToString(statusHash[:])); err != nil {
+	if _, err := db.Exec(`INSERT INTO security_reports(tracking_id,id_window,severity,component,body_enc,body_alg,token_hash) VALUES(?,0,?,?,?,?,?)`, "sec_0123456789abcdef", "high", "api", []byte("encrypted"), "aes-256-gcm", hex.EncodeToString(statusHash[:])); err != nil {
 		t.Fatalf("insert security report for rendered status page: %v", err)
 	}
 	server := New(service, cfg, "0.0.0.0", "8080", "test-version", "2024-01-01", "abc123", db)

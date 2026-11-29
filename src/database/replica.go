@@ -51,7 +51,7 @@ var replicaRegistry sync.Map
 var replicaTables = []string{
 	"owners", "api_tokens", "backups", "captcha_challenges", "config", "config_meta",
 	"health_request_hours", "health_request_stats", "pgp_keys", "scheduler_history", "scheduler_tasks",
-	"security_reports", "security_thanks",
+	"security_reports", "security_thanks", "server_state",
 }
 
 var replicaExcludedTables = []string{"app_secrets", "audit_log", "rate_limits"}
@@ -61,7 +61,7 @@ var replicaPrimaryKeys = map[string][]string{
 	"backups": {"id"}, "captcha_challenges": {"id"}, "config": {"key"}, "config_meta": {"id"},
 	"health_request_hours": {"hour"}, "health_request_stats": {"id"}, "pgp_keys": {"fingerprint"},
 	"scheduler_history": {"id"}, "scheduler_tasks": {"id"},
-	"security_reports": {"tracking_id"}, "security_thanks": {"tracking_id"},
+	"security_reports": {"tracking_id"}, "security_thanks": {"tracking_id"}, "server_state": {"key"},
 }
 
 func OpenReadReplica(path string, options ReplicaOptions) (*ReadReplica, error) {
@@ -352,7 +352,7 @@ func (replica *ReadReplica) Synchronize(ctx context.Context) error {
 	err = replica.store.Write(ctx, func(localTx *sql.Tx) error {
 		// Remove remote-deleted child rows before parents to respect the replica's
 		// foreign keys. A table is only changed when its primary-keyed contents differ.
-		for _, table := range []string{"api_tokens", "security_reports", "security_thanks", "scheduler_history", "scheduler_tasks", "owners", "backups", "captcha_challenges", "config", "config_meta", "health_request_hours", "health_request_stats", "pgp_keys"} {
+		for _, table := range []string{"api_tokens", "security_reports", "security_thanks", "server_state", "scheduler_history", "scheduler_tasks", "owners", "backups", "captcha_challenges", "config", "config_meta", "health_request_hours", "health_request_stats", "pgp_keys"} {
 			if err := reconcileReplicaTable(ctx, localTx, table, snapshots[table]); err != nil {
 				return err
 			}

@@ -239,7 +239,7 @@ func TestSecretRotationReencryptsStoredValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO security_reports (tracking_id, security_id, severity, component, status, body_enc, body_alg, contact_enc, token_hash) VALUES ('SR-AES', '', 'low', 'api', 'received', ?, 'aes-256-gcm', ?, 'hash'), ('SR-PGP', '', 'low', 'api', 'received', ?, 'pgp', ?, 'hash')`, bodyCiphertext, contactCiphertext, []byte("pgp protected"), contactCiphertext); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO security_reports (tracking_id, security_id, id_window, severity, component, status, body_enc, body_alg, contact_enc, token_hash) VALUES ('SR-AES', '', 0, 'low', 'api', 'received', ?, 'aes-256-gcm', ?, 'hash'), ('SR-PGP', '', 0, 'low', 'api', 'received', ?, 'pgp', ?, 'hash')`, bodyCiphertext, contactCiphertext, []byte("pgp protected"), contactCiphertext); err != nil {
 		t.Fatal(err)
 	}
 	if err := reencryptDatabaseValues(ctx, db, previous, current, "", time.Now().UTC()); err != nil {

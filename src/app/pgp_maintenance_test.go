@@ -39,7 +39,7 @@ func TestReencryptPGPReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO security_reports (tracking_id, severity, component, body_enc, body_alg, token_hash) VALUES (?, ?, ?, ?, 'pgp', ?)`, "sec_0123456789abcdef", "high", "api", ciphertext, "test-hash"); err != nil {
+	if _, err := db.Exec(`INSERT INTO security_reports (tracking_id, id_window, severity, component, body_enc, body_alg, token_hash) VALUES (?, 0, ?, ?, ?, 'pgp', ?)`, "sec_0123456789abcdef", "high", "api", ciphertext, "test-hash"); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Write(context.Background(), db, func(tx *sql.Tx) error {
@@ -83,10 +83,10 @@ func TestReencryptPGPReportsAbortsOnInvalidCiphertext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO security_reports (tracking_id, severity, component, body_enc, body_alg, token_hash) VALUES (?, ?, ?, ?, 'pgp', ?)`, "sec_aaaaaaaaaaaaaaaa", "high", "api", goodBody, "test-hash-1"); err != nil {
+	if _, err := db.Exec(`INSERT INTO security_reports (tracking_id, id_window, severity, component, body_enc, body_alg, token_hash) VALUES (?, 0, ?, ?, ?, 'pgp', ?)`, "sec_aaaaaaaaaaaaaaaa", "high", "api", goodBody, "test-hash-1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO security_reports (tracking_id, severity, component, body_enc, body_alg, token_hash) VALUES (?, ?, ?, ?, 'pgp', ?)`, "sec_zzzzzzzzzzzzzzzz", "high", "api", badBody, "test-hash-2"); err != nil {
+	if _, err := db.Exec(`INSERT INTO security_reports (tracking_id, id_window, severity, component, body_enc, body_alg, token_hash) VALUES (?, 0, ?, ?, ?, 'pgp', ?)`, "sec_zzzzzzzzzzzzzzzz", "high", "api", badBody, "test-hash-2"); err != nil {
 		t.Fatal(err)
 	}
 	conn, err := db.Conn(context.Background())

@@ -14,10 +14,10 @@ import (
 
 var schema = []string{
 	`CREATE TABLE IF NOT EXISTS app_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)`,
-	`CREATE TABLE IF NOT EXISTS server_state (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')))`,
+	`CREATE TABLE IF NOT EXISTS server_state (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
 	`CREATE TABLE IF NOT EXISTS captcha_challenges (id VARCHAR(32) PRIMARY KEY, answer_hash VARCHAR(64) NOT NULL, expires_at TIMESTAMP NOT NULL)`,
 	`CREATE INDEX IF NOT EXISTS idx_captcha_challenges_expires ON captcha_challenges(expires_at)`,
-	`CREATE TABLE IF NOT EXISTS security_reports (tracking_id VARCHAR(32) PRIMARY KEY, security_id VARCHAR(64) NOT NULL DEFAULT '', id_window BIGINT, severity VARCHAR(16) NOT NULL, component VARCHAR(255) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'received', body_enc BLOB NOT NULL, body_alg VARCHAR(16) NOT NULL, contact_enc BLOB, credit_pref VARCHAR(8) NOT NULL DEFAULT 'no', credit_name VARCHAR(100), researcher_comment TEXT NOT NULL DEFAULT '', disclosure_date DATE, cve_requested BOOLEAN NOT NULL DEFAULT FALSE, token_hash VARCHAR(64) NOT NULL, token_last_used DATE, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, closed_at TIMESTAMP)`,
+	`CREATE TABLE IF NOT EXISTS security_reports (tracking_id VARCHAR(32) PRIMARY KEY, security_id VARCHAR(64) NOT NULL DEFAULT '', id_window BIGINT NOT NULL, severity VARCHAR(16) NOT NULL, component VARCHAR(255) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'received', body_enc BLOB NOT NULL, body_alg VARCHAR(16) NOT NULL, contact_enc BLOB, credit_pref VARCHAR(8) NOT NULL DEFAULT 'no', credit_name VARCHAR(100), researcher_comment TEXT NOT NULL DEFAULT '', disclosure_date DATE, cve_requested BOOLEAN NOT NULL DEFAULT FALSE, token_hash VARCHAR(64) NOT NULL, token_last_used DATE, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, closed_at TIMESTAMP)`,
 	`CREATE INDEX IF NOT EXISTS idx_security_reports_status ON security_reports(status, created_at)`,
 	`CREATE TABLE IF NOT EXISTS security_thanks (tracking_id VARCHAR(32) PRIMARY KEY, credit VARCHAR(120) NOT NULL, severity VARCHAR(16) NOT NULL, disclosed_on DATE NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS pgp_keys (fingerprint CHAR(40) PRIMARY KEY, created_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL, last_rotated_at TIMESTAMP, keyservers_published TEXT NOT NULL DEFAULT '[]', revoked BOOLEAN NOT NULL DEFAULT FALSE)`,
@@ -28,7 +28,7 @@ var schema = []string{
 	`CREATE TRIGGER IF NOT EXISTS config_version_bump_update AFTER UPDATE ON config BEGIN UPDATE config_meta SET version = version + 1, updated_at = strftime('%s', 'now') WHERE id = 1; END`,
 	`CREATE TRIGGER IF NOT EXISTS config_version_bump_delete AFTER DELETE ON config BEGIN UPDATE config_meta SET version = version + 1, updated_at = strftime('%s', 'now') WHERE id = 1; END`,
 	`CREATE INDEX IF NOT EXISTS idx_config_key_prefix ON config(key)`,
-	`CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 1, window_start INTEGER NOT NULL DEFAULT (strftime('%s', 'now')), updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')))`,
+	`CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 1, prev_count INTEGER NOT NULL DEFAULT 0, window_start INTEGER NOT NULL DEFAULT (strftime('%s', 'now')), updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')))`,
 	`DELETE FROM rate_limits WHERE key LIKE 'ip:%' OR key LIKE 'token:%'`,
 	`CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start)`,
 	`CREATE TABLE IF NOT EXISTS health_request_stats (id INTEGER PRIMARY KEY CHECK (id = 1), requests_total INTEGER NOT NULL DEFAULT 0)`,
@@ -73,6 +73,9 @@ func EnsureSchema(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("initialize server database schema with statement %q: %w", statement, err)
 		}
 	}
+	if err := ensureRateLimitPreviousCount(ctx, db); err != nil {
+		return fmt.Errorf("migrate rate-limit counter schema: %w", err)
+	}
 	if err := ensureTokenOwner(ctx, db); err != nil {
 		return fmt.Errorf("migrate API token ownership schema: %w", err)
 	}
@@ -94,6 +97,20 @@ func EnsureSchema(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
+func ensureRateLimitPreviousCount(ctx context.Context, db *sql.DB) error {
+	exists, err := hasColumn(ctx, db, "rate_limits", "prev_count")
+	if err != nil || exists {
+		return err
+	}
+	if err := Write(ctx, db, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `ALTER TABLE rate_limits ADD COLUMN prev_count INTEGER NOT NULL DEFAULT 0`)
+		return err
+	}); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+		return err
+	}
+	return nil
+}
+
 func migrateSecurityReportWindows(ctx context.Context, db *sql.DB) error {
 	return Write(ctx, db, func(tx *sql.Tx) error {
 		exists, err := hasColumnTx(ctx, tx, "security_reports", "id_window")
@@ -106,7 +123,7 @@ func migrateSecurityReportWindows(ctx context.Context, db *sql.DB) error {
 			}
 		}
 		legacy, err := hasColumnTx(ctx, tx, "security_reports", "security_id")
-		if err != nil || !legacy {
+		if err != nil {
 			return err
 		}
 		var invalid int
@@ -116,17 +133,25 @@ func migrateSecurityReportWindows(ctx context.Context, db *sql.DB) error {
 		if invalid > 0 {
 			return fmt.Errorf("%d legacy report timestamps cannot be parsed as UTC", invalid)
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE security_reports SET id_window = CAST(strftime('%s', created_at) / 172800 AS INTEGER), security_id = '' WHERE id_window IS NULL`)
+		statement := `UPDATE security_reports SET id_window = CAST(strftime('%s', created_at) / 172800 AS INTEGER) WHERE id_window IS NULL`
+		if legacy {
+			statement = `UPDATE security_reports SET id_window = CAST(strftime('%s', created_at) / 172800 AS INTEGER), security_id = '' WHERE id_window IS NULL`
+		}
+		_, err = tx.ExecContext(ctx, statement)
 		return err
 	})
 }
 
-func hasColumnTx(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
+func hasColumnTx(ctx context.Context, tx *sql.Tx, table, column string) (found bool, err error) {
 	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
 	if err != nil {
 		return false, err
 	}
-	defer rows.Close()
+	defer func() {
+		if closeErr := rows.Close(); err == nil {
+			err = closeErr
+		}
+	}()
 	for rows.Next() {
 		var cid, notNull, primaryKey int
 		var name, typeName string
