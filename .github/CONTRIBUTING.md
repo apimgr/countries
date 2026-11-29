@@ -15,7 +15,7 @@ Before contributing, read [`AI.md`](../AI.md) and [`IDEA.md`](../IDEA.md). AI.md
 
 Use a focused branch and pull request. Explain the user-visible behavior, link related issues, and include the exact verification commands and results. Keep REST, GraphQL, OpenAPI, CLI, and web documentation synchronized. Do not include generated binaries, runtime data, secrets, or private keys.
 
-Protect the default `main` branch. Require pull requests, one approval, CODEOWNERS review, dismissal of stale approvals, and strict status checks for every required CI job. Keep force pushes and branch deletion disabled. Admin enforcement may remain off for emergency maintainer repairs; follow any bypass with a reviewed pull request.
+Protect the default `main` branch against force pushes and deletion. Require fork and bot pull requests to receive one approval, CODEOWNERS review, dismissal of stale approvals, and strict status checks for the required CI jobs. Keep admin enforcement off so maintainers and AI can push directly to `main` as specified in `AI.md`; those direct pushes do not require a follow-up pull request.
 
 ## Security issues
 
