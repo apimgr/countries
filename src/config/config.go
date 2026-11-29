@@ -1431,6 +1431,12 @@ func LoadConfigFromFile(path string) (*Config, error) {
 		if err != nil {
 			return cfg, fmt.Errorf("select default server port: %w", err)
 		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return cfg, fmt.Errorf("create configuration directory: %w", err)
+		}
+		if err := os.Chmod(filepath.Dir(path), 0o700); err != nil {
+			return cfg, fmt.Errorf("secure configuration directory: %w", err)
+		}
 		if err := Save(path, cfg); err != nil {
 			return cfg, fmt.Errorf("create default configuration: %w", err)
 		}

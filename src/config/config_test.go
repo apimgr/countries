@@ -413,6 +413,24 @@ func TestFirstRunPlacesCLIConfigInMaintenanceArea(t *testing.T) {
 	}
 }
 
+func TestFirstRunCreatesConfigurationDirectory(t *testing.T) {
+	configDir := filepath.Join(testutil.TempDir(t), "config", "countries")
+	configPath := filepath.Join(configDir, "server.yml")
+	if _, err := LoadConfigFromFile(configPath); err != nil {
+		t.Fatalf("LoadConfigFromFile() first run with missing directory: %v", err)
+	}
+	if _, err := os.Stat(configPath); err != nil {
+		t.Fatalf("stat first-run configuration: %v", err)
+	}
+	info, err := os.Stat(configDir)
+	if err != nil {
+		t.Fatalf("stat configuration directory: %v", err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("configuration directory mode = %o, want 0700", info.Mode().Perm())
+	}
+}
+
 func TestLoadHealthzRootAliasConfiguration(t *testing.T) {
 	path := filepath.Join(testutil.TempDir(t), "server.yml")
 	if err := os.WriteFile(path, []byte("server:\n  healthz:\n    root:\n      enabled: true\n"), 0o600); err != nil {
