@@ -44,6 +44,7 @@ type clientVersion struct {
 type clientDiscovery struct {
 	Versions   map[string]clientVersion `json:"cli_versions"`
 	MinVersion string                   `json:"cli_min_version"`
+	Version    string                   `json:"version"`
 	Data       json.RawMessage          `json:"data"`
 }
 
@@ -101,6 +102,14 @@ func checkAndApplyClientUpdateWithPrompt(serverURL, token, action string, auto, 
 	if len(discovery.Versions) == 0 && len(discovery.Data) > 0 {
 		if err := json.Unmarshal(discovery.Data, &discovery); err != nil {
 			return clientUpdateWrap(lang, "decode_data", err)
+		}
+	}
+	if cliMajor, cliOK := clientVersionMajor(Version); cliOK {
+		if serverMajor, serverOK := clientVersionMajor(discovery.Version); serverOK && cliMajor != serverMajor {
+			warning := i18n.TranslateFormat(lang, "client.update.server_major_mismatch", map[string]string{"cli": Version, "server": discovery.Version})
+			if _, err := fmt.Fprintln(stderr, warning); err != nil {
+				return err
+			}
 		}
 	}
 	key := runtime.GOOS + "-" + runtime.GOARCH
@@ -163,6 +172,23 @@ func checkAndApplyClientUpdateWithPrompt(serverURL, token, action string, auto, 
 		return clientUpdateWrap(lang, "restart", err)
 	}
 	return nil
+}
+
+func clientVersionMajor(version string) (string, bool) {
+	version = strings.TrimSpace(strings.TrimPrefix(version, "v"))
+	if version == "" || version == "dev" {
+		return "", false
+	}
+	major, _, ok := strings.Cut(version, ".")
+	if !ok || major == "" {
+		return "", false
+	}
+	for _, digit := range major {
+		if digit < '0' || digit > '9' {
+			return "", false
+		}
+	}
+	return major, true
 }
 
 func writePendingClientUpdateEvent(stderr io.Writer) error {

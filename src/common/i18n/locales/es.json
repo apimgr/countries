@@ -159,6 +159,7 @@
   "health.feature.tor": "Tor",
   "health.feature.i2p": "I2P",
   "health.feature.geoip": "GeoIP",
+  "health.feature.cache_fallback": "Backend de contadores no disponible",
   "health.feature.enabled": "habilitado",
   "health.feature.disabled": "deshabilitado",
   "health.overlay.disabled": "deshabilitado",
@@ -953,5 +954,12 @@
   "debug.gallery.cancel": "Cancelar",
   "debug.gallery.save": "Guardar",
   "debug.gallery.popover": "Ventana emergente",
-  "debug.gallery.popover_content": "Contenido de la ventana emergente"
+  "debug.gallery.popover_content": "Contenido de la ventana emergente",
+  "format.date": "02/01/2006",
+  "format.time": "15:04",
+  "format.datetime": "02/01/2006 15:04",
+  "format.am": "a. m.",
+  "format.pm": "p. m.",
+  "format.digits": "0123456789",
+  "client.update.server_major_mismatch": "Advertencia: las versiones principales del cliente {cli} y del servidor {server} son distintas."
 }

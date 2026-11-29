@@ -32,7 +32,7 @@ func TestRunRemoteCommands(t *testing.T) {
 		case "/api/v1/countries/TL":
 			_, _ = io.WriteString(w, `{"ok":true,"data":{"name":{"common":"Testland","official":"Republic of Testland"},"cca2":"TL","cca3":"TST","capital":["Testville"],"timezones":["Etc/UTC"],"latlng":[10,20]}}`)
 		case "/api/v1/countries/search":
-			if r.URL.Query().Get("q") != "Test land" {
+			if query := r.URL.Query().Get("q"); query != "Test land" && query != "list" {
 				t.Errorf("search query = %q", r.URL.Query().Get("q"))
 			}
 			_, _ = io.WriteString(w, `{"ok":true,"data":[{"name":{"common":"Testland","official":"Republic of Testland"},"cca2":"TL","capital":["Testville"]}]}`)
@@ -56,6 +56,7 @@ func TestRunRemoteCommands(t *testing.T) {
 		{"list", []string{"--server", server.URL, "--color=no", "list"}, "Testland"},
 		{"get", []string{"--server", server.URL, "--output=plain", "get", "tl"}, "Testland (TL)"},
 		{"search", []string{"--server", server.URL, "--output=json", "search", "Test", "land"}, "Testland"},
+		{"explicit command-name search", []string{"--server", server.URL, "--output=json", "--", "list"}, "Testland"},
 		{"nearest", []string{"--server", server.URL, "nearest", "10", "20"}, "Testland"},
 		{"nearby", []string{"--server", server.URL, "nearby", "10", "20", "100"}, "Testland"},
 		{"stats", []string{"--server", server.URL, "stats"}, "count"},
@@ -69,6 +70,24 @@ func TestRunRemoteCommands(t *testing.T) {
 				t.Fatalf("output = %q, want %q", stdout.String(), tc.want)
 			}
 		})
+	}
+}
+
+func TestClientVersionMajor(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		major   string
+		valid   bool
+	}{
+		{"1.2.3", "1", true},
+		{"v2.0.0-rc.1", "2", true},
+		{"dev", "", false},
+		{"invalid", "", false},
+	} {
+		major, valid := clientVersionMajor(tc.version)
+		if major != tc.major || valid != tc.valid {
+			t.Errorf("clientVersionMajor(%q) = (%q, %t), want (%q, %t)", tc.version, major, valid, tc.major, tc.valid)
+		}
 	}
 }
 

@@ -4,10 +4,14 @@ package i18n
 import (
 	"embed"
 	"encoding/json"
+	"net"
+	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/text/feature/plural"
 	xlanguage "golang.org/x/text/language"
@@ -136,6 +140,60 @@ func TranslateFormat(lang, key string, args map[string]string) string {
 		message = strings.ReplaceAll(message, "{"+name+"}", value)
 	}
 	return message
+}
+
+// FormatTime formats a timestamp using the request's locale and configured
+// timezone. Tor requests always use UTC to avoid disclosing a local timezone.
+func FormatTime(r *http.Request, value time.Time, lang string) string {
+	zone := strings.TrimSpace(os.Getenv("TZ"))
+	if zone == "" {
+		zone = "America/New_York"
+	}
+	if r != nil {
+		host := strings.ToLower(r.Host)
+		if parsedHost, _, err := net.SplitHostPort(host); err == nil {
+			host = parsedHost
+		}
+		if strings.HasSuffix(host, ".onion") || strings.HasSuffix(host, ".b32.i2p") {
+			zone = "UTC"
+		}
+	}
+	return FormatTimeInZone(value, lang, zone)
+}
+
+// FormatTimeInZone formats using the locale's date-time layout and an explicit
+// IANA timezone. Invalid locale or zone values fall back to English and UTC.
+func FormatTimeInZone(value time.Time, lang, zone string) string {
+	if _, ok := registeredLanguage(lang); !ok {
+		lang = "en"
+	}
+	location, err := time.LoadLocation(strings.TrimSpace(zone))
+	if err != nil {
+		location = time.UTC
+	}
+	layout := Translate(lang, "format.datetime")
+	if layout == "format.datetime" {
+		layout = "01/02/2006 3:04 PM"
+	}
+	localized := value.In(location)
+	formatted := localized.Format(layout)
+	if am, pm := Translate(lang, "format.am"), Translate(lang, "format.pm"); am != "format.am" && pm != "format.pm" {
+		formatted = strings.ReplaceAll(formatted, "AM", am)
+		formatted = strings.ReplaceAll(formatted, "PM", pm)
+	}
+	digits := Translate(lang, "format.digits")
+	if len([]rune(digits)) == 10 {
+		var b strings.Builder
+		for _, r := range formatted {
+			if r >= '0' && r <= '9' {
+				b.WriteRune([]rune(digits)[r-'0'])
+			} else {
+				b.WriteRune(r)
+			}
+		}
+		formatted = b.String()
+	}
+	return formatted
 }
 
 // TranslatePlural selects a localized plural message using CLDR categories.

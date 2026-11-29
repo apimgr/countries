@@ -893,7 +893,17 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 	ctx, cancel := context.WithCancel(serviceContext)
 	defer cancel()
 	var backgroundScheduler *backgroundscheduler.Scheduler
-	configWatcher := config.NewConfigWatcher(configPath, cfg, func(_, next *config.Config, restartSettings []string) {
+	configWatcher := config.NewConfigWatcher(configPath, cfg, func(previous, next *config.Config, restartSettings []string) {
+		changedKeys := append(config.ChangedConfigKeys(previous, next), restartSettings...)
+		sort.Strings(changedKeys)
+		uniqueKeys := changedKeys[:0]
+		for _, key := range changedKeys {
+			if len(uniqueKeys) == 0 || uniqueKeys[len(uniqueKeys)-1] != key {
+				uniqueKeys = append(uniqueKeys, key)
+			}
+		}
+		changedKeys = uniqueKeys
+		recordConfigAudit(logsDir, db, "config.file_changed", changedKeys, true)
 		*cfg = *next
 		if *baseURL != "" {
 			cfg.Server.BaseURL = *baseURL
@@ -941,6 +951,8 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 		}
 		srv.SetPendingRestart(len(restartSettings) > 0, restartSettings)
 		log.Println("Configuration hot-reloaded")
+	}, func(error) {
+		recordConfigAudit(logsDir, db, "config.reload_rejected", nil, false)
 	})
 	configWatcher.Start(ctx)
 	reasonChan := make(chan string, 1)
@@ -3230,7 +3242,7 @@ func restoreDatabaseIsEmpty(databasePath string) (bool, error) {
 		return false, fmt.Errorf("inspect current database: %w", err)
 	}
 	defer func() { _ = database.Close(db) }()
-	for _, table := range []string{"owners", "api_tokens", "app_secrets", "audit_log", "backups", "captcha_challenges", "config", "config_meta", "health_request_hours", "health_request_stats", "pgp_keys", "rate_limits", "scheduler_history", "scheduler_tasks", "security_reports", "security_thanks"} {
+	for _, table := range []string{"owners", "api_tokens", "app_secrets", "audit_log", "backups", "captcha_challenges", "config", "config_meta", "health_request_hours", "health_request_stats", "pgp_keys", "rate_limits", "scheduler_history", "scheduler_tasks", "security_reports", "security_thanks", "server_state"} {
 		var count int64
 		if err := db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM "+table).Scan(&count); err != nil {
 			return false, fmt.Errorf("inspect current database table %s: %w", table, err)

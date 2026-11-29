@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,7 +222,7 @@ func TestOpenCreatesContactAndSecurityReportTables(t *testing.T) {
 			t.Errorf("close database: %v", err)
 		}
 	})
-	for _, table := range []string{"app_secrets", "captcha_challenges", "security_reports", "security_thanks", "pgp_keys"} {
+	for _, table := range []string{"app_secrets", "server_state", "captcha_challenges", "security_reports", "security_thanks", "pgp_keys"} {
 		var count int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&count); err != nil {
 			t.Fatalf("lookup %s table: %v", table, err)
@@ -231,11 +232,11 @@ func TestOpenCreatesContactAndSecurityReportTables(t *testing.T) {
 		}
 	}
 	var windowColumnCount int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('security_reports') WHERE name = 'id_window' AND type = 'BIGINT' AND "notnull" = 1`).Scan(&windowColumnCount); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('security_reports') WHERE name = 'id_window' AND type = 'BIGINT' AND "notnull" = 0`).Scan(&windowColumnCount); err != nil {
 		t.Fatalf("inspect security report window column: %v", err)
 	}
 	if windowColumnCount != 1 {
-		t.Fatalf("security_reports.id_window canonical schema count = %d, want 1", windowColumnCount)
+		t.Fatalf("security_reports.id_window nullable schema count = %d, want 1", windowColumnCount)
 	}
 }
 
@@ -290,9 +291,6 @@ func TestOpenMigratesLegacySecurityReportWindowAndErasesIdentifier(t *testing.T)
 	if _, err := db.Exec(`INSERT INTO security_reports(tracking_id,security_id,severity,component,body_enc,body_alg,token_hash,created_at) VALUES(?,?,?,?,?,?,?,?)`, "sec_0123456789abcdef", "0123456789abcdef", "high", "api", []byte("ciphertext"), "aes-256-gcm", "token-hash", createdAt.Format(time.RFC3339)); err != nil {
 		t.Fatalf("insert legacy security report: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO security_reports(tracking_id,security_id,severity,component,body_enc,body_alg,token_hash,created_at) VALUES(?,?,?,?,?,?,?,?)`, "sec_fedcba9876543210", "fedcba9876543210", "medium", "legacy", []byte("ciphertext"), "aes-256-gcm", "token-hash-2", "not a timestamp"); err != nil {
-		t.Fatalf("insert malformed legacy security report: %v", err)
-	}
 	if _, err := db.Exec(`ALTER TABLE security_reports DROP COLUMN id_window`); err != nil {
 		t.Fatalf("prepare legacy schema fixture: %v", err)
 	}
@@ -316,12 +314,24 @@ func TestOpenMigratesLegacySecurityReportWindowAndErasesIdentifier(t *testing.T)
 	if storedIdentifier != "" {
 		t.Errorf("legacy security identifier remains stored: %q", storedIdentifier)
 	}
-	var fallbackWindow int64
-	var fallbackIdentifier string
-	if err := db.QueryRow(`SELECT id_window, security_id FROM security_reports WHERE tracking_id = ?`, "sec_fedcba9876543210").Scan(&fallbackWindow, &fallbackIdentifier); err != nil {
-		t.Fatalf("read malformed legacy report: %v", err)
+}
+
+func TestOpenRejectsUnparseableLegacySecurityReportWindow(t *testing.T) {
+	databasePath := filepath.Join(testutil.TempDir(t), "legacy-security-invalid.db")
+	db, err := Open(databasePath)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
 	}
-	if fallbackWindow != 0 || fallbackIdentifier != "" {
-		t.Errorf("malformed legacy report migration = (window=%d, id=%q), want (0, empty)", fallbackWindow, fallbackIdentifier)
+	if _, err := db.Exec(`INSERT INTO security_reports(tracking_id,security_id,severity,component,body_enc,body_alg,token_hash,created_at) VALUES(?,?,?,?,?,?,?,?)`, "sec_fedcba9876543210", "fedcba9876543210", "medium", "legacy", []byte("ciphertext"), "aes-256-gcm", "token-hash-2", "not a timestamp"); err != nil {
+		t.Fatalf("insert malformed legacy security report: %v", err)
+	}
+	if _, err := db.Exec(`ALTER TABLE security_reports DROP COLUMN id_window`); err != nil {
+		t.Fatalf("prepare legacy schema fixture: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(databasePath); err == nil || !strings.Contains(err.Error(), "cannot be parsed") {
+		t.Fatalf("Open() malformed legacy database error = %v, want unparseable timestamp error", err)
 	}
 }

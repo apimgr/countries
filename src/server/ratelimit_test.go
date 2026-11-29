@@ -28,6 +28,26 @@ func TestRequestClientIPDoesNotTreatULAAsTorOutsideTorListener(t *testing.T) {
 	}
 }
 
+func TestWeightedWindowCountsCurrentAndPreviousBuckets(t *testing.T) {
+	start := time.Unix(1000, 0)
+	events := []time.Time{start.Add(-9 * time.Second), start.Add(-time.Second), start.Add(2 * time.Second)}
+	if got := weightedWindowCount(events, start.Add(2*time.Second), 10*time.Second); got != 2.6 {
+		t.Fatalf("weighted count at bucket start = %.2f, want 2.60", got)
+	}
+	if got := weightedWindowCount(events, start.Add(9*time.Second), 10*time.Second); got != 1.2 {
+		t.Fatalf("weighted count near bucket end = %.2f, want 1.20", got)
+	}
+}
+
+func TestRateLimitIdentityUsesInstallationSecretAndEndpointClass(t *testing.T) {
+	first := &rateLimiter{secret: []byte("installation secret")}
+	second := &rateLimiter{secret: []byte("another installation secret")}
+	key := first.identityClassKey("192.0.2.1", "read")
+	if key == first.identityClassKey("192.0.2.1", "write") || key == second.identityClassKey("192.0.2.1", "read") || strings.Contains(key, "192.0.2.1") {
+		t.Fatalf("rate-limit identity key is not class- and installation-specific: %q", key)
+	}
+}
+
 func TestRateLimiterAppliesSlidingClassAndGlobalLimits(t *testing.T) {
 	now := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	limiter := newRateLimiter(config.RateLimitConfig{
@@ -50,7 +70,7 @@ func TestRateLimiterAppliesSlidingClassAndGlobalLimits(t *testing.T) {
 		t.Fatalf("separate client result = (%v, %q), want (true, empty)", allowed, retry)
 	}
 
-	now = now.Add(time.Minute)
+	now = now.Add(2 * time.Minute)
 	if allowed, retry, err := limiter.allow(context.Background(), "192.0.2.1", "read", config.RateLimitRuleConfig{Requests: 2, Window: 10}); err != nil || !allowed || retry != "" {
 		t.Fatalf("expired sliding window result = (%v, %q), want (true, empty)", allowed, retry)
 	}
@@ -75,8 +95,8 @@ func TestRateLimitMiddlewareReturnsCanonical429(t *testing.T) {
 	if recorder.Code != http.StatusTooManyRequests {
 		t.Fatalf("status = %d, want 429", recorder.Code)
 	}
-	if recorder.Header().Get("Retry-After") != "60" {
-		t.Fatalf("Retry-After = %q, want 60", recorder.Header().Get("Retry-After"))
+	if recorder.Header().Get("Retry-After") != "20" {
+		t.Fatalf("Retry-After = %q, want 20 seconds to the next fixed-window boundary", recorder.Header().Get("Retry-After"))
 	}
 	if !strings.Contains(recorder.Body.String(), `"error": "RATE_LIMITED"`) || strings.Contains(recorder.Body.String(), "retry_after") || !strings.HasSuffix(recorder.Body.String(), "\n") {
 		t.Fatalf("response body does not match canonical rate-limit error: %s", recorder.Body.String())

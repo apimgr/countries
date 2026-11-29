@@ -722,7 +722,7 @@ func TestLoadMetricsSecretsWinAndAreNotRewrittenToServerYML(t *testing.T) {
 
 func TestLoadReplacesInvalidRateLimitValues(t *testing.T) {
 	path := filepath.Join(testutil.TempDir(t), "server.yml")
-	contents := "server:\n  rate_limit:\n    read:\n      requests: 0\n      window: -1\n    global_burst: 0\n"
+	contents := "server:\n  rate_limit:\n    read:\n      requests: 0\n      window: -1\n    strict:\n      requests: 10\n      window: 86401\n    global_burst: 0\n"
 	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -731,7 +731,7 @@ func TestLoadReplacesInvalidRateLimitValues(t *testing.T) {
 		t.Fatalf("LoadConfigFromFile() error = %v", err)
 	}
 	defaults := DefaultConfig().Server.RateLimit
-	if cfg.Server.RateLimit.Read != defaults.Read || cfg.Server.RateLimit.GlobalBurst != defaults.GlobalBurst {
+	if cfg.Server.RateLimit.Read != defaults.Read || cfg.Server.RateLimit.Strict != defaults.Strict || cfg.Server.RateLimit.GlobalBurst != defaults.GlobalBurst {
 		t.Fatalf("invalid limits were not replaced by defaults: %+v", cfg.Server.RateLimit)
 	}
 }

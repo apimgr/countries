@@ -14,9 +14,10 @@ import (
 
 var schema = []string{
 	`CREATE TABLE IF NOT EXISTS app_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS server_state (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')))`,
 	`CREATE TABLE IF NOT EXISTS captcha_challenges (id VARCHAR(32) PRIMARY KEY, answer_hash VARCHAR(64) NOT NULL, expires_at TIMESTAMP NOT NULL)`,
 	`CREATE INDEX IF NOT EXISTS idx_captcha_challenges_expires ON captcha_challenges(expires_at)`,
-	`CREATE TABLE IF NOT EXISTS security_reports (tracking_id VARCHAR(32) PRIMARY KEY, security_id VARCHAR(64) NOT NULL DEFAULT '', id_window BIGINT NOT NULL DEFAULT 0, severity VARCHAR(16) NOT NULL, component VARCHAR(255) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'received', body_enc BLOB NOT NULL, body_alg VARCHAR(16) NOT NULL, contact_enc BLOB, credit_pref VARCHAR(8) NOT NULL DEFAULT 'no', credit_name VARCHAR(100), researcher_comment TEXT NOT NULL DEFAULT '', disclosure_date DATE, cve_requested BOOLEAN NOT NULL DEFAULT FALSE, token_hash VARCHAR(64) NOT NULL, token_last_used DATE, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, closed_at TIMESTAMP)`,
+	`CREATE TABLE IF NOT EXISTS security_reports (tracking_id VARCHAR(32) PRIMARY KEY, security_id VARCHAR(64) NOT NULL DEFAULT '', id_window BIGINT, severity VARCHAR(16) NOT NULL, component VARCHAR(255) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'received', body_enc BLOB NOT NULL, body_alg VARCHAR(16) NOT NULL, contact_enc BLOB, credit_pref VARCHAR(8) NOT NULL DEFAULT 'no', credit_name VARCHAR(100), researcher_comment TEXT NOT NULL DEFAULT '', disclosure_date DATE, cve_requested BOOLEAN NOT NULL DEFAULT FALSE, token_hash VARCHAR(64) NOT NULL, token_last_used DATE, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, closed_at TIMESTAMP)`,
 	`CREATE INDEX IF NOT EXISTS idx_security_reports_status ON security_reports(status, created_at)`,
 	`CREATE TABLE IF NOT EXISTS security_thanks (tracking_id VARCHAR(32) PRIMARY KEY, credit VARCHAR(120) NOT NULL, severity VARCHAR(16) NOT NULL, disclosed_on DATE NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS pgp_keys (fingerprint CHAR(40) PRIMARY KEY, created_at TIMESTAMP NOT NULL, expires_at TIMESTAMP NOT NULL, last_rotated_at TIMESTAMP, keyservers_published TEXT NOT NULL DEFAULT '[]', revoked BOOLEAN NOT NULL DEFAULT FALSE)`,
@@ -28,6 +29,7 @@ var schema = []string{
 	`CREATE TRIGGER IF NOT EXISTS config_version_bump_delete AFTER DELETE ON config BEGIN UPDATE config_meta SET version = version + 1, updated_at = strftime('%s', 'now') WHERE id = 1; END`,
 	`CREATE INDEX IF NOT EXISTS idx_config_key_prefix ON config(key)`,
 	`CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 1, window_start INTEGER NOT NULL DEFAULT (strftime('%s', 'now')), updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')))`,
+	`DELETE FROM rate_limits WHERE key LIKE 'ip:%' OR key LIKE 'token:%'`,
 	`CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start)`,
 	`CREATE TABLE IF NOT EXISTS health_request_stats (id INTEGER PRIMARY KEY CHECK (id = 1), requests_total INTEGER NOT NULL DEFAULT 0)`,
 	`INSERT OR IGNORE INTO health_request_stats (id, requests_total) VALUES (1, 0)`,
@@ -86,26 +88,57 @@ func EnsureSchema(ctx context.Context, db *sql.DB) error {
 	if err := ensureSchedulerLocks(ctx, db); err != nil {
 		return fmt.Errorf("migrate scheduler locks: %w", err)
 	}
-	// Schema update 7107920 adds the canonical report window and erases legacy rotating identifiers.
-	if err := Write(ctx, db, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `ALTER TABLE security_reports ADD COLUMN id_window BIGINT NOT NULL DEFAULT 0`)
-		return err
-	}); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
-		return fmt.Errorf("migrate security_reports with statement %q: %w", `ALTER TABLE security_reports ADD COLUMN id_window BIGINT NOT NULL DEFAULT 0`, err)
-	}
-	legacySecurityID, err := hasColumn(ctx, db, "security_reports", "security_id")
-	if err != nil {
-		return fmt.Errorf("inspect legacy security report metadata: %w", err)
-	}
-	if legacySecurityID {
-		if err := Write(ctx, db, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `UPDATE security_reports SET id_window = COALESCE(CAST(strftime('%s', created_at) / 172800 AS INTEGER), 0), security_id = '' WHERE id_window = 0 AND security_id <> ''`)
-			return err
-		}); err != nil {
-			return fmt.Errorf("migrate security report window metadata: %w", err)
-		}
+	if err := migrateSecurityReportWindows(ctx, db); err != nil {
+		return fmt.Errorf("migrate security report window metadata: %w", err)
 	}
 	return nil
+}
+
+func migrateSecurityReportWindows(ctx context.Context, db *sql.DB) error {
+	return Write(ctx, db, func(tx *sql.Tx) error {
+		exists, err := hasColumnTx(ctx, tx, "security_reports", "id_window")
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE security_reports ADD COLUMN id_window BIGINT`); err != nil {
+				return err
+			}
+		}
+		legacy, err := hasColumnTx(ctx, tx, "security_reports", "security_id")
+		if err != nil || !legacy {
+			return err
+		}
+		var invalid int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM security_reports WHERE id_window IS NULL AND strftime('%s', created_at) IS NULL`).Scan(&invalid); err != nil {
+			return err
+		}
+		if invalid > 0 {
+			return fmt.Errorf("%d legacy report timestamps cannot be parsed as UTC", invalid)
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE security_reports SET id_window = CAST(strftime('%s', created_at) / 172800 AS INTEGER), security_id = '' WHERE id_window IS NULL`)
+		return err
+	})
+}
+
+func hasColumnTx(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, typeName string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &typeName, &notNull, &defaultValue, &primaryKey); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func ensureSchedulerLocks(ctx context.Context, db *sql.DB) error {

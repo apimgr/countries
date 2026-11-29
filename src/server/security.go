@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apimgr/countries/src/auditlog"
 	"github.com/apimgr/countries/src/common/api"
 	"github.com/apimgr/countries/src/common/network"
 	appmode "github.com/apimgr/countries/src/mode"
@@ -498,17 +499,23 @@ func (s *Server) requestURLPrefix(r *http.Request) string {
 }
 
 func (s *Server) handleSecurityReport(w http.ResponseWriter, r *http.Request) {
-	if reportType := chi.URLParam(r, "name"); reportType != "default" && reportType != "csp" && reportType != "nel" {
-		http.NotFound(w, r)
+	reportType := chi.URLParam(r, "name")
+	if reportType != "default" && reportType != "csp" && reportType != "nel" {
+		writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "Not found")
 		return
 	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		w.WriteHeader(http.StatusMethodNotAllowed)
+		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed")
 		return
 	}
-	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/csp-report") && !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/reports+json") {
-		w.WriteHeader(http.StatusUnsupportedMediaType)
+	mediaType := strings.ToLower(strings.TrimSpace(strings.SplitN(r.Header.Get("Content-Type"), ";", 2)[0]))
+	wantMedia := "application/reports+json"
+	if reportType == "csp" {
+		wantMedia = "application/csp-report"
+	}
+	if mediaType != wantMedia {
+		writeAPIError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Unsupported media type")
 		return
 	}
 	clientIP := requestClientIP(r.RemoteAddr)
@@ -518,7 +525,7 @@ func (s *Server) handleSecurityReport(w http.ResponseWriter, r *http.Request) {
 		requests int
 		window   time.Duration
 	}{
-		{class: "reports", requests: reportRule.RateLimitPerMinute, window: time.Minute},
+		{class: "reports_minute", requests: reportRule.RateLimitPerMinute, window: time.Minute},
 		{class: "reports_burst", requests: reportRule.RateLimitPerIPBurst, window: 10 * time.Second},
 	} {
 		allowed, retry, err := s.rateLimiter.recordClass(r.Context(), clientIP, limit.class, time.Now(), limit.requests, limit.window)
@@ -527,7 +534,8 @@ func (s *Server) handleSecurityReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !allowed {
-			writeRateLimited(w, retry)
+			w.Header().Set("Retry-After", retry)
+			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
 	}
@@ -536,10 +544,58 @@ func (s *Server) handleSecurityReport(w http.ResponseWriter, r *http.Request) {
 			log.Printf("close security report body: %v", err)
 		}
 	}()
-	if _, err := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, 1<<20)); err != nil {
-		w.WriteHeader(http.StatusRequestEntityTooLarge)
-		return
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err == nil {
+		count, valid := browserReportCount(reportType, body)
+		if valid && count > 0 {
+			action := "security.browser_report"
+			if reportType == "csp" {
+				action = "security.csp_violation"
+			}
+			s.recordBrowserReportAudit(r, action, reportType, mediaType, count)
+		}
 	}
-	log.Printf("security report received: request_id=%s", RequestIDFromContext(r.Context()))
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) recordBrowserReportAudit(r *http.Request, action, route, mediaType string, count int) {
+	ip := requestClientIP(r.RemoteAddr)
+	event := auditlog.Event{
+		Event: action, Category: "security", Severity: "warn",
+		Actor:   auditlog.Actor{Type: "anonymous", IP: &ip},
+		Target:  &auditlog.Target{Type: "endpoint", ID: route},
+		Details: map[string]any{"route": route, "media_type": mediaType, "report_count": count},
+		Result:  "success", Source: "api",
+	}
+	if err := auditlog.WriteAndMirror(s.auditLogDir, s.db, event, time.Now().UTC()); err != nil {
+		log.Printf("audit.write_failed: event=%s", action)
+	}
+}
+
+func browserReportCount(route string, body []byte) (int, bool) {
+	if len(body) == 0 || !json.Valid(body) {
+		return 0, false
+	}
+	var reports []json.RawMessage
+	if route == "csp" {
+		var report map[string]json.RawMessage
+		if json.Unmarshal(body, &report) != nil || len(report["csp-report"]) == 0 {
+			return 0, false
+		}
+		var details map[string]json.RawMessage
+		if json.Unmarshal(report["csp-report"], &details) != nil || len(details) == 0 {
+			return 0, false
+		}
+		return 1, true
+	}
+	if json.Unmarshal(body, &reports) != nil || len(reports) == 0 {
+		return 0, false
+	}
+	for _, raw := range reports {
+		var report map[string]json.RawMessage
+		if json.Unmarshal(raw, &report) != nil || len(report) == 0 {
+			return 0, false
+		}
+	}
+	return len(reports), true
 }

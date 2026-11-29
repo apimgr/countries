@@ -66,7 +66,9 @@ The client reads `auth.token` from its config file unless overridden with `--tok
 
 ## Updates
 
-The CLI checks `/api/autodiscover` on startup when it has a server URL. An interactive update always prompts before download. With `update.auto: true`, a non-interactive run installs a verified update silently; the default is false. `--update yes` explicitly installs without a prompt in any run. Downloads require HTTPS, are checked against the published SHA-256, and replace the current executable using a platform-specific staged replacement. If the server sets `cli_min_version` above the installed version, the client refuses API requests and instructs the user to run `countries-cli --update yes`.
+The CLI checks `/api/autodiscover` on startup when it has a server URL and warns on stderr if the server and CLI major versions differ. An interactive update always prompts before download. With `update.auto: true`, a non-interactive run installs a verified update silently; the default is false. `--update yes` explicitly installs without a prompt in any run. Downloads require HTTPS, are checked against the published SHA-256, and replace the current executable using a platform-specific staged replacement. If the server sets `cli_min_version` above the installed version, the client refuses API requests and instructs the user to run `countries-cli --update yes`.
+
+An unmatched first word is treated as a search term. Use `countries-cli -- <term>` to search explicitly when the term is also a command name, such as `countries-cli -- list`.
 
 See the [installation guide](installation.md) for release assets and the [API reference](api.md) for route and response details.
 

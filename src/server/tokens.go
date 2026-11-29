@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/apimgr/countries/src/common/api"
+	"github.com/apimgr/countries/src/common/i18n"
 	"github.com/apimgr/countries/src/database"
 	"github.com/go-chi/chi/v5"
 )
@@ -780,7 +781,7 @@ func (s *Server) populateTokensPageData(w http.ResponseWriter, r *http.Request, 
 		data["NoticeKey"] = "tokens.revoke_success"
 	}
 	for _, record := range items {
-		view := tokenView(record, time.Now())
+		view := tokenView(r, record, time.Now(), data["Lang"].(string))
 		if record.Kind == "primary" {
 			data["Primary"] = view
 			data["PrimaryLast4"] = record.Last4
@@ -827,7 +828,7 @@ func (s *Server) consumeTokenViewCookie(w http.ResponseWriter, r *http.Request, 
 	}
 }
 
-func tokenView(item database.TokenRecord, now time.Time) tokenPageItem {
+func tokenView(r *http.Request, item database.TokenRecord, now time.Time, lang string) tokenPageItem {
 	status := "active"
 	if item.RevokedAt != nil {
 		status = "revoked"
@@ -838,13 +839,13 @@ func tokenView(item database.TokenRecord, now time.Time) tokenPageItem {
 		if value == nil {
 			return ""
 		}
-		return value.UTC().Format(time.RFC3339)
+		return i18n.FormatTime(r, *value, lang)
 	}
 	expiresDate := ""
 	if item.ExpiresAt != nil {
 		expiresDate = item.ExpiresAt.UTC().Add(-time.Second).Format("2006-01-02")
 	}
-	return tokenPageItem{Record: item, Masked: "own_••••••••••••••••••••••••" + item.Last4, Status: status, Created: item.CreatedAt.Format(time.RFC3339), LastUsed: formatTime(item.LastUsed), Expires: formatTime(item.ExpiresAt), ExpiresDate: expiresDate}
+	return tokenPageItem{Record: item, Masked: "own_••••••••••••••••••••••••" + item.Last4, Status: status, Created: i18n.FormatTime(r, item.CreatedAt, lang), LastUsed: formatTime(item.LastUsed), Expires: formatTime(item.ExpiresAt), ExpiresDate: expiresDate}
 }
 
 func (s *Server) tokenIdentity(r *http.Request, apiRequest bool, w http.ResponseWriter) (database.TokenIdentity, error) {
@@ -1118,7 +1119,7 @@ func parseTokenID(value string) (string, bool) {
 }
 
 func tokenAPIObject(item database.TokenRecord, now time.Time) map[string]interface{} {
-	view := tokenView(item, now)
+	view := tokenView(nil, item, now, "en")
 	var lastUsed, expires interface{}
 	if item.LastUsed != nil {
 		lastUsed = item.LastUsed.UTC().Format(time.RFC3339)

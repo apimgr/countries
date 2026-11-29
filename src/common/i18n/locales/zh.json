@@ -159,6 +159,7 @@
   "health.feature.tor": "Tor",
   "health.feature.i2p": "I2P",
   "health.feature.geoip": "GeoIP",
+  "health.feature.cache_fallback": "计数器后端不可用",
   "health.feature.enabled": "已启用",
   "health.feature.disabled": "已禁用",
   "health.overlay.disabled": "已禁用",
@@ -949,5 +950,12 @@
   "debug.gallery.cancel": "取消",
   "debug.gallery.save": "保存",
   "debug.gallery.popover": "弹出框",
-  "debug.gallery.popover_content": "弹出框内容"
+  "debug.gallery.popover_content": "弹出框内容",
+  "format.date": "2006/01/02",
+  "format.time": "15:04",
+  "format.datetime": "2006/01/02 15:04",
+  "format.am": "上午",
+  "format.pm": "下午",
+  "format.digits": "0123456789",
+  "client.update.server_major_mismatch": "警告：客户端版本 {cli} 与服务器版本 {server} 的主版本号不同。"
 }

@@ -159,6 +159,7 @@
   "health.feature.tor": "Tor",
   "health.feature.i2p": "I2P",
   "health.feature.geoip": "GeoIP",
+  "health.feature.cache_fallback": "Zähler-Backend nicht verfügbar",
   "health.feature.enabled": "aktiviert",
   "health.feature.disabled": "deaktiviert",
   "health.overlay.disabled": "deaktiviert",
@@ -953,5 +954,12 @@
   "debug.gallery.cancel": "Abbrechen",
   "debug.gallery.save": "Speichern",
   "debug.gallery.popover": "Popover",
-  "debug.gallery.popover_content": "Popover-Inhalt"
+  "debug.gallery.popover_content": "Popover-Inhalt",
+  "format.date": "02.01.2006",
+  "format.time": "15:04",
+  "format.datetime": "02.01.2006 15:04",
+  "format.am": "vorm.",
+  "format.pm": "nachm.",
+  "format.digits": "0123456789",
+  "client.update.server_major_mismatch": "Warnung: Die Hauptversionen von CLI {cli} und Server {server} unterscheiden sich."
 }

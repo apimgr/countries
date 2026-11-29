@@ -26,10 +26,11 @@ type ConfigWatcher struct {
 	current    *Config
 	snapshot   map[string][32]byte
 	onReload   func(previous, next *Config, restartSettings []string)
+	onReject   func(error)
 }
 
 // NewConfigWatcher creates a watcher for server.yml, yaml.d, secrets.yml and assets.
-func NewConfigWatcher(configPath string, current *Config, onReload func(previous, next *Config, restartSettings []string)) *ConfigWatcher {
+func NewConfigWatcher(configPath string, current *Config, onReload func(previous, next *Config, restartSettings []string), onReject ...func(error)) *ConfigWatcher {
 	configDir := filepath.Dir(configPath)
 	paths := []string{
 		configPath,
@@ -37,13 +38,17 @@ func NewConfigWatcher(configPath string, current *Config, onReload func(previous
 		filepath.Join(configDir, "secrets.yml"),
 		filepath.Join(configDir, "assets"),
 	}
-	return &ConfigWatcher{
+	watcher := &ConfigWatcher{
 		configPath: configPath,
 		paths:      paths,
 		current:    cloneConfig(current),
 		snapshot:   watchedConfigSnapshot(paths),
 		onReload:   onReload,
 	}
+	if len(onReject) > 0 {
+		watcher.onReject = onReject[0]
+	}
+	return watcher
 }
 
 // Start polls watched paths until the context is canceled.
@@ -68,7 +73,7 @@ func (w *ConfigWatcher) Start(ctx context.Context) {
 // Check reloads the merged configuration if any watched file or directory changed.
 func (w *ConfigWatcher) Check() {
 	if err := w.check(false); err != nil {
-		log.Printf("WARN: configuration reload failed: %v", err)
+		log.Printf("WARN: configuration reload rejected")
 	}
 }
 
@@ -82,8 +87,19 @@ func (w *ConfigWatcher) check(force bool) error {
 	if !force && reflect.DeepEqual(w.snapshot, nextSnapshot) {
 		return nil
 	}
+	if err := validateConfigSources(w.configPath); err != nil {
+		w.snapshot = nextSnapshot
+		if w.onReject != nil {
+			w.onReject(err)
+		}
+		return err
+	}
 	loaded, err := LoadConfigFromFile(w.configPath)
 	if err != nil {
+		w.snapshot = nextSnapshot
+		if w.onReject != nil {
+			w.onReject(err)
+		}
 		return err
 	}
 	w.snapshot = nextSnapshot
@@ -98,6 +114,44 @@ func (w *ConfigWatcher) check(force bool) error {
 		w.onReload(previous, live, restartSettings)
 	}
 	w.current = cloneConfig(live)
+	return nil
+}
+
+func validateConfigSources(configPath string) error {
+	sources, discoveryIssues := readYAMLConfigSources(configPath)
+	if len(discoveryIssues) > 0 {
+		return discoveryIssues[0]
+	}
+	defaults := DefaultConfig()
+	defaultNode, err := configYAMLNode(defaults)
+	if err != nil {
+		return fmt.Errorf("validate configuration defaults")
+	}
+	merged := cloneYAMLConfigNode(defaultNode)
+	for _, source := range sources {
+		if source.Err != nil {
+			return fmt.Errorf("invalid YAML in %s", filepath.Base(source.Path))
+		}
+		if source.Node == nil {
+			continue
+		}
+		candidate := cloneYAMLConfigNode(merged)
+		issues := mergeYAMLConfigNodes(candidate, defaultNode, normalizeYAMLConfigSource(source.Node), source.Path)
+		if len(issues) > 0 {
+			return fmt.Errorf("invalid configuration key %s", issues[0].Key)
+		}
+		data, err := yaml.Marshal(candidate)
+		if err != nil {
+			return fmt.Errorf("validate configuration source %s", filepath.Base(source.Path))
+		}
+		if err := unmarshalConfigYAML(data, DefaultConfig()); err != nil {
+			if key := configErrorPath(err); key != "" {
+				return fmt.Errorf("invalid configuration key %s", key)
+			}
+			return fmt.Errorf("invalid configuration values in %s", filepath.Base(source.Path))
+		}
+		merged = candidate
+	}
 	return nil
 }
 
@@ -197,6 +251,75 @@ func restartRequiredChanges(previous, next *Config) []string {
 	add("server.tor", previous.Server.Tor, next.Server.Tor)
 	sort.Strings(changed)
 	return changed
+}
+
+// ChangedConfigKeys returns changed YAML key paths without exposing values.
+func ChangedConfigKeys(previous, next *Config) []string {
+	if previous == nil || next == nil {
+		return nil
+	}
+	var changed []string
+	var walk func(reflect.Value, reflect.Value, string)
+	walk = func(before, after reflect.Value, prefix string) {
+		for before.IsValid() && before.Kind() == reflect.Pointer {
+			if before.IsNil() || after.IsNil() {
+				if !reflect.DeepEqual(valueInterface(before), valueInterface(after)) && prefix != "" {
+					changed = append(changed, prefix)
+				}
+				return
+			}
+			before, after = before.Elem(), after.Elem()
+		}
+		if !before.IsValid() || !after.IsValid() || before.Type() != after.Type() {
+			if prefix != "" && !reflect.DeepEqual(valueInterface(before), valueInterface(after)) {
+				changed = append(changed, prefix)
+			}
+			return
+		}
+		if before.Kind() != reflect.Struct {
+			if prefix != "" && !reflect.DeepEqual(valueInterface(before), valueInterface(after)) {
+				changed = append(changed, prefix)
+			}
+			return
+		}
+		for index := 0; index < before.NumField(); index++ {
+			field := before.Type().Field(index)
+			if !field.IsExported() {
+				continue
+			}
+			name := strings.Split(field.Tag.Get("yaml"), ",")[0]
+			if name == "-" {
+				switch field.Name {
+				case "Token":
+					name = "token"
+				case "Branding":
+					name = "branding"
+				case "SEO":
+					name = "seo"
+				default:
+					continue
+				}
+			}
+			if name == "" {
+				name = strings.ToLower(field.Name[:1]) + field.Name[1:]
+			}
+			path := name
+			if prefix != "" {
+				path = prefix + "." + name
+			}
+			walk(before.Field(index), after.Field(index), path)
+		}
+	}
+	walk(reflect.ValueOf(previous), reflect.ValueOf(next), "")
+	sort.Strings(changed)
+	return changed
+}
+
+func valueInterface(value reflect.Value) any {
+	if !value.IsValid() || !value.CanInterface() {
+		return nil
+	}
+	return value.Interface()
 }
 
 // ReloadNow immediately reloads the merged configuration.

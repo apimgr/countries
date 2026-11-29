@@ -159,6 +159,7 @@
   "health.feature.tor": "Tor",
   "health.feature.i2p": "I2P",
   "health.feature.geoip": "GeoIP",
+  "health.feature.cache_fallback": "カウンターバックエンドを利用できません",
   "health.feature.enabled": "有効",
   "health.feature.disabled": "無効",
   "health.overlay.disabled": "無効",
@@ -949,5 +950,12 @@
   "debug.gallery.cancel": "キャンセル",
   "debug.gallery.save": "保存",
   "debug.gallery.popover": "ポップオーバー",
-  "debug.gallery.popover_content": "ポップオーバーの内容"
+  "debug.gallery.popover_content": "ポップオーバーの内容",
+  "format.date": "2006/01/02",
+  "format.time": "15:04",
+  "format.datetime": "2006/01/02 15:04",
+  "format.am": "午前",
+  "format.pm": "午後",
+  "format.digits": "0123456789",
+  "client.update.server_major_mismatch": "警告: CLI バージョン {cli} とサーバーバージョン {server} のメジャー番号が異なります。"
 }

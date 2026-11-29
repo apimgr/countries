@@ -893,9 +893,6 @@ func (s *Server) markCacheFailure() {
 
 func (s *Server) cacheHealthStatus() string {
 	if s.cacheClient == nil {
-		if s.config != nil && (s.config.Server.Cache.Type == "redis" || s.config.Server.Cache.Type == "valkey") && s.cacheDegraded.Load() {
-			return "degraded"
-		}
 		return "ok"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -903,7 +900,7 @@ func (s *Server) cacheHealthStatus() string {
 	cancel()
 	if err != nil {
 		s.markCacheFailure()
-		return "degraded"
+		return "ok"
 	}
 	s.cacheDegraded.Store(false)
 	return "ok"

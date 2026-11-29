@@ -65,6 +65,11 @@ type HealthFeatures struct {
 	Tor   HealthOverlayInfo `json:"tor"`
 	I2P   HealthI2PInfo     `json:"i2p"`
 	GeoIP bool              `json:"geoip"`
+	Cache HealthCacheInfo   `json:"cache"`
+}
+
+type HealthCacheInfo struct {
+	Fallback bool `json:"fallback"`
 }
 
 type HealthOverlayInfo struct {
@@ -176,6 +181,7 @@ type healthTemplateData struct {
 	TorLabel               string
 	I2PLabel               string
 	GeoIPLabel             string
+	CacheFallbackLabel     string
 	TorStatus              string
 	I2PStatus              string
 	GeoIPStatus            string
@@ -206,7 +212,7 @@ type healthTemplateRow struct {
 	CSSClass string
 }
 
-func newHealthTemplateData(response HealthResponse, lang string) healthTemplateData {
+func newHealthTemplateData(r *http.Request, response HealthResponse, lang string) healthTemplateData {
 	labels := func(key, fallback string) string { return healthLabel(lang, key, fallback) }
 	data := healthTemplateData{
 		Response:               response,
@@ -216,7 +222,7 @@ func newHealthTemplateData(response HealthResponse, lang string) healthTemplateD
 		StatusText:             healthStatusText(lang, response.Status),
 		RestartNotice:          healthLabel(lang, "health.pending_restart", "A restart is required for the changed settings."),
 		UptimeText:             humanHealthUptimeForLang(response.Uptime, lang),
-		TimestampText:          humanHealthTimestamp(response.Timestamp),
+		TimestampText:          localizedHealthTimestamp(r, response.Timestamp, lang),
 		ModeText:               healthLabel(lang, "health.mode."+response.Mode, humanizeHealthWord(response.Mode)),
 		VersionLabel:           labels("health.label.version", "Version"),
 		GoVersionLabel:         labels("health.label.go_version", "Go version"),
@@ -231,6 +237,7 @@ func newHealthTemplateData(response HealthResponse, lang string) healthTemplateD
 		TorLabel:               labels("health.feature.tor", "Tor"),
 		I2PLabel:               labels("health.feature.i2p", "I2P"),
 		GeoIPLabel:             labels("health.feature.geoip", "GeoIP"),
+		CacheFallbackLabel:     labels("health.feature.cache_fallback", "Counter backend unavailable"),
 		TorStatus:              healthLabel(lang, "health.overlay."+response.Features.Tor.Status, response.Features.Tor.Status),
 		I2PStatus:              healthLabel(lang, "health.overlay."+response.Features.I2P.Status, response.Features.I2P.Status),
 		GeoIPStatus:            localizedEnabled(lang, response.Features.GeoIP),
@@ -258,7 +265,7 @@ func newHealthTemplateData(response HealthResponse, lang string) healthTemplateD
 	}
 	data.BuildDateText = response.Build.Date
 	if parsed, err := time.Parse(time.RFC3339, response.Build.Date); err == nil {
-		data.BuildDateText = humanHealthTimestamp(parsed)
+		data.BuildDateText = localizedHealthTimestamp(r, parsed, lang)
 	}
 	for _, check := range response.Checks.ordered() {
 		data.CheckRows = append(data.CheckRows, healthTemplateRow{
@@ -603,6 +610,7 @@ func (s *Server) buildHealthResponse() HealthResponse {
 			Tor:   torInfo,
 			I2P:   i2pInfo,
 			GeoIP: s.config.Server.GeoIP.Enabled,
+			Cache: HealthCacheInfo{Fallback: s.cacheDegraded.Load()},
 		},
 		Checks: checks, Stats: stats, DBType: dbType, DBLocality: dbLocality, Maintenance: maintenance,
 	}
@@ -712,6 +720,10 @@ func humanHealthTimestamp(value time.Time) string {
 	return value.UTC().Format("January 2, 2006 at 15:04:05 MST")
 }
 
+func localizedHealthTimestamp(r *http.Request, value time.Time, lang string) string {
+	return i18n.FormatTime(r, value, lang)
+}
+
 func healthResponseStatusCode(status string) int {
 	switch status {
 	case "unhealthy", "maintenance", "shutting_down":
@@ -784,7 +796,7 @@ func (s *Server) writeHealthResult(w http.ResponseWriter, r *http.Request, forma
 			return
 		}
 		data := s.pageContext(w, r, "/server/healthz")
-		data["HealthPage"] = newHealthTemplateData(response, data["Lang"].(string))
+		data["HealthPage"] = newHealthTemplateData(r, response, data["Lang"].(string))
 		data["Title"] = "Countries - Health Status"
 		data["Description"] = response.Project.Description
 		s.renderTemplateResponse(w, r, "info.html", data, statusCode)
@@ -793,7 +805,7 @@ func (s *Server) writeHealthResult(w http.ResponseWriter, r *http.Request, forma
 		w.WriteHeader(statusCode)
 		var output string
 		if frontend {
-			output = response.frontendText(s.languageForRequest(w, r))
+			output = response.frontendText(r, s.languageForRequest(w, r))
 		} else {
 			output = response.apiText()
 		}
@@ -816,6 +828,7 @@ func (h HealthResponse) apiText() string {
 	fmt.Fprintf(&output, "version: %s\ngo_version: %s\nbuild.commit: %s\nbuild.date: %s\n", h.Version, h.GoVersion, h.Build.Commit, h.Build.Date)
 	fmt.Fprintf(&output, "uptime: %s\nmode: %s\ntimestamp: %s\n", h.Uptime, h.Mode, h.Timestamp.UTC().Format(time.RFC3339))
 	fmt.Fprintf(&output, "features.tor: %s\nfeatures.i2p: %s\nfeatures.geoip: %s\n", torText(h.Features.Tor), i2pText(h.Features.I2P), enabledText(h.Features.GeoIP))
+	fmt.Fprintf(&output, "features.cache.fallback: %t\n", h.Features.Cache.Fallback)
 	fmt.Fprintf(&output, "checks.database: %s\nchecks.cache: %s\nchecks.disk: %s\nchecks.scheduler: %s\n", h.Checks.Database, h.Checks.Cache, h.Checks.Disk, h.Checks.Scheduler)
 	if h.Checks.Tor != "" {
 		fmt.Fprintf(&output, "checks.tor: %s\n", h.Checks.Tor)
@@ -834,7 +847,7 @@ func (h HealthResponse) apiText() string {
 	return output.String()
 }
 
-func (h HealthResponse) frontendText(lang string) string {
+func (h HealthResponse) frontendText(r *http.Request, lang string) string {
 	var output strings.Builder
 	fmt.Fprintf(&output, "%s - %s\n\n", h.Project.Name, h.Project.Tagline)
 	fmt.Fprintf(&output, "%s:    %s\n", healthLabel(lang, "health.label.status", "Status"), healthStatusText(lang, h.Status))
@@ -849,11 +862,11 @@ func (h HealthResponse) frontendText(lang string) string {
 	if h.Build.Commit != "" || h.Build.Date != "" {
 		date := h.Build.Date
 		if parsed, err := time.Parse(time.RFC3339, h.Build.Date); err == nil {
-			date = humanHealthTimestamp(parsed)
+			date = localizedHealthTimestamp(r, parsed, lang)
 		}
 		fmt.Fprintf(&output, "%s:     %s (%s)\n", healthLabel(lang, "health.label.build", "Build"), h.Build.Commit, date)
 	}
-	fmt.Fprintf(&output, "%s:      %s\n%s:    %s\n%s:       %s\n%s:      %s\n", healthLabel(lang, "health.label.go_version", "Go"), h.GoVersion, healthLabel(lang, "health.label.uptime", "Uptime"), humanHealthUptimeForLang(h.Uptime, lang), healthLabel(lang, "health.label.mode", "Mode"), healthLabel(lang, "health.mode."+h.Mode, humanizeHealthWord(h.Mode)), healthLabel(lang, "health.label.checked", "Checked"), humanHealthTimestamp(h.Timestamp))
+	fmt.Fprintf(&output, "%s:      %s\n%s:    %s\n%s:       %s\n%s:      %s\n", healthLabel(lang, "health.label.go_version", "Go"), h.GoVersion, healthLabel(lang, "health.label.uptime", "Uptime"), humanHealthUptimeForLang(h.Uptime, lang), healthLabel(lang, "health.label.mode", "Mode"), healthLabel(lang, "health.mode."+h.Mode, humanizeHealthWord(h.Mode)), healthLabel(lang, "health.label.checked", "Checked"), localizedHealthTimestamp(r, h.Timestamp, lang))
 	fmt.Fprintf(&output, "%s\n  %s: %s\n  %s: %s\n  %s: %s\n\n", healthLabel(lang, "health.section.features", "Features"), healthLabel(lang, "health.feature.tor", "Tor"), localizedOverlayText(lang, h.Features.Tor.Status, h.Features.Tor.Hostname), healthLabel(lang, "health.feature.i2p", "I2P"), localizedI2PText(lang, h.Features.I2P), healthLabel(lang, "health.feature.geoip", "GeoIP"), localizedEnabled(lang, h.Features.GeoIP))
 	fmt.Fprintf(&output, "%s\n", healthLabel(lang, "health.section.checks", "Checks"))
 	for _, check := range h.Checks.ordered() {

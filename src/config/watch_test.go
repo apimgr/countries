@@ -60,3 +60,33 @@ func TestConfigWatcherReloadNowUsesSameReloadPath(t *testing.T) {
 		t.Fatalf("reload callback calls = %d, want 1", calls)
 	}
 }
+
+func TestChangedConfigKeysReturnsPathsWithoutValues(t *testing.T) {
+	before := DefaultConfig()
+	after := *before
+	after.Server.Port = "64099"
+	after.Server.Branding.Title = "changed title"
+	want := []string{"server.branding.title", "server.port"}
+	if got := ChangedConfigKeys(before, &after); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ChangedConfigKeys() = %v, want %v", got, want)
+	}
+}
+
+func TestConfigWatcherRejectCallbackRunsOncePerInvalidSnapshot(t *testing.T) {
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "server.yml")
+	initial := DefaultConfig()
+	if err := Save(configPath, initial); err != nil {
+		t.Fatal(err)
+	}
+	var rejected int
+	watcher := NewConfigWatcher(configPath, initial, nil, func(error) { rejected++ })
+	if err := os.WriteFile(configPath, []byte("server: ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	watcher.Check()
+	watcher.Check()
+	if rejected != 1 {
+		t.Fatalf("rejection callback count = %d, want one event per invalid file snapshot", rejected)
+	}
+}

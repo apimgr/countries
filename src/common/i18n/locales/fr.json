@@ -159,6 +159,7 @@
   "health.feature.tor": "Tor",
   "health.feature.i2p": "I2P",
   "health.feature.geoip": "GeoIP",
+  "health.feature.cache_fallback": "Backend de compteurs indisponible",
   "health.feature.enabled": "activé",
   "health.feature.disabled": "désactivé",
   "health.overlay.disabled": "désactivé",
@@ -953,5 +954,12 @@
   "debug.gallery.cancel": "Annuler",
   "debug.gallery.save": "Enregistrer",
   "debug.gallery.popover": "Fenêtre contextuelle",
-  "debug.gallery.popover_content": "Contenu de la fenêtre contextuelle"
+  "debug.gallery.popover_content": "Contenu de la fenêtre contextuelle",
+  "format.date": "02/01/2006",
+  "format.time": "15:04",
+  "format.datetime": "02/01/2006 15:04",
+  "format.am": "AM",
+  "format.pm": "PM",
+  "format.digits": "0123456789",
+  "client.update.server_major_mismatch": "Avertissement : les versions majeures du client {cli} et du serveur {server} sont différentes."
 }

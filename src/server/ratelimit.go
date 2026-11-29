@@ -2,8 +2,11 @@ package server
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"log"
@@ -44,6 +47,7 @@ type rateLimiter struct {
 	windows       map[rateLimitKey]rateLimitWindow
 	lastPrunedAt  time.Time
 	config        config.RateLimitConfig
+	secret        []byte
 	db            *sql.DB
 	now           func() time.Time
 	metrics       *servermetrics.Metrics
@@ -68,60 +72,29 @@ func newRateLimiter(cfg config.RateLimitConfig, db ...*sql.DB) *rateLimiter {
 		config:  cfg,
 		now:     time.Now,
 		seeded:  make(map[rateLimitKey]bool),
+		secret:  make([]byte, 32),
+	}
+	if _, err := rand.Read(l.secret); err != nil {
+		l.secret = []byte("countries-process-rate-limit-secret")
 	}
 	if len(db) > 0 {
 		l.db = db[0]
 	}
 	l.clientKey = func(r *http.Request) string { return requestClientIP(r.RemoteAddr) }
 	if l.db != nil {
+		if err := database.EnsureGeneratedSecrets(context.Background(), l.db); err != nil {
+			log.Printf("rate-limit installation secret unavailable")
+		}
+		if encoded, found, err := database.GetAppSecret(context.Background(), l.db, "installation_secret"); err == nil && found {
+			if decoded, decodeErr := base64.StdEncoding.DecodeString(encoded); decodeErr == nil {
+				l.secret = decoded
+			}
+		}
 		l.flushStop = make(chan struct{})
 		l.flushDone = make(chan struct{})
-		l.seedPersistedRateLimits()
 		go l.runRateLimitFlush()
 	}
 	return l
-}
-
-func (l *rateLimiter) seedPersistedRateLimits() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	rows, err := l.db.QueryContext(ctx, `SELECT key, window_start FROM rate_limits WHERE window_start >= ?`, l.now().Add(-15*time.Minute).Unix())
-	if err != nil {
-		log.Printf("rate-limit startup seed failed")
-		return
-	}
-	defer func() {
-		if err := rows.Close(); err != nil {
-			log.Printf("rate-limit startup seed rows close failed")
-		}
-	}()
-	classes := []string{"read", "write", "health", "strict", "auth_failures", "reports", "reports_burst", "global"}
-	for rows.Next() {
-		var storedKey string
-		var timestamp int64
-		if err := rows.Scan(&storedKey, &timestamp); err != nil {
-			continue
-		}
-		if !strings.HasPrefix(storedKey, "ip:") {
-			continue
-		}
-		for _, class := range classes {
-			suffix := ":" + class + ":"
-			index := strings.LastIndex(storedKey, suffix)
-			if index < 3 {
-				continue
-			}
-			client := strings.TrimPrefix(storedKey[:index], "ip:")
-			key := rateLimitKey{client: client, class: class}
-			l.mu.Lock()
-			window := l.windows[key]
-			window.events = append(window.events, time.Unix(timestamp, 0))
-			l.windows[key] = window
-			l.seeded[key] = true
-			l.mu.Unlock()
-			break
-		}
-	}
 }
 
 func (l *rateLimiter) runRateLimitFlush() {
@@ -144,7 +117,7 @@ func (l *rateLimiter) queuePersistedEvent(client, class string, now time.Time) {
 	if l.db == nil {
 		return
 	}
-	key := fmt.Sprintf("ip:%s:%s:%d-%d", client, class, now.UnixNano(), rateLimitEventSequence.Add(1))
+	key := fmt.Sprintf("hmac:%s:%d-%d", l.identityClassKey(client, class), now.UnixNano(), rateLimitEventSequence.Add(1))
 	l.pendingMu.Lock()
 	l.pending = append(l.pending, pendingRateEvent{key: key, timestamp: now.Unix()})
 	l.pendingMu.Unlock()
@@ -158,10 +131,10 @@ func (l *rateLimiter) flushPersistedEvents(ctx context.Context) error {
 	pending := append([]pendingRateEvent(nil), l.pending...)
 	l.pending = nil
 	l.pendingMu.Unlock()
-	if len(pending) == 0 {
-		return nil
-	}
 	err := database.Write(ctx, l.db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM rate_limits WHERE window_start < ?`, time.Now().Add(-48*time.Hour).Unix()); err != nil {
+			return err
+		}
 		for _, event := range pending {
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO rate_limits (key, count, window_start, updated_at) VALUES (?, 1, ?, ?)`, event.key, event.timestamp, event.timestamp); err != nil {
 				return err
@@ -267,7 +240,7 @@ func (l *rateLimiter) authFailureBlocked(ctx context.Context, ip string) (bool, 
 			if l.cacheRecovery != nil {
 				l.cacheRecovery()
 			}
-			if count >= rule.Requests {
+			if count >= float64(rule.Requests) {
 				return true, retrySeconds(first, window, l.now()), nil
 			}
 			return false, "", nil
@@ -277,13 +250,13 @@ func (l *rateLimiter) authFailureBlocked(ctx context.Context, ip string) (bool, 
 	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	key := rateLimitKey{client: ip, class: "auth_failures"}
+	key := rateLimitKey{client: l.identityClassKey(ip, "auth_failures"), class: "auth_failures"}
 	current := l.withinWindow(key, now, window)
 	l.windows[key] = current
-	if len(current.events) < rule.Requests {
+	if weightedWindowCount(current.events, now, window) < float64(rule.Requests) {
 		return false, "", nil
 	}
-	return true, retrySeconds(current.events[0], window, now), nil
+	return true, retryWindowBoundary(now, window), nil
 }
 
 func (l *rateLimiter) recordAuthFailure(ctx context.Context, ip string) (bool, string, error) {
@@ -305,17 +278,17 @@ func (l *rateLimiter) recordAuthFailure(ctx context.Context, ip string) (bool, s
 	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	key := rateLimitKey{client: ip, class: "auth_failures"}
+	key := rateLimitKey{client: l.identityClassKey(ip, "auth_failures"), class: "auth_failures"}
 	current := l.withinWindow(key, now, window)
-	if len(current.events) >= rule.Requests {
+	if weightedWindowCount(current.events, now, window) >= float64(rule.Requests) {
 		l.windows[key] = current
-		return false, retrySeconds(current.events[0], window, now), nil
+		return false, retryWindowBoundary(now, window), nil
 	}
 	current.events = append(current.events, now)
 	l.windows[key] = current
 	l.queuePersistedEvent(ip, "auth_failures", now)
-	if len(current.events) >= rule.Requests {
-		return false, retrySeconds(current.events[0], window, now), nil
+	if weightedWindowCount(current.events, now, window) >= float64(rule.Requests) {
+		return false, retryWindowBoundary(now, window), nil
 	}
 	return true, "", nil
 }
@@ -336,17 +309,17 @@ func (l *rateLimiter) recordClass(ctx context.Context, client, class string, now
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	key := rateLimitKey{client: client, class: class}
+	key := rateLimitKey{client: l.identityClassKey(client, class), class: class}
 	current := l.withinWindow(key, now, window)
-	if len(current.events) >= requests {
+	if weightedWindowCount(current.events, now, window) >= float64(requests) {
 		l.windows[key] = current
-		return false, retrySeconds(current.events[0], window, now), nil
+		return false, retryWindowBoundary(now, window), nil
 	}
 	current.events = append(current.events, now)
 	l.windows[key] = current
 	l.queuePersistedEvent(client, class, now)
-	if len(current.events) >= requests {
-		return false, retrySeconds(current.events[0], window, now), nil
+	if weightedWindowCount(current.events, now, window) >= float64(requests) {
+		return false, retryWindowBoundary(now, window), nil
 	}
 	return true, "", nil
 }
@@ -474,15 +447,15 @@ func (l *rateLimiter) allow(ctx context.Context, client, class string, rule conf
 		l.prune(now)
 		l.lastPrunedAt = now
 	}
-	classKey := rateLimitKey{client: client, class: class}
-	globalKey := rateLimitKey{client: client, class: "global"}
+	classKey := rateLimitKey{client: l.identityClassKey(client, class), class: class}
+	globalKey := rateLimitKey{client: l.identityClassKey(client, "global"), class: "global"}
 	classWindow := l.withinWindow(classKey, now, window)
 	globalWindow := l.withinWindow(globalKey, now, time.Minute)
-	if len(classWindow.events) >= rule.Requests {
-		return false, retrySeconds(classWindow.events[0], window, now), nil
+	if weightedWindowCount(classWindow.events, now, window) >= float64(rule.Requests) {
+		return false, retryWindowBoundary(now, window), nil
 	}
-	if len(globalWindow.events) >= l.config.GlobalBurst {
-		return false, retrySeconds(globalWindow.events[0], time.Minute, now), nil
+	if weightedWindowCount(globalWindow.events, now, time.Minute) >= float64(l.config.GlobalBurst) {
+		return false, retryWindowBoundary(now, time.Minute), nil
 	}
 	classWindow.events = append(classWindow.events, now)
 	globalWindow.events = append(globalWindow.events, now)
@@ -495,51 +468,51 @@ func (l *rateLimiter) allow(ctx context.Context, client, class string, rule conf
 
 const redisSlidingWindowScript = `
 local now = tonumber(ARGV[1])
-local class_cutoff = tonumber(ARGV[2])
-local global_cutoff = tonumber(ARGV[3])
+local class_window = tonumber(ARGV[2])
+local global_window = tonumber(ARGV[3])
 local class_limit = tonumber(ARGV[4])
 local global_limit = tonumber(ARGV[5])
 local member = ARGV[6]
-local class_window = tonumber(ARGV[7])
-local global_window = tonumber(ARGV[8])
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', class_cutoff)
-redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', global_cutoff)
-local class_count = redis.call('ZCARD', KEYS[1])
-local global_count = redis.call('ZCARD', KEYS[2])
+local function weighted(key, window)
+  local start = now - (now % window)
+  redis.call('ZREMRANGEBYSCORE', key, '-inf', start - window)
+  local current = redis.call('ZCOUNT', key, start, '+inf')
+  local previous = redis.call('ZCOUNT', key, start - window, '(' .. start)
+  local elapsed = now - start
+		return current + previous * (window - elapsed) / window, start
+end
+local class_count, class_start = weighted(KEYS[1], class_window)
+local global_count, global_start = weighted(KEYS[2], global_window)
 if class_count >= class_limit then
-  local first = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
-  return {0, math.max(1, tonumber(first[2]) + class_window - now)}
+  return {0, math.max(1, class_window - (now - class_start))}
 end
 if global_count >= global_limit then
-  local first = redis.call('ZRANGE', KEYS[2], 0, 0, 'WITHSCORES')
-  return {0, math.max(1, tonumber(first[2]) + global_window - now)}
+  return {0, math.max(1, global_window - (now - global_start))}
 end
 redis.call('ZADD', KEYS[1], now, member)
 redis.call('ZADD', KEYS[2], now, member)
-redis.call('PEXPIRE', KEYS[1], class_window * 2)
-redis.call('PEXPIRE', KEYS[2], global_window * 2)
+redis.call('PEXPIRE', KEYS[1], 172800000)
+redis.call('PEXPIRE', KEYS[2], 172800000)
 return {1, 0}
 `
 
 const redisClassWindowScript = `
 local now = tonumber(ARGV[1])
-local cutoff = tonumber(ARGV[2])
+local window = tonumber(ARGV[2])
 local limit = tonumber(ARGV[3])
 local member = ARGV[4]
-local window = tonumber(ARGV[5])
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', cutoff)
-local count = redis.call('ZCARD', KEYS[1])
+local start = now - (now % window)
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', start - window)
+local current = redis.call('ZCOUNT', KEYS[1], start, '+inf')
+local previous = redis.call('ZCOUNT', KEYS[1], start - window, '(' .. start)
+local count = current + previous * (window - (now - start)) / window
 if count >= limit then
-  local first = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
-  return {0, math.max(1, tonumber(first[2]) + window - now), count}
+  return {0, math.max(1, window - (now - start)), count}
 end
 redis.call('ZADD', KEYS[1], now, member)
-redis.call('PEXPIRE', KEYS[1], window * 2)
+redis.call('PEXPIRE', KEYS[1], 172800000)
 count = count + 1
-if count >= limit then
-  local first = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
-  return {0, math.max(1, tonumber(first[2]) + window - now), count}
-end
+if count >= limit then return {0, math.max(1, window - (now - start)), count} end
 return {1, 0, count}
 `
 
@@ -552,7 +525,7 @@ func (l *rateLimiter) redisAllow(ctx context.Context, client, class string, now 
 	defer cancel()
 	result, err := l.cache.Eval(ctx, redisSlidingWindowScript, []string{
 		l.cacheKey(client, class), l.cacheKey(client, "global"),
-	}, nowMS, nowMS-classWindowMS, nowMS-globalWindowMS, classLimit, globalLimit, member, classWindowMS, globalWindowMS).Result()
+	}, nowMS, classWindowMS, globalWindowMS, classLimit, globalLimit, member).Result()
 	if err != nil {
 		return false, "", err
 	}
@@ -572,7 +545,7 @@ func (l *rateLimiter) redisRecord(ctx context.Context, client, class string, now
 	nowMS, windowMS := now.UnixMilli(), window.Milliseconds()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	result, err := l.cache.Eval(ctx, redisClassWindowScript, []string{l.cacheKey(client, class)}, nowMS, nowMS-windowMS, limit, fmt.Sprintf("%d-%d", now.UnixNano(), rateLimitEventSequence.Add(1)), windowMS).Result()
+	result, err := l.cache.Eval(ctx, redisClassWindowScript, []string{l.cacheKey(client, class)}, nowMS, windowMS, limit, fmt.Sprintf("%d-%d", now.UnixNano(), rateLimitEventSequence.Add(1))).Result()
 	if err != nil {
 		return false, "", err
 	}
@@ -587,22 +560,28 @@ func (l *rateLimiter) redisRecord(ctx context.Context, client, class string, now
 	return redisInt(values[0]) == 1, strconv.FormatInt(retry, 10), nil
 }
 
-func (l *rateLimiter) redisCount(ctx context.Context, client, class string, cutoff time.Time) (int, time.Time, error) {
+func (l *rateLimiter) redisCount(ctx context.Context, client, class string, cutoff time.Time) (float64, time.Time, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	key := l.cacheKey(client, class)
-	if err := l.cache.ZRemRangeByScore(ctx, key, "-inf", strconv.FormatInt(cutoff.UnixMilli(), 10)).Err(); err != nil {
+	now := l.now()
+	window := now.Sub(cutoff)
+	windowMS := window.Milliseconds()
+	if windowMS <= 0 {
+		return 0, time.Time{}, nil
+	}
+	nowMS := now.UnixMilli()
+	start := nowMS - nowMS%windowMS
+	current, err := l.cache.ZCount(ctx, key, strconv.FormatInt(start, 10), "+inf").Result()
+	if err != nil {
 		return 0, time.Time{}, err
 	}
-	count, err := l.cache.ZCard(ctx, key).Result()
-	if err != nil || count == 0 {
-		return int(count), time.Time{}, err
+	previous, err := l.cache.ZCount(ctx, key, "["+strconv.FormatInt(start-windowMS, 10), "("+strconv.FormatInt(start, 10)).Result()
+	if err != nil {
+		return 0, time.Time{}, err
 	}
-	first, err := l.cache.ZRangeWithScores(ctx, key, 0, 0).Result()
-	if err != nil || len(first) == 0 {
-		return int(count), time.Time{}, err
-	}
-	return int(count), time.UnixMilli(int64(first[0].Score)), nil
+	weighted := float64(current) + float64(previous)*float64(windowMS-(nowMS-start))/float64(windowMS)
+	return weighted, time.UnixMilli(start), nil
 }
 
 func (l *rateLimiter) cacheKey(client, class string) string {
@@ -613,8 +592,29 @@ func (l *rateLimiter) cacheKey(client, class string) string {
 	if !strings.HasSuffix(prefix, ":") {
 		prefix += ":"
 	}
-	hash := sha256.Sum256([]byte(client))
-	return prefix + "rate:{" + hex.EncodeToString(hash[:16]) + "}:" + class
+	return prefix + "rate:{" + l.identityKey(client) + "):" + l.identityClassKey(client, class)
+}
+
+func (l *rateLimiter) identityKey(client string) string {
+	key := l.secret
+	if len(key) == 0 {
+		fallback := sha256.Sum256([]byte("countries-rate-limit-fallback"))
+		key = fallback[:]
+	}
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(client))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (l *rateLimiter) identityClassKey(client, class string) string {
+	key := l.secret
+	if len(key) == 0 {
+		fallback := sha256.Sum256([]byte("countries-rate-limit-fallback"))
+		key = fallback[:]
+	}
+	mac := hmac.New(sha256.New, key)
+	_, _ = fmt.Fprintf(mac, "%s\x00%s", client, class)
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func (l *rateLimiter) cacheUnavailable(client, class string) {
@@ -628,7 +628,7 @@ func (l *rateLimiter) seedMemoryFromDatabase(client, class string, now time.Time
 	if l.db == nil {
 		return
 	}
-	keys := []rateLimitKey{{client: client, class: class}, {client: client, class: "global"}}
+	keys := []rateLimitKey{{client: l.identityClassKey(client, class), class: class}, {client: l.identityClassKey(client, "global"), class: "global"}}
 	for _, key := range keys {
 		l.mu.Lock()
 		if l.seeded[key] {
@@ -650,7 +650,7 @@ func (l *rateLimiter) seedMemoryFromDatabase(client, class string, now time.Time
 				window = time.Duration(l.config.Health.Window) * time.Second
 			case "strict":
 				window = time.Duration(l.config.Strict.Window) * time.Second
-			case "reports":
+			case "reports_minute":
 				window = time.Minute
 			case "reports_burst":
 				window = 10 * time.Second
@@ -659,9 +659,15 @@ func (l *rateLimiter) seedMemoryFromDatabase(client, class string, now time.Time
 		if window <= 0 {
 			continue
 		}
-		prefix := "ip:" + key.client + ":" + key.class + ":"
+		prefix := "hmac:"
+		if key.class == "global" {
+			prefix += l.identityClassKey(client, "global")
+		} else {
+			prefix += l.identityClassKey(client, class)
+		}
+		prefix += ":"
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		rows, err := l.db.QueryContext(ctx, `SELECT window_start FROM rate_limits WHERE key LIKE ? AND window_start >= ? ORDER BY window_start`, prefix+"%", now.Add(-window).Unix())
+		rows, err := l.db.QueryContext(ctx, `SELECT window_start FROM rate_limits WHERE key LIKE ? AND window_start >= ? ORDER BY window_start`, prefix+"%", now.Add(-2*window).Unix())
 		if err == nil {
 			for rows.Next() {
 				var timestamp int64
@@ -706,24 +712,62 @@ func redisInt(value interface{}) int64 {
 func (l *rateLimiter) withinWindow(key rateLimitKey, now time.Time, window time.Duration) rateLimitWindow {
 	current := l.windows[key]
 	firstValid := 0
-	for firstValid < len(current.events) && now.Sub(current.events[firstValid]) >= window {
+	for firstValid < len(current.events) && now.Sub(current.events[firstValid]) >= 2*window {
 		firstValid++
 	}
 	current.events = current.events[firstValid:]
 	return current
 }
 
+func weightedWindowCount(events []time.Time, now time.Time, window time.Duration) float64 {
+	if window <= 0 {
+		return 0
+	}
+	currentStart := time.Unix(0, now.UnixNano()-now.UnixNano()%int64(window))
+	current, previous := 0, 0
+	for _, event := range events {
+		if !event.Before(currentStart) {
+			current++
+		} else if !event.Before(currentStart.Add(-window)) {
+			previous++
+		}
+	}
+	elapsed := now.Sub(currentStart)
+	weightedPrevious := float64(previous) * float64(window-elapsed) / float64(window)
+	return float64(current) + weightedPrevious
+}
+
+func retryWindowBoundary(now time.Time, window time.Duration) string {
+	if window <= 0 {
+		return "1"
+	}
+	remaining := window - time.Duration(now.UnixNano()%int64(window))
+	seconds := int64(math.Ceil(remaining.Seconds()))
+	if seconds < 1 {
+		seconds = 1
+	}
+	return strconv.FormatInt(seconds, 10)
+}
+
 func (l *rateLimiter) prune(now time.Time) {
 	for key, current := range l.windows {
 		window := time.Minute
-		if key.class == "read" && l.config.Read.Window > 0 {
+		switch key.class {
+		case "read":
 			window = time.Duration(l.config.Read.Window) * time.Second
-		}
-		if key.class == "write" && l.config.Write.Window > 0 {
+		case "write":
 			window = time.Duration(l.config.Write.Window) * time.Second
-		}
-		if key.class == "health" && l.config.Health.Window > 0 {
+		case "health":
 			window = time.Duration(l.config.Health.Window) * time.Second
+		case "strict":
+			window = time.Duration(l.config.Strict.Window) * time.Second
+		case "auth_failures":
+			window = time.Duration(l.config.AuthFailures.Window) * time.Second
+		case "reports_burst":
+			window = 10 * time.Second
+		}
+		if window <= 0 {
+			window = time.Minute
 		}
 		current = l.withinWindow(key, now, window)
 		if len(current.events) == 0 {

@@ -159,6 +159,7 @@
   "health.feature.tor": "Tor",
   "health.feature.i2p": "I2P",
   "health.feature.geoip": "GeoIP",
+  "health.feature.cache_fallback": "خدمة العدادات غير متاحة",
   "health.feature.enabled": "مفعّل",
   "health.feature.disabled": "معطّل",
   "health.overlay.disabled": "معطّل",
@@ -969,5 +970,12 @@
   "debug.gallery.cancel": "إلغاء",
   "debug.gallery.save": "حفظ",
   "debug.gallery.popover": "حاوية منبثقة",
-  "debug.gallery.popover_content": "محتوى الحاوية المنبثقة"
+  "debug.gallery.popover_content": "محتوى الحاوية المنبثقة",
+  "format.date": "02/01/2006",
+  "format.time": "3:04 PM",
+  "format.datetime": "02/01/2006 3:04 PM",
+  "format.am": "ص",
+  "format.pm": "م",
+  "format.digits": "٠١٢٣٤٥٦٧٨٩",
+  "client.update.server_major_mismatch": "تحذير: يختلف الإصدار الرئيسي للعميل {cli} عن إصدار الخادم {server}."
 }

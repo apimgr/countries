@@ -393,7 +393,13 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	command := strings.ToLower(pos[0])
 	args = pos[1:]
-	if !contains(clientCommands, command) {
+	forceSearch := command == "--"
+	if forceSearch {
+		if len(args) == 0 {
+			return withClientExitCode(2, errors.New(clientText(lang, "usage.search")))
+		}
+		command = "search"
+	} else if !contains(clientCommands, command) {
 		command = "search"
 		args = pos
 	}

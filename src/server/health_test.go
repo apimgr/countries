@@ -76,7 +76,7 @@ func TestHealthTextFormatsKeepMachineAndFrontendLayoutsSeparate(t *testing.T) {
 		}
 		previous = index
 	}
-	frontendText := response.frontendText("en")
+	frontendText := response.frontendText(nil, "en")
 	if strings.Contains(frontendText, "project.name:") || strings.Contains(frontendText, "uptime: 1d 1h") || !strings.Contains(frontendText, "1 day 1 hour") {
 		t.Fatalf("frontend text is not the localized human layout: %q", frontendText)
 	}
@@ -106,6 +106,21 @@ func TestHealthUptimeAndTimestampFormats(t *testing.T) {
 	}
 	if got := humanHealthTimestamp(timestamp); got != "November 22, 2026 at 17:34:56 UTC" {
 		t.Errorf("humanHealthTimestamp() = %q", got)
+	}
+}
+
+func TestCacheFallbackIsReportedWithoutDegradingCoreHealth(t *testing.T) {
+	s := newTestServer(t)
+	s.cacheDegraded.Store(true)
+	response := s.buildHealthResponse()
+	if !response.Features.Cache.Fallback {
+		t.Fatal("health response did not expose the active cache fallback")
+	}
+	if response.Checks.Cache != "ok" {
+		t.Fatalf("cache health = %q, want ok while in-process rate counters serve", response.Checks.Cache)
+	}
+	if response.Status == "degraded" {
+		t.Fatal("cache fallback degraded core health")
 	}
 }
 

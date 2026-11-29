@@ -159,6 +159,7 @@
   "health.feature.tor": "Tor",
   "health.feature.i2p": "I2P",
   "health.feature.geoip": "GeoIP",
+  "health.feature.cache_fallback": "Counter backend unavailable",
   "health.feature.enabled": "enabled",
   "health.feature.disabled": "disabled",
   "health.overlay.disabled": "disabled",
@@ -953,5 +954,12 @@
   "debug.gallery.cancel": "Cancel",
   "debug.gallery.save": "Save",
   "debug.gallery.popover": "Popover",
-  "debug.gallery.popover_content": "Popover content"
+  "debug.gallery.popover_content": "Popover content",
+  "format.date": "01/02/2006",
+  "format.time": "3:04 PM",
+  "format.datetime": "01/02/2006 3:04 PM",
+  "format.am": "AM",
+  "format.pm": "PM",
+  "format.digits": "0123456789",
+  "client.update.server_major_mismatch": "Warning: CLI version {cli} and server version {server} have different major versions."
 }

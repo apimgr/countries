@@ -64,6 +64,20 @@ func TestMetricsRoutesRequireIndependentBearerTokens(t *testing.T) {
 	}
 }
 
+func TestMetricsServicesAllowUnauthenticatedRequestsOnlyWhenConfigured(t *testing.T) {
+	for _, path := range []string{"/server/metrics/prometheus", "/server/metrics/grafana", "/server/metrics/loki", "/api/v1/server/metrics/prometheus", "/api/metrics/grafana"} {
+		t.Run(path, func(t *testing.T) {
+			cfg := config.DefaultConfig().Server.Metrics
+			cfg.Auth.AllowUnauthenticated = true
+			response := httptest.NewRecorder()
+			metricsTestRouter(cfg).ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+			if response.Code != http.StatusOK {
+				t.Fatalf("unauthenticated status = %d, want 200: %s", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
 func TestMetricsGrafanaDashboardIsImportableAndCoversCategories(t *testing.T) {
 	cfg := config.DefaultConfig().Server.Metrics
 	cfg.Auth.Tokens.Grafana = "graf-secret"

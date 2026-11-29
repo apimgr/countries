@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 var interpolationPattern = regexp.MustCompile(`\{[a-zA-Z][a-zA-Z0-9_]*\}`)
@@ -119,6 +121,21 @@ func TestKeyConsistency(t *testing.T) {
 		if !equalStrings(currentKeys, englishKeys) {
 			t.Errorf("locale %s key set differs from en.json", lang)
 		}
+	}
+}
+
+func TestLocaleTimeFormattingAndTorUTC(t *testing.T) {
+	instant := time.Date(2024, time.December, 31, 19, 30, 0, 0, time.UTC)
+	if got, want := FormatTimeInZone(instant, "en", "America/New_York"), "12/31/2024 2:30 PM"; got != want {
+		t.Errorf("FormatTimeInZone() = %q, want %q", got, want)
+	}
+	if got, want := FormatTimeInZone(instant, "de", "UTC"), "31.12.2024 19:30"; got != want {
+		t.Errorf("German FormatTimeInZone() = %q, want %q", got, want)
+	}
+	t.Setenv("TZ", "America/New_York")
+	request := httptest.NewRequest("GET", "http://example.onion/page", nil)
+	if got, want := FormatTime(request, instant, "en"), "12/31/2024 7:30 PM"; got != want {
+		t.Errorf("Tor FormatTime() = %q, want UTC %q", got, want)
 	}
 }
 

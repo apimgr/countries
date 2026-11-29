@@ -1220,7 +1220,7 @@ func DefaultConfig() *Config {
 			Restore: RestoreConfig{MaxArchiveSize: "1G", MaxExpandedSize: "4G", MaxFiles: 10000, MaxFileSize: "512M", MaxRatio: 100},
 			Pages: PagesConfig{
 				Contact: ContactPageConfig{Enabled: true, Captcha: "simple", Antispam: ContactAntispamConfig{Honeypot: true, MinFillSeconds: 3, MaxAgeSeconds: 43200, PerIP: 5, PerEmail: 3, Global: 60, Window: "1h", MaxLinks: 10, RejectMarkup: true, BlockedWords: []string{}, BlockedEmailDomains: []string{}, Strikes: 3, BanHours: 24, ReviewMinSeconds: 2, ReviewMaxSeconds: 900, DuplicateWindowHours: 24}, SuccessMessage: "Thank you for your report."},
-				Help:    HelpPagesConfig{MCP: DefaultMCPHelpProjectContent()},
+				Help:    HelpPagesConfig{Content: "", MCP: DefaultMCPHelpProjectContent()},
 			},
 			Address:        "::",
 			TrustedProxies: TrustedProxiesConfig{Additional: []string{}},
@@ -3427,7 +3427,7 @@ func validateUpdateConfig(cfg *Config) {
 func validateRateLimitConfig(cfg *Config) {
 	defaults := DefaultConfig().Server.RateLimit
 	validateRule := func(name string, rule *RateLimitRuleConfig, fallback RateLimitRuleConfig) {
-		if rule.Requests < 1 || rule.Window < 1 {
+		if rule.Requests < 1 || rule.Window < 1 || rule.Window > 86400 {
 			log.Printf("Warning: invalid server.rate_limit.%s values; using defaults", name)
 			*rule = fallback
 		}

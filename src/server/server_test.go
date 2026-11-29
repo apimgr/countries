@@ -1198,6 +1198,30 @@ func TestRateLimitMiddlewareOnPublicAPI(t *testing.T) {
 	}
 }
 
+func TestBrowserReportCountValidatesSupportedShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		route string
+		body  string
+		count int
+		valid bool
+	}{
+		{"legacy csp", "csp", `{"csp-report":{"blocked-uri":"https://private.example/path"}}`, 1, true},
+		{"empty csp", "csp", `{"csp-report":{}}`, 0, false},
+		{"default reports", "default", `[{"type":"deprecation","body":{}}]`, 1, true},
+		{"malformed json", "default", `{`, 0, false},
+		{"wrong shape", "default", `{"type":"deprecation"}`, 0, false},
+		{"empty array", "nel", `[]`, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count, valid := browserReportCount(tc.route, []byte(tc.body))
+			if count != tc.count || valid != tc.valid {
+				t.Fatalf("browserReportCount() = (%d, %t), want (%d, %t)", count, valid, tc.count, tc.valid)
+			}
+		})
+	}
+}
+
 func TestHandleGetCountries(t *testing.T) {
 	s := newTestServer(t)
 	rec := doRequest(s, http.MethodGet, "/api/v1/countries", nil)

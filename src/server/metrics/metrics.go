@@ -717,7 +717,7 @@ func normalizeTable(value string) string {
 		return "other"
 	}
 	switch value {
-	case "app_secrets", "backups", "captcha_challenges", "countries", "rate_limits", "scheduler_tasks", "scheduler_history", "security_reports", "security_thanks":
+	case "app_secrets", "backups", "captcha_challenges", "countries", "rate_limits", "scheduler_tasks", "scheduler_history", "security_reports", "security_thanks", "server_state":
 		return value
 	default:
 		return "other"
