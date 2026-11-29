@@ -63,7 +63,7 @@ var complianceStandardNames = []string{
 }
 
 func runMaintenanceOps(command string, args []string, configDir, dataDir, logsDir, configPath string) (bool, error) {
-	if command != "token" && command != "data" && command != "security" && command != "compliance" {
+	if command != "token" && command != "data" && command != "security" && command != "compliance" && command != "scheduler" {
 		return false, nil
 	}
 	cfg, err := config.LoadConfigFromFile(configPath)
@@ -88,6 +88,8 @@ func runMaintenanceOps(command string, args []string, configDir, dataDir, logsDi
 		return true, maintenanceSecurityCommand(ctx, db, cfg, args, logsDir)
 	case "compliance":
 		return true, maintenanceComplianceCommand(ctx, db, cfg, args, configPath, logsDir)
+	case "scheduler":
+		return true, maintenanceSchedulerCommand(ctx, db, cfg, args, configPath, logsDir)
 	}
 	return false, nil
 }

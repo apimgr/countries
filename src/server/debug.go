@@ -289,3 +289,15 @@ func (s *Server) handleDebugGoroutines(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = w.Write(ensureTextNewline(stack[:length]))
 }
+
+func (s *Server) handleDebugComponents(w http.ResponseWriter, r *http.Request) {
+	data := s.pageContext(w, r, r.URL.Path)
+	data["Title"] = "Component gallery"
+	data["Previews"] = []map[string]string{
+		{"ID": "dark-ltr", "Theme": "Dark", "ThemeClass": "dark", "Direction": "ltr"},
+		{"ID": "dark-rtl", "Theme": "Dark", "ThemeClass": "dark", "Direction": "rtl"},
+		{"ID": "light-ltr", "Theme": "Light", "ThemeClass": "light", "Direction": "ltr"},
+		{"ID": "light-rtl", "Theme": "Light", "ThemeClass": "light", "Direction": "rtl"},
+	}
+	s.renderTemplateResponse(w, r, "debug-components.html", data, http.StatusOK)
+}

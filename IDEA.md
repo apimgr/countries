@@ -131,7 +131,7 @@ Country-data and public information routes below require no authentication. Owne
 | GET | `/api/{api_version}/server/security/thanks` | Public | Return disclosed researcher acknowledgments. |
 | GET | `/api/{api_version}/server/contact` | Public | Return contact form field definitions and validation metadata. |
 | POST | `/api/{api_version}/server/contact` | Public, antispam | Submit a two-step contact request or security report; returns delivery status and, for a report, its tracking ID. |
-| POST | `/api/{api_version}/server/reports/{report}` | Security report credential | Submit or confirm a security-report step; returns validation/review or the resulting tracking ID. |
+| POST | `/api/{api_version}/server/reports/{name}` | Public, rate-limited | Receive browser CSP, NEL, or default reports. |
 | GET | `/api/{api_version}/server/dpo` | Public | Return configured DPO contact details and the absolute privacy URL. |
 | GET | `/api/{api_version}/server/preferences` | Public | Read effective guest theme and language preferences. |
 | POST | `/api/{api_version}/server/preferences` | Public, CSRF | Save the caller's guest theme and language preferences. |
@@ -184,7 +184,7 @@ Country-data and public information routes below require no authentication. Owne
 | GET | `/api/healthz`, `/api/healthz.txt`, `/api/swagger` | Public | Stable unversioned health and OpenAPI discovery aliases. |
 | GET, POST | `/api/graphql` | Public | Execute read-only GraphQL queries through the stable unversioned alias; GET accepts `query`, optional `variables`, and `operationName`, and POST accepts a JSON request body. |
 | GET | `/api/autodiscover` | Public | Return server, API, overlay-address, and CLI version discovery data. |
-| GET | `/cli/binaries/{binary}` | Public | Download an allowlisted CLI binary. |
+| GET | `/api/{api_version}/cli/binaries/{filename}` | Public | Download a verified static CLI binary; Windows assets use an extensionless platform URL and serve the `.exe` release file. |
 | POST | `/mcp`, `/api/mcp` | Owner token | Handle MCP protocol requests using the compatibility endpoint aliases. |
 
 ### UI components

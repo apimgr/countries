@@ -2,13 +2,21 @@ package i18n
 
 import (
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 var interpolationPattern = regexp.MustCompile(`\{[a-zA-Z][a-zA-Z0-9_]*\}`)
+var templateTranslationKeyPattern = regexp.MustCompile(`\{\{\s*t\s+[^}]*?"([^"]+)"`)
 
 func TestKeyConsistency(t *testing.T) {
 	var english map[string]json.RawMessage
@@ -111,6 +119,148 @@ func TestKeyConsistency(t *testing.T) {
 		if !equalStrings(currentKeys, englishKeys) {
 			t.Errorf("locale %s key set differs from en.json", lang)
 		}
+	}
+}
+
+func TestStaticTranslationReferencesHaveEnglishKeys(t *testing.T) {
+	data, err := localeFiles.ReadFile("locales/en.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var english map[string]json.RawMessage
+	if err := json.Unmarshal(data, &english); err != nil {
+		t.Fatal(err)
+	}
+	englishKeys := make(map[string]struct{})
+	for key, value := range english {
+		if key == "meta" || key == "plurals" {
+			continue
+		}
+		flattenTestMessagesInto(englishKeys, key, value)
+	}
+	var pluralKeys map[string]json.RawMessage
+	if err := json.Unmarshal(english["plurals"], &pluralKeys); err != nil {
+		t.Fatalf("English plurals are invalid: %v", err)
+	}
+	for key := range pluralKeys {
+		englishKeys["plurals."+key] = struct{}{}
+	}
+
+	root := filepath.Clean(filepath.Join("..", "..", ".."))
+	sourceRoot := filepath.Join(root, "src")
+	fileSet := token.NewFileSet()
+	var missing []string
+	err = filepath.WalkDir(sourceRoot, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			if entry.Name() == "vendor" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		extension := filepath.Ext(path)
+		if extension == ".tmpl" {
+			contents, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for _, match := range templateTranslationKeyPattern.FindAllSubmatchIndex(contents, -1) {
+				key := string(contents[match[2]:match[3]])
+				keys := []string{key}
+				if strings.Contains(key, "%s") {
+					var variants []string
+					switch key {
+					case "server.page.contact.type_%s":
+						variants = []string{"abuse", "dmca", "privacy", "security"}
+					case "server.page.contact.severity_%s":
+						variants = []string{"critical", "high", "informational", "low", "medium"}
+					default:
+						variants = []string{"%s"}
+					}
+					keys = keys[:0]
+					for _, variant := range variants {
+						keys = append(keys, strings.Replace(key, "%s", variant, 1))
+					}
+				}
+				for _, staticKey := range keys {
+					if _, exists := englishKeys[staticKey]; !exists {
+						line := 1 + strings.Count(string(contents[:match[0]]), "\n")
+						missing = append(missing, filepath.ToSlash(strings.TrimPrefix(path, root+string(filepath.Separator)))+":"+strconv.Itoa(line)+": "+staticKey)
+					}
+				}
+			}
+			return nil
+		}
+		if extension != ".go" || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		file, err := parser.ParseFile(fileSet, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok || len(call.Args) < 2 {
+				return true
+			}
+			name := ""
+			switch function := call.Fun.(type) {
+			case *ast.Ident:
+				name = function.Name
+			case *ast.SelectorExpr:
+				name = function.Sel.Name
+			}
+			argument := 1
+			plural := false
+			switch name {
+			case "Translate", "TranslateFormat":
+			case "TranslatePlural":
+				plural = true
+			default:
+				return true
+			}
+			literal, ok := call.Args[argument].(*ast.BasicLit)
+			if !ok || literal.Kind != token.STRING {
+				return true
+			}
+			key, err := strconv.Unquote(literal.Value)
+			if err != nil {
+				return true
+			}
+			if plural && !strings.HasPrefix(key, "plurals.") {
+				key = "plurals." + key
+			}
+			if _, exists := englishKeys[key]; !exists {
+				position := fileSet.Position(literal.Pos())
+				missing = append(missing, filepath.ToSlash(strings.TrimPrefix(path, root+string(filepath.Separator)))+":"+strconv.Itoa(position.Line)+": "+key)
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("scan translation references: %v", err)
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		t.Errorf("static translation references missing from en.json:\n%s", strings.Join(missing, "\n"))
+	}
+}
+
+func flattenTestMessagesInto(keys map[string]struct{}, prefix string, raw json.RawMessage) {
+	var message string
+	if json.Unmarshal(raw, &message) == nil {
+		keys[prefix] = struct{}{}
+		return
+	}
+	var nested map[string]json.RawMessage
+	if json.Unmarshal(raw, &nested) != nil {
+		return
+	}
+	for key, value := range nested {
+		flattenTestMessagesInto(keys, prefix+"."+key, value)
 	}
 }
 

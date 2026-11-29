@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611241918-git
+##@Version           :  202611271529-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Sunday, November 22, 2026 00:00 EST
 # @@File              :  incus.sh
 # @@Description       :  Validate countries service behavior in isolated Debian and Alpine Incus instances.
-# @@Changelog         :  Use Incus-managed DNS for Alpine package setup and fail when test prerequisites cannot install.
+# @@Changelog         :  Bound init probes and expose AI.md resource and timeout controls.
 # @@TODO              :  None
 # @@Other             :  Requires Incus, Make, and GNU timeout.
 # @@Resource          :  AI.md PARTS 0, 23, 24, 26, 28, and 31
@@ -25,7 +25,7 @@ set -eo pipefail
 
 APPNAME="${0##*/}"
 # shellcheck disable=SC2034
-VERSION="202611241918-git"
+VERSION="202611271529-git"
 # shellcheck disable=SC2034
 RUN_USER="${USER:-unknown}"
 # shellcheck disable=SC2034
@@ -37,7 +37,14 @@ INCUS_PROJECT_ORG="$(awk -F ': *' '$1 == "project_org" { print $2; exit }' "${IN
 INCUS_INTERNAL_NAME="$(awk -F ': *' '$1 == "internal_name" { print $2; exit }' "${INCUS_PROJECT_DIR}/IDEA.md")"
 INCUS_INTERNAL_ORG="$(awk -F ': *' '$1 == "internal_org" { print $2; exit }' "${INCUS_PROJECT_DIR}/IDEA.md")"
 INCUS_MODE="${1:-all}"
-INCUS_TIMEOUT="${INCUS_TIMEOUT:-1800}"
+INCUS_OP_TIMEOUT="${INCUS_OP_TIMEOUT:-60}"
+INCUS_RESTART_TIMEOUT="${INCUS_RESTART_TIMEOUT:-180}"
+INCUS_INSTALL_TIMEOUT="${INCUS_INSTALL_TIMEOUT:-900}"
+INCUS_RUN_TIMEOUT="${INCUS_RUN_TIMEOUT:-3600}"
+INCUS_CPUS="${INCUS_CPUS:-2}"
+INCUS_MEM="${INCUS_MEM:-4GiB}"
+INCUS_CPU_PRIORITY="${INCUS_CPU_PRIORITY:-2}"
+INCUS_BUILD_TIMEOUT="${INCUS_BUILD_TIMEOUT:-1800}"
 INCUS_TEMP_DIR=""
 INCUS_INSTANCES=()
 
@@ -45,7 +52,12 @@ __fail() {
   printf 'FAIL: %s\n' "$*" >&2
   exit 1
 }
-__incus() { timeout "${INCUS_TIMEOUT}s" incus "$@"; }
+__incus() { timeout "${INCUS_OP_TIMEOUT}s" incus "$@"; }
+iexec() {
+  local seconds="$1" instance="$2"
+  shift 2
+  timeout "${seconds}s" incus exec "${instance}" -- "$@"
+}
 
 __cleanup() {
   local status=$? instance
@@ -76,29 +88,53 @@ __on_int() { exit 130; }
 __on_term() { exit 143; }
 
 __wait_boot() {
-  local instance="$1" mode="$2" attempt state
+  local instance="$1" mode="$2" attempt state ready
+  ready=0
   for ((attempt = 0; attempt < 60; attempt++)); do
-    if __incus exec "${instance}" -- true >/dev/null 2>&1; then break; fi
+    if iexec "${INCUS_OP_TIMEOUT}" "${instance}" true >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
     sleep 1
   done
+  [[ "${ready}" -eq 1 ]] || __fail "Instance ${instance} did not accept commands after launch or restart."
   if [[ "${mode}" == systemd ]]; then
+    ready=0
     for ((attempt = 0; attempt < 90; attempt++)); do
-      state="$(__incus exec "${instance}" -- systemctl is-system-running 2>/dev/null || true)"
-      [[ -n "${state}" && "${state}" != starting ]] && break
+      state="$(iexec "${INCUS_OP_TIMEOUT}" "${instance}" systemctl is-system-running 2>/dev/null || true)"
+      if [[ -n "${state}" && "${state}" != starting ]]; then
+        ready=1
+        break
+      fi
       sleep 1
     done
+    [[ "${ready}" -eq 1 ]] || __fail "systemd did not finish booting in ${instance}."
   else
+    ready=0
     for ((attempt = 0; attempt < 60; attempt++)); do
-      if __incus exec "${instance}" -- test -d /run/openrc >/dev/null 2>&1; then break; fi
+      if iexec "${INCUS_OP_TIMEOUT}" "${instance}" test -d /run/openrc >/dev/null 2>&1; then
+        ready=1
+        break
+      fi
       sleep 1
     done
+    [[ "${ready}" -eq 1 ]] || __fail "OpenRC did not initialize in ${instance}."
   fi
+  ready=0
+  for ((attempt = 0; attempt < 60; attempt++)); do
+    if iexec "${INCUS_OP_TIMEOUT}" "${instance}" sh -c 'ip route | grep "^default" >/dev/null' >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep 1
+  done
+  [[ "${ready}" -eq 1 ]] || __fail "Network routing did not become ready in ${instance}."
 }
 
 __install_openrc_packages() {
   local instance="$1" attempt
   for attempt in 1 2 3; do
-    if __incus exec "${instance}" -- sh -c 'apk add --no-cache bash curl jq file tor i2pd tzdata ca-certificates iproute2 shadow'; then
+    if iexec "${INCUS_INSTALL_TIMEOUT}" "${instance}" sh -c 'apk add --no-cache bash curl jq file tor i2pd tzdata ca-certificates iproute2 shadow'; then
       return 0
     fi
     ((attempt == 3)) || sleep $((attempt * 5))
@@ -113,33 +149,33 @@ __run_mode() {
   if __incus info "${instance}" >/dev/null 2>&1; then __fail "Refusing to use existing instance ${instance}."; fi
   INCUS_INSTANCES+=("${instance}")
   printf '=== %s: launch %s ===\n' "${mode}" "${image}"
-  __incus launch "${image}" "${instance}" -c limits.cpu=2 -c limits.memory=4GiB -c limits.cpu.priority=5
+  __incus launch "${image}" "${instance}" -c limits.cpu="${INCUS_CPUS}" -c limits.memory="${INCUS_MEM}" -c limits.cpu.priority="${INCUS_CPU_PRIORITY}"
   __wait_boot "${instance}" "${mode}"
   if [[ "${mode}" == systemd ]]; then
-    __incus exec "${instance}" -- bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bash curl jq file tor i2pd iproute2 ca-certificates' >/dev/null
-    __incus exec "${instance}" -- bash -c 'systemctl disable --now tor.service tor@default.service i2pd.service >/dev/null 2>&1 || true'
+    iexec "${INCUS_INSTALL_TIMEOUT}" "${instance}" bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bash curl jq file tor i2pd iproute2 ca-certificates' >/dev/null
+    iexec "${INCUS_OP_TIMEOUT}" "${instance}" bash -c 'systemctl disable --now tor.service tor@default.service i2pd.service >/dev/null 2>&1 || true'
   else
     __install_openrc_packages "${instance}" >/dev/null || __fail "Unable to install Alpine integration-test packages."
-    __incus exec "${instance}" -- sh -c 'rc-service tor stop >/dev/null 2>&1 || true; rc-service i2pd stop >/dev/null 2>&1 || true; rc-update del tor default >/dev/null 2>&1 || true; rc-update del i2pd default >/dev/null 2>&1 || true'
+    iexec "${INCUS_OP_TIMEOUT}" "${instance}" sh -c 'rc-service tor stop >/dev/null 2>&1 || true; rc-service i2pd stop >/dev/null 2>&1 || true; rc-update del tor default >/dev/null 2>&1 || true; rc-update del i2pd default >/dev/null 2>&1 || true'
   fi
   server_bin="${INCUS_BUILD_DIR}/${INCUS_PROJECT_NAME}"
   cli_bin="${INCUS_BUILD_DIR}/${INCUS_PROJECT_NAME}-cli"
   __incus file push "${server_bin}" "${instance}/usr/local/bin/${INCUS_PROJECT_NAME}"
-  __incus exec "${instance}" -- chmod 0755 "/usr/local/bin/${INCUS_PROJECT_NAME}"
+  iexec "${INCUS_OP_TIMEOUT}" "${instance}" chmod 0755 "/usr/local/bin/${INCUS_PROJECT_NAME}"
   if [[ -x "${cli_bin}" ]]; then
     __incus file push "${cli_bin}" "${instance}/usr/local/bin/${INCUS_PROJECT_NAME}-cli"
-    __incus exec "${instance}" -- chmod 0755 "/usr/local/bin/${INCUS_PROJECT_NAME}-cli"
+    iexec "${INCUS_OP_TIMEOUT}" "${instance}" chmod 0755 "/usr/local/bin/${INCUS_PROJECT_NAME}-cli"
   fi
   __run_remote "${instance}" "${mode}" "${INCUS_REMOTE_LIB}"$'\n'"${INCUS_REMOTE_MAIN}"
   printf '=== %s: restart container ===\n' "${mode}"
-  __incus restart "${instance}"
+  timeout "${INCUS_RESTART_TIMEOUT}s" incus restart "${instance}"
   __wait_boot "${instance}" "${mode}"
   __run_remote "${instance}" "${mode}" "${INCUS_REMOTE_LIB}"$'\n'"${INCUS_REMOTE_AFTER}"
 }
 
 __run_remote() {
   local instance="$1" mode="$2" script="$3"
-  printf '%s\n' "${script}" | __incus exec "${instance}" -- env \
+  printf '%s\n' "${script}" | iexec "${INCUS_RUN_TIMEOUT}" "${instance}" env \
     INIT_MODE="${mode}" PROJECT_NAME="${INCUS_PROJECT_NAME}" \
     INTERNAL_NAME="${INCUS_INTERNAL_NAME}" INTERNAL_ORG="${INCUS_INTERNAL_ORG}" \
     TOR_WAIT="${TOR_WAIT:-300}" I2P_WAIT="${I2P_WAIT:-600}" bash -s
@@ -180,9 +216,10 @@ chmod 0700 "${INCUS_TEMP_DIR}"
 mkdir -p "${INCUS_TEMP_DIR}/artifacts"
 cd "${INCUS_PROJECT_DIR}"
 printf '=== Building through Makefile ===\n'
-INCUS_BUILD_DIR="${INCUS_PROJECT_DIR}/binaries"
-INCUS_RELEASE_DIR="${INCUS_PROJECT_DIR}/releases"
-if ! timeout "${INCUS_TIMEOUT}s" make build BINDIR="${INCUS_BUILD_DIR}" RELDIR="${INCUS_RELEASE_DIR}" PLATFORMS= >"${INCUS_TEMP_DIR}/artifacts/build.log" 2>&1; then
+INCUS_BUILD_DIR="${INCUS_TEMP_DIR}/binaries"
+INCUS_RELEASE_DIR="${INCUS_TEMP_DIR}/releases"
+mkdir -p "${INCUS_BUILD_DIR}" "${INCUS_RELEASE_DIR}"
+if ! timeout "${INCUS_BUILD_TIMEOUT}s" make build BINDIR="${INCUS_BUILD_DIR}" RELDIR="${INCUS_RELEASE_DIR}" PLATFORMS= >"${INCUS_TEMP_DIR}/artifacts/build.log" 2>&1; then
   __fail "make build failed; see ${INCUS_TEMP_DIR}/artifacts/build.log"
 fi
 [[ -x "${INCUS_BUILD_DIR}/${INCUS_PROJECT_NAME}" ]] || __fail "Expected server binary missing from Makefile build output."
@@ -201,7 +238,7 @@ wait_for() { local seconds="$1" i; shift; for ((i=0; i<seconds; i++)); do "$@" >
 CONFIG_FILE="/etc/${INTERNAL_ORG}/${INTERNAL_NAME}/server.yml"
 DATA_ROOT="/var/lib/${INTERNAL_ORG}/${INTERNAL_NAME}"
 CONF_ROOT="/etc/${INTERNAL_ORG}/${INTERNAL_NAME}"
-port() { awk '/^server:/ { in_server=1; next } in_server && /^[^[:space:]]/ { in_server=0 } in_server && /^[[:space:]]+port:/ && !found { value=$2; gsub(/["'"']/, "", value); print value; found=1 }' "$CONFIG_FILE"; }
+port() { awk '/^server:/ { in_server=1; next } in_server && /^[^[:space:]]/ { in_server=0 } in_server && /^[[:space:]]+port:/ && !found { value=$2; gsub(/["\047]/, "", value); print value; found=1 }' "$CONFIG_FILE"; }
 api() { printf 'http://127.0.0.1:%s/api/v1/server/healthz' "$(port)"; }
 healthz() { curl -q -LSsf --max-time 10 -H 'Accept: application/json' "$(api)"; }
 healthz_up() { healthz | jq -e '.status' >/dev/null; }
@@ -260,6 +297,7 @@ else
 	sed -i '2i export DEBUG=true' "$UNIT_FILE"
 fi
 "/usr/local/bin/${PROJECT_NAME}" --service restart
+check "server configuration generated" wait_for 30 test -s "$CONFIG_FILE"
 check "debug endpoints enabled for operator route suite" wait_for 30 sh -c "curl -q -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer invalid' 'http://127.0.0.1:$(port)/debug/config' | grep '^401$'"
 if [ "$INIT_MODE" = openrc ]; then
  check "OpenRC shebang" sh -c "IFS= read -r first_line < '$UNIT_FILE'; [ \"\$first_line\" = '#!/sbin/openrc-run' ]"
@@ -360,9 +398,9 @@ fi
 check "health response contains no filesystem path" sh -c "! healthz | grep -Eq '/(etc|var|home|config|data)/'"
 check "I2P default is off outside Docker" test "$(overlay i2p enabled)" = false
 mkdir -p "$CONF_ROOT/yaml.d"
-printf 'server:\n  i2p:\n    enabled: true\n' > "$CONF_ROOT/yaml.d/50-i2p.yml"
-chown "$INTERNAL_NAME:$INTERNAL_NAME" "$CONF_ROOT/yaml.d" "$CONF_ROOT/yaml.d/50-i2p.yml"
-chmod 0700 "$CONF_ROOT/yaml.d"; chmod 0600 "$CONF_ROOT/yaml.d/50-i2p.yml"
+printf 'server:\n  i2p:\n    enabled: true\n' > "$CONF_ROOT/yaml.d/zz-i2p.yml"
+chown "$INTERNAL_NAME:$INTERNAL_NAME" "$CONF_ROOT/yaml.d" "$CONF_ROOT/yaml.d/zz-i2p.yml"
+chmod 0700 "$CONF_ROOT/yaml.d"; chmod 0600 "$CONF_ROOT/yaml.d/zz-i2p.yml"
 "/usr/local/bin/${PROJECT_NAME}" --service restart
 check_health "health after enabling I2P" 60
 check "i2pd binary installed" command -v i2pd
@@ -377,7 +415,7 @@ if [ "$(overlay i2p status)" = healthy ]; then
 else
  fail "I2P did not become healthy within ${I2P_WAIT}s"
 fi
-rm -f "$CONF_ROOT/yaml.d/50-i2p.yml"
+rm -f "$CONF_ROOT/yaml.d/zz-i2p.yml"
 "/usr/local/bin/${PROJECT_NAME}" --service restart
 check_health "health after I2P opt-out" 60
 check "I2P disabled after opt-out" test "$(overlay i2p enabled)" = false

@@ -45,8 +45,17 @@ func (m *Manager) startI2P(ctx context.Context) {
 		return
 	}
 	if provider == "i2pd" {
+		certsDir, certsErr := firstI2PCertificateDir([]string{
+			"/usr/share/i2pd/certificates",
+			"/var/lib/i2pd/certificates",
+			"/usr/local/share/i2pd/certificates",
+		})
+		if certsErr != nil {
+			m.failI2P(provider, "reseed certificates", certsErr)
+			return
+		}
 		var err error
-		samAddress, err = m.startI2PD(ctx, binaryPath, configRoot, dataRoot)
+		samAddress, err = m.startI2PD(ctx, binaryPath, configRoot, dataRoot, certsDir)
 		if err != nil {
 			m.failI2P(provider, "start i2pd", err)
 			return
@@ -311,7 +320,20 @@ func i2pHostname(priv string) (string, error) {
 	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(hash[:])) + ".b32.i2p", nil
 }
 
-func (m *Manager) startI2PD(ctx context.Context, binaryPath, configRoot, dataRoot string) (string, error) {
+func firstI2PCertificateDir(candidates []string) (string, error) {
+	for _, candidate := range candidates {
+		info, err := os.Stat(candidate)
+		if err == nil && info.IsDir() {
+			return candidate, nil
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("inspect %s: %w", candidate, err)
+		}
+	}
+	return "", fmt.Errorf("no packaged I2P reseed certificates found in %s", strings.Join(candidates, ", "))
+}
+
+func (m *Manager) startI2PD(ctx context.Context, binaryPath, configRoot, dataRoot, certsDir string) (string, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", err
@@ -322,7 +344,7 @@ func (m *Manager) startI2PD(ctx context.Context, binaryPath, configRoot, dataRoo
 	tunnelPath := filepath.Join(configRoot, "tunnels.conf")
 	tunnelDir := filepath.Join(configRoot, "tunnels.d")
 	pidPath := filepath.Join(dataRoot, "i2pd.pid")
-	settings := renderI2PDConfig(samPort, filepath.Join(m.opts.LogsDir, "i2pd.log"))
+	settings := renderI2PDConfig(samPort, filepath.Join(m.opts.LogsDir, "i2pd.log"), certsDir)
 	if err = os.WriteFile(confPath, []byte(settings), 0o600); err != nil {
 		return "", err
 	}
@@ -377,8 +399,8 @@ func (m *Manager) startI2PD(ctx context.Context, binaryPath, configRoot, dataRoo
 	return "", fmt.Errorf("i2pd SAM port startup timeout")
 }
 
-func renderI2PDConfig(samPort int, logPath string) string {
-	return fmt.Sprintf("daemon = false\nipv4 = true\nipv6 = false\nnotransit = true\nfloodfill = false\nlog = file\nlogfile = %s\nloglevel = warn\n\n[http]\nenabled = false\n[httpproxy]\nenabled = false\n[socksproxy]\nenabled = false\n[sam]\nenabled = true\naddress = 127.0.0.1\nport = %d\n[bob]\nenabled = false\n[i2cp]\nenabled = false\n[i2pcontrol]\nenabled = false\n[upnp]\nenabled = false\n", logPath, samPort)
+func renderI2PDConfig(samPort int, logPath, certsDir string) string {
+	return fmt.Sprintf("daemon = false\nipv4 = true\nipv6 = false\nnotransit = true\nfloodfill = false\ncertsdir = %s\nlog = file\nlogfile = %s\nloglevel = warn\n\n[http]\nenabled = false\n[httpproxy]\nenabled = false\n[socksproxy]\nenabled = false\n[sam]\nenabled = true\naddress = 127.0.0.1\nport = %d\n[bob]\nenabled = false\n[i2cp]\nenabled = false\n[i2pcontrol]\nenabled = false\n[upnp]\nenabled = false\n", certsDir, logPath, samPort)
 }
 
 func controlConnClosed(conn net.Conn) <-chan struct{} {

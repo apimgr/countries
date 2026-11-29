@@ -13,6 +13,7 @@ import (
 
 	"github.com/apimgr/countries/src/config"
 	"github.com/apimgr/countries/src/database"
+	backgroundscheduler "github.com/apimgr/countries/src/scheduler"
 	"github.com/apimgr/countries/src/testutil"
 )
 
@@ -348,5 +349,63 @@ func TestMaintenanceDispatchAuthorizationAndDatabase(t *testing.T) {
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close maintenance database: %v", err)
+	}
+}
+
+func TestMaintenanceSchedulerCommands(t *testing.T) {
+	db, root := maintenanceTestDB(t)
+	previousMirror := auditMirrorDB
+	auditMirrorDB = db
+	t.Cleanup(func() { auditMirrorDB = previousMirror })
+	cfg := config.DefaultConfig()
+	configPath := filepath.Join(root, "config", "server.yml")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(configPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	logsDir := filepath.Join(root, "logs")
+	store := database.NewSchedulerStore(db)
+	if err := store.SaveTask(context.Background(), backgroundscheduler.Task{ID: "backup_hourly", Name: "Hourly backup", Schedule: "@hourly", Enabled: true}); err != nil {
+		t.Fatalf("persist initial scheduler task: %v", err)
+	}
+
+	list := captureOutput(t, func() {
+		if err := maintenanceSchedulerCommand(context.Background(), db, cfg, []string{"list"}, configPath, logsDir); err != nil {
+			t.Fatalf("scheduler list: %v", err)
+		}
+	})
+	if !strings.Contains(list, "healthcheck_self") || !strings.Contains(list, "backup_daily") {
+		t.Fatalf("scheduler list omitted configured tasks: %s", list)
+	}
+	cfg.Server.Scheduler.Tasks["backup_hourly"] = config.SchedulerTaskConfig{Enabled: false, Schedule: "@hourly"}
+	list = captureOutput(t, func() {
+		if err := maintenanceSchedulerCommand(context.Background(), db, cfg, []string{"list"}, configPath, logsDir); err != nil {
+			t.Fatalf("scheduler list after config update: %v", err)
+		}
+	})
+	if !strings.Contains(list, "backup_hourly\tfalse\t@hourly") {
+		t.Fatalf("scheduler list ignored current configuration: %s", list)
+	}
+	runner := backgroundscheduler.NewWithOptions(backgroundscheduler.Options{Store: database.NewSchedulerStore(db), Timezone: "UTC", Logf: func(string, string, ...any) {}})
+	if err := runner.Register(backgroundscheduler.Task{ID: "healthcheck_self", Name: "Self health check", Schedule: "@daily", Enabled: true, Func: func(context.Context) error { return db.Ping() }}); err != nil {
+		t.Fatalf("register scheduler task: %v", err)
+	}
+	if err := runner.Restore(context.Background()); err != nil {
+		t.Fatalf("restore scheduler task: %v", err)
+	}
+	if err := runSchedulerMaintenanceTask(runner, "healthcheck_self", logsDir); err != nil {
+		t.Fatalf("scheduler run: %v", err)
+	}
+	history, err := database.NewSchedulerStore(db).LoadHistory(context.Background(), "healthcheck_self")
+	if err != nil || len(history) != 1 || history[0].Status != "success" {
+		t.Fatalf("scheduler history = (%+v, %v), want one successful run", history, err)
+	}
+	if err := maintenanceSchedulerCommand(context.Background(), db, cfg, []string{"disable", "backup_hourly"}, configPath, logsDir); err != nil {
+		t.Fatalf("scheduler disable: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(configPath), "yaml.d", "maintenance.yml")); err != nil {
+		t.Fatalf("scheduler setting drop-in was not written: %v", err)
 	}
 }

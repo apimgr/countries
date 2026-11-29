@@ -125,7 +125,7 @@ func TestOpenRCUsesSeparateSupervisorPIDFile(t *testing.T) {
 		"command=\"/usr/local/bin/countries\"",
 		"pidfile=\"/var/run/apimgr-countries.pid\"",
 		"command_background=true",
-		"retry=\"TERM/60\"",
+		"retry=\"TERM/60/KILL/5\"",
 		"checkpath -d -m 0755 -o countries:countries /var/run/apimgr/countries",
 	} {
 		if !strings.Contains(content, required) {

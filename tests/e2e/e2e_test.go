@@ -1018,71 +1018,112 @@ func isOptionalRuntimeRoute(path string) bool {
 }
 
 func documentedAPIRoutes(document, sourceName string) [][3]string {
-	var tables []string
+	var sections []string
 	if sourceName == "IDEA.md" {
 		start := strings.Index(document, "### API routes")
 		if start < 0 {
 			return nil
 		}
-		document = document[start+len("### API routes"):]
-		if end := strings.Index(document, "\n## "); end >= 0 {
-			document = document[:end]
+		section := document[start+len("### API routes"):]
+		if end := strings.Index(section, "\n## "); end >= 0 {
+			section = section[:end]
 		}
-		tables = append(tables, document)
+		sections = append(sections, section)
 	} else {
 		start := strings.Index(document, "## Root-Level Endpoints")
 		if start < 0 {
 			return nil
 		}
-		rootEndpoints := document[start:]
-		if end := strings.Index(rootEndpoints, "**NOTE:** OpenAPI is JSON only"); end >= 0 {
-			rootEndpoints = rootEndpoints[:end]
+		root := document[start:]
+		if end := strings.Index(root, "**NOTE:** OpenAPI is JSON only"); end >= 0 {
+			root = root[:end]
 		}
-		tables = append(tables, rootEndpoints)
+		sections = append(sections, root)
 		if start := strings.Index(document, "### /server/ API Endpoints"); start >= 0 {
-			serverEndpoints := document[start+len("### /server/ API Endpoints"):]
-			if end := strings.Index(serverEndpoints, "\n### "); end >= 0 {
-				serverEndpoints = serverEndpoints[:end]
+			server := document[start+len("### /server/ API Endpoints"):]
+			if end := strings.Index(server, "\n### "); end >= 0 {
+				server = server[:end]
 			}
-			tables = append(tables, serverEndpoints)
+			sections = append(sections, server)
 		}
 	}
-	code := regexp.MustCompile("`([^`]+)`")
+
+	pathCellPattern := regexp.MustCompile("^`(/[^`]+)`$")
 	var routes [][3]string
-	for _, table := range tables {
-		for _, row := range strings.Split(table, "\n") {
-			cells := strings.Split(row, "|")
-			if len(cells) < 4 {
+	for _, section := range sections {
+		lines := strings.Split(section, "\n")
+		for index := 0; index+1 < len(lines); index++ {
+			header := markdownTableCells(lines[index])
+			if len(header) == 0 {
 				continue
 			}
-			methodCell, routeCell := strings.TrimSpace(cells[1]), cells[2]
-			if sourceName == "AI.md" {
-				routeCell, methodCell = cells[1], strings.TrimSpace(cells[2])
+			pathIndex, methodIndex := -1, -1
+			for column, name := range header {
+				switch strings.ToLower(strings.TrimSpace(name)) {
+				case "endpoint", "path", "route":
+					pathIndex = column
+				case "method", "methods":
+					methodIndex = column
+				}
 			}
-			if !strings.Contains(strings.ToUpper(methodCell), "GET") && !strings.Contains(strings.ToUpper(methodCell), "POST") && !strings.Contains(strings.ToUpper(methodCell), "PATCH") && !strings.Contains(strings.ToUpper(methodCell), "DELETE") && !strings.Contains(strings.ToUpper(methodCell), "PUT") {
+			if pathIndex < 0 || methodIndex < 0 || !isMarkdownTableSeparator(lines[index+1]) {
 				continue
 			}
-			methods := strings.Split(strings.ToLower(methodCell), ",")
-			paths := code.FindAllStringSubmatch(routeCell, -1)
-			for _, entry := range paths {
-				path := strings.ReplaceAll(entry[1], "{api_version}", "v1")
+			for row := index + 2; row < len(lines); row++ {
+				cells := markdownTableCells(lines[row])
+				if len(cells) <= pathIndex || len(cells) <= methodIndex {
+					break
+				}
+				pathMatch := pathCellPattern.FindStringSubmatch(strings.TrimSpace(cells[pathIndex]))
+				if len(pathMatch) != 2 {
+					continue
+				}
+				path := strings.ReplaceAll(pathMatch[1], "{api_version}", "v1")
 				if (!strings.HasPrefix(path, "/api/") && path != "/mcp") || strings.ContainsAny(path, "[]*") {
 					continue
 				}
-				textVariant := strings.Contains(routeCell, ".txt")
+				textVariant := strings.HasSuffix(path, ".txt")
+				if textVariant {
+					path = strings.TrimSuffix(path, ".txt")
+				}
+				methods := strings.FieldsFunc(strings.ToLower(strings.TrimSpace(cells[methodIndex])), func(r rune) bool { return r == ',' || r == '/' })
 				for _, method := range methods {
-					method = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(method), "|"))
-					if method == "all" || method == "get, post" || method == "get post" {
+					method = strings.TrimSpace(method)
+					if method == "all" || (method != "get" && method != "head" && method != "post" && method != "put" && method != "patch" && method != "delete" && method != "options") {
 						continue
 					}
-					if method == "get" || method == "post" || method == "patch" || method == "delete" || method == "put" {
-						routes = append(routes, [3]string{method, path, strconv.FormatBool(textVariant)})
-					}
+					routes = append(routes, [3]string{method, path, strconv.FormatBool(textVariant)})
 				}
 			}
+			index++
 		}
 	}
 	return routes
+}
+
+func markdownTableCells(line string) []string {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "|") || !strings.HasSuffix(line, "|") {
+		return nil
+	}
+	cells := strings.Split(line[1:len(line)-1], "|")
+	for index := range cells {
+		cells[index] = strings.TrimSpace(cells[index])
+	}
+	return cells
+}
+
+func isMarkdownTableSeparator(line string) bool {
+	cells := markdownTableCells(line)
+	if len(cells) == 0 {
+		return false
+	}
+	for _, cell := range cells {
+		if strings.Trim(cell, ":- ") != "" || !strings.Contains(cell, "-") {
+			return false
+		}
+	}
+	return true
 }
 
 func TestTier1OwnerTokenLifecycleAPI(t *testing.T) {
@@ -1157,10 +1198,84 @@ func TestTier1OwnerTokenLifecycleAPI(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(string(body), "e2e-client") || strings.Contains(string(body), primary) || strings.Contains(string(body), linked) {
 		t.Fatal("token list did not expose metadata only")
 	}
-	if status, _ := call(http.MethodGet, listPath, linked, ""); status != http.StatusForbidden {
-		t.Fatalf("linked token management status=%d, want 403", status)
+	linkedManagementRoutes := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, listPath, ""},
+		{http.MethodPost, listPath, `{"name":"forbidden"}`},
+		{http.MethodPost, listPath + "/primary/reveal", `{}`},
+		{http.MethodPost, listPath + "/primary/rotate", `{"confirm":true}`},
+		{http.MethodDelete, listPath + "/primary", `{"confirm":true}`},
+	}
+	for _, route := range linkedManagementRoutes {
+		if status, _ := call(route.method, route.path, linked, route.body); status != http.StatusForbidden {
+			t.Errorf("linked token %s %s status=%d, want 403", route.method, route.path, status)
+		}
+	}
+	if status, _ := call(http.MethodPost, listPath+"/primary", linked, `{}`); status != http.StatusConflict {
+		t.Errorf("linked token primary issue status=%d, want 409", status)
 	}
 	linkedPath := listPath + "/" + linkedID
+	for _, route := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, linkedPath + "/reveal", `{}`},
+		{http.MethodPost, linkedPath + "/rotate", `{"confirm":true}`},
+		{http.MethodPatch, linkedPath, `{"name":"forbidden"}`},
+		{http.MethodDelete, linkedPath, `{"confirm":true}`},
+	} {
+		if status, _ := call(route.method, route.path, linked, route.body); status != http.StatusForbidden {
+			t.Errorf("linked token %s %s status=%d, want 403", route.method, route.path, status)
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+	mcpVersion := "2026-07-28"
+	mcpBody, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "getcountriesCode", "arguments": map[string]any{"code": "US"}},
+		"_meta":  map[string]any{"io.modelcontextprotocol/protocolVersion": mcpVersion},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	callMCP := func(token string) (int, []byte) {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/server/mcp", strings.NewReader(string(mcpBody)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Mcp-Method", "tools/call")
+		request.Header.Set("Mcp-Name", "getcountriesCode")
+		request.Header.Set("MCP-Protocol-Version", mcpVersion)
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		content, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response.StatusCode, content
+	}
+	if status, body := callMCP(""); status != http.StatusUnauthorized {
+		t.Errorf("MCP tools/call without token status=%d, want 401: %s", status, body)
+	}
+	for name, token := range map[string]string{"primary owner": primary, "linked owner": linked} {
+		if status, body := callMCP(token); status != http.StatusOK || !strings.Contains(string(body), `"result"`) {
+			t.Errorf("MCP tools/call with %s token status=%d, want 200: %s", name, status, body)
+		}
+	}
 	status, _ = call(http.MethodPatch, linkedPath, primary, `{"name":"renamed-client","expires":"30d"}`)
 	if status != http.StatusOK {
 		t.Fatalf("linked token update status=%d, want 200", status)
@@ -1595,14 +1710,14 @@ func TestTier3FullJSFlowsAndResponsiveShell(t *testing.T) {
 	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL+"/server/preferences"), chromedp.SetValue("#theme", "light"), chromedp.SetValue("#preference-language", "ja"), chromedp.Submit(`main form[action="/server/preferences"]`), chromedp.WaitReady("html")); err != nil {
 		t.Fatalf("JavaScript light theme preference failed: %v", err)
 	}
-	lightBackground, err := chromedp.Run(ctx, chromedp.Evaluate[string](`getComputedStyle(document.documentElement).getPropertyValue('--color-bg-primary').trim()`))
+	lightBackground, err := chromedp.Run(ctx, chromedp.Evaluate[string](`getComputedStyle(document.documentElement).getPropertyValue('--color-bg').trim()`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL+"/server/preferences"), chromedp.SetValue("#theme", "dark"), chromedp.SetValue("#preference-language", "ja"), chromedp.Submit(`main form[action="/server/preferences"]`), chromedp.WaitReady("html")); err != nil {
 		t.Fatalf("JavaScript dark theme preference failed: %v", err)
 	}
-	darkBackground, err := chromedp.Run(ctx, chromedp.Evaluate[string](`getComputedStyle(document.documentElement).getPropertyValue('--color-bg-primary').trim()`))
+	darkBackground, err := chromedp.Run(ctx, chromedp.Evaluate[string](`getComputedStyle(document.documentElement).getPropertyValue('--color-bg').trim()`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1619,7 +1734,7 @@ func TestTier3FullJSFlowsAndResponsiveShell(t *testing.T) {
 	if !strings.Contains(theme, "theme-auto") {
 		t.Fatalf("automatic theme was not applied: %q", theme)
 	}
-	autoDarkBackground, err := chromedp.Run(ctx, chromedp.Evaluate[string](`getComputedStyle(document.documentElement).getPropertyValue('--color-bg-primary').trim()`))
+	autoDarkBackground, err := chromedp.Run(ctx, chromedp.Evaluate[string](`getComputedStyle(document.documentElement).getPropertyValue('--color-bg').trim()`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1629,7 +1744,7 @@ func TestTier3FullJSFlowsAndResponsiveShell(t *testing.T) {
 	if _, err := chromedp.Run(ctx, emulateColorScheme("light")); err != nil {
 		t.Fatal(err)
 	}
-	autoLightBackground, err := chromedp.Run(ctx, chromedp.Evaluate[string](`getComputedStyle(document.documentElement).getPropertyValue('--color-bg-primary').trim()`))
+	autoLightBackground, err := chromedp.Run(ctx, chromedp.Evaluate[string](`getComputedStyle(document.documentElement).getPropertyValue('--color-bg').trim()`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1688,6 +1803,225 @@ func TestTier3OwnerTokenIssueAndOneTimeDisplay(t *testing.T) {
 	}
 	if !strings.HasPrefix(strings.TrimSpace(primary), "own_") {
 		t.Fatal("the token page did not show the newly issued token")
+	}
+	primary = strings.TrimSpace(primary)
+	_, err = chromedp.Run(ctx, chromedp.Action[chromedp.Void](func(ctx context.Context, target *chromedp.Target) (chromedp.Void, error) {
+		values, err := cdp.Call(ctx, target, network.GetCookies, network.GetCookiesParams{URLs: []string{baseURL}})
+		if err != nil {
+			return chromedp.Void{}, err
+		}
+		for _, cookie := range values.Cookies {
+			if cookie.Name == "countries_owner_token_gId2fHet" {
+				if !cookie.HTTPOnly || cookie.Value != primary {
+					return chromedp.Void{}, fmt.Errorf("owner cookie attributes/value are incorrect: httpOnly=%t", cookie.HTTPOnly)
+				}
+				return chromedp.Void{}, nil
+			}
+		}
+		return chromedp.Void{}, fmt.Errorf("owner token cookie was not set")
+	}))
+	if err != nil {
+		t.Fatalf("verify owner token cookie: %v", err)
+	}
+	if err := chromedp.Do(ctx,
+		chromedp.Navigate(baseURL+"/server/preferences/tokens"),
+		chromedp.WaitVisible(`#primary`),
+		chromedp.WaitNotPresent(`[data-token-secret]`)); err != nil {
+		t.Fatalf("verify the issued token is masked after its initial display: %v", err)
+	}
+	if err := chromedp.Do(ctx,
+		chromedp.Click(`form[action="/server/preferences/token/reveal"] button[type="submit"]`),
+		chromedp.WaitVisible(`[data-token-secret][data-token-kind="primary"]`)); err != nil {
+		t.Fatalf("reveal the primary token: %v", err)
+	}
+	revealedPrimary, err := chromedp.Run(ctx, chromedp.TextContent(`[data-token-secret][data-token-kind="primary"]`))
+	if err != nil || strings.TrimSpace(revealedPrimary) != primary {
+		t.Fatalf("primary reveal did not match the issued token: %v", err)
+	}
+	createSubmitted, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+		const form = document.querySelector('form[action="/server/preferences/tokens"]');
+		if (!form) return false;
+		for (const [name, value] of [['name', 'e2e-linked'], ['expiry', '7d']]) {
+			const field = form.elements.namedItem(name);
+			if (!field) return false;
+			field.value = value;
+			field.dispatchEvent(new Event('input', {bubbles: true}));
+			field.dispatchEvent(new Event('change', {bubbles: true}));
+		}
+		form.requestSubmit();
+		return true;
+	})()`))
+	if err != nil || !createSubmitted {
+		t.Fatalf("create a linked token in the browser: %v", err)
+	}
+	if err := chromedp.Do(ctx, chromedp.WaitVisible(`.token-list-item [data-token-secret][data-token-kind="linked"]`)); err != nil {
+		t.Fatalf("wait for created linked-token page: %v", err)
+	}
+	linked, err := chromedp.Run(ctx, chromedp.TextContent(`.token-list-item [data-token-secret][data-token-kind="linked"]`))
+	if err != nil || !strings.HasPrefix(strings.TrimSpace(linked), "own_") || strings.TrimSpace(linked) == primary {
+		t.Fatalf("the linked-token form did not reveal an independent one-time token: %v", err)
+	}
+	linked = strings.TrimSpace(linked)
+	linkedID, err := chromedp.Run(ctx, chromedp.Evaluate[string](`document.querySelector('.token-list-item')?.id.replace(/^token-/, '') || ''`))
+	if err != nil || linkedID == "" {
+		t.Fatalf("linked token row has no stable ID: %v", err)
+	}
+	if err := chromedp.Do(ctx,
+		chromedp.Navigate(baseURL+"/server/preferences"),
+		chromedp.WaitVisible(`#main-content`),
+		chromedp.Navigate(baseURL+"/server/preferences/tokens"),
+		chromedp.WaitVisible(`#token-`+linkedID)); err != nil {
+		t.Fatalf("return to the token page after linked-token issuance: %v", err)
+	}
+	maskedLinkedPage, err := chromedp.Run(ctx, chromedp.OuterHTML(`#token-`+linkedID))
+	if err != nil || strings.Contains(maskedLinkedPage, linked) || strings.Contains(maskedLinkedPage, "data-token-secret") {
+		t.Fatalf("linked token remained visible after its one-time display: %v", err)
+	}
+	editSelector := `#token-` + linkedID + ` form[action$="/update"]`
+	editOpened, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => { const details = document.querySelector(`+strconv.Quote(editSelector)+`)?.closest('details'); if (!details) return false; details.open = true; return details.open; })()`))
+	if err != nil || !editOpened {
+		t.Fatalf("open the linked-token edit form: %v", err)
+	}
+	editSubmitted, err := chromedp.Run(ctx, chromedp.Evaluate[bool](fmt.Sprintf(`(() => {
+		const form = document.querySelector(%q);
+		if (!form) return false;
+		for (const [name, value] of [['name', 'e2e-renamed'], ['expiry', '30d'], ['expires_on', '']]) {
+			const field = form.elements.namedItem(name);
+			if (!field) return false;
+			field.value = value;
+			field.dispatchEvent(new Event('input', {bubbles: true}));
+			field.dispatchEvent(new Event('change', {bubbles: true}));
+		}
+		form.requestSubmit();
+		return true;
+	})()`, editSelector)))
+	if err != nil || !editSubmitted {
+		t.Fatalf("rename and change linked-token expiry in the browser: %v", err)
+	}
+	if err := chromedp.Do(ctx, chromedp.WaitVisible(`#token-`+linkedID)); err != nil {
+		t.Fatalf("wait for updated linked-token page: %v", err)
+	}
+	linkedName, err := chromedp.Run(ctx, chromedp.TextContent(`#token-`+linkedID+` h3`))
+	if err != nil || linkedName != "e2e-renamed" {
+		t.Fatalf("linked-token rename was not rendered: %q (%v)", linkedName, err)
+	}
+	linkedRevealForm := fmt.Sprintf("#token-%s form[action=\"/server/preferences/tokens/%s/reveal\"]", linkedID, linkedID)
+	formSubmitted, err := chromedp.Run(ctx, chromedp.Evaluate[bool](fmt.Sprintf("(() => { const form = document.querySelector(%q); if (!form) return false; form.requestSubmit(); return true; })()", linkedRevealForm)))
+	if err != nil || !formSubmitted {
+		t.Fatalf("submit the linked-token reveal form: %v", err)
+	}
+	if err := chromedp.Do(ctx, chromedp.WaitVisible(`#token-`+linkedID+` [data-token-secret][data-token-kind="linked"]`)); err != nil {
+		t.Fatalf("reveal the linked token: %v", err)
+	}
+	rotateTrigger := `#token-` + linkedID + ` button[popovertarget="rotate-token-` + linkedID + `"]`
+	triggerClicked, err := chromedp.Run(ctx, chromedp.Evaluate[bool](fmt.Sprintf("(() => { const button = document.querySelector(%q); if (!button) return false; button.click(); return true; })()", rotateTrigger)))
+	if err != nil || !triggerClicked {
+		t.Fatalf("activate linked-token rotation confirmation: %v", err)
+	}
+	popoverSelector := "#rotate-token-" + linkedID
+	popoverOpen, err := chromedp.Run(ctx, chromedp.Evaluate[bool](fmt.Sprintf("document.querySelector(%q)?.matches(':popover-open') || false", popoverSelector)))
+	if err != nil || !popoverOpen {
+		popoverOpen, err = chromedp.Run(ctx, chromedp.Evaluate[bool](fmt.Sprintf("(() => { const popover = document.querySelector(%q); if (!popover) return false; popover.showPopover(); return popover.matches(':popover-open'); })()", popoverSelector)))
+	}
+	if err != nil || !popoverOpen {
+		t.Fatalf("linked-token rotation confirmation did not open: %v", err)
+	}
+	rotateSubmitted, err := chromedp.Run(ctx, chromedp.Evaluate[bool](fmt.Sprintf("(() => { const form = document.querySelector(%q + ' form'); if (!form) return false; form.requestSubmit(); return true; })()", popoverSelector)))
+	if err != nil || !rotateSubmitted {
+		t.Fatalf("submit the linked-token rotation form: %v", err)
+	}
+	if err := chromedp.Do(ctx, chromedp.WaitVisible(`#token-`+linkedID+` [data-token-secret][data-token-kind="linked"]`)); err != nil {
+		t.Fatalf("rotate the linked token in the browser: %v", err)
+	}
+	rotatedLinked, err := chromedp.Run(ctx, chromedp.TextContent(`#token-`+linkedID+` [data-token-secret][data-token-kind="linked"]`))
+	if err != nil || strings.TrimSpace(rotatedLinked) == linked {
+		t.Fatalf("linked-token rotation did not replace its value: %v", err)
+	}
+	primaryTriggerClicked, err := chromedp.Run(ctx, chromedp.Evaluate[bool]("(() => { const button = document.querySelector('#primary button[popovertarget=\"rotate-primary-confirm\"]'); if (!button) return false; button.click(); return true; })()"))
+	if err != nil || !primaryTriggerClicked {
+		t.Fatalf("activate primary-token rotation confirmation: %v", err)
+	}
+	primaryPopoverOpen, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`document.querySelector('#rotate-primary-confirm')?.matches(':popover-open') || false`))
+	if err != nil || !primaryPopoverOpen {
+		primaryPopoverOpen, err = chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => { const popover = document.querySelector('#rotate-primary-confirm'); if (!popover) return false; popover.showPopover(); return popover.matches(':popover-open'); })()`))
+	}
+	if err != nil || !primaryPopoverOpen {
+		t.Fatalf("primary-token rotation confirmation did not open: %v", err)
+	}
+	primaryRotateSubmitted, err := chromedp.Run(ctx, chromedp.Evaluate[bool]("(() => { const form = document.querySelector('#rotate-primary-confirm form'); if (!form) return false; form.requestSubmit(); return true; })()"))
+	if err != nil || !primaryRotateSubmitted {
+		t.Fatalf("submit the primary-token rotation form: %v", err)
+	}
+	if err := chromedp.Do(ctx, chromedp.WaitVisible(`#primary [data-token-secret][data-token-kind="primary"]`)); err != nil {
+		t.Fatalf("rotate the primary token in the browser: %v", err)
+	}
+	rotatedPrimary, err := chromedp.Run(ctx, chromedp.TextContent(`#primary [data-token-secret][data-token-kind="primary"]`))
+	if err != nil || strings.TrimSpace(rotatedPrimary) == primary {
+		t.Fatalf("primary-token rotation did not replace its value: %v", err)
+	}
+	rotatedPrimary = strings.TrimSpace(rotatedPrimary)
+	pageResponse, err := http.Get(baseURL + "/server/preferences/tokens")
+	if err != nil {
+		t.Fatalf("open the owner-token restore form for invalid-token coverage: %v", err)
+	}
+	pageHTML, err := io.ReadAll(pageResponse.Body)
+	_ = pageResponse.Body.Close()
+	if err != nil || pageResponse.StatusCode != http.StatusOK {
+		t.Fatalf("read owner-token restore page: status=%d err=%v", pageResponse.StatusCode, err)
+	}
+	csrfMatch := regexp.MustCompile(`name="csrf_token" value="([^"]+)"`).FindSubmatch(pageHTML)
+	if len(csrfMatch) != 2 {
+		t.Fatal("owner-token restore form omitted its CSRF token")
+	}
+	var csrfCookie *http.Cookie
+	for _, cookie := range pageResponse.Cookies() {
+		if cookie.Name == "csrf_token" {
+			csrfCookie = cookie
+			break
+		}
+	}
+	if csrfCookie == nil {
+		t.Fatal("owner-token restore page omitted its CSRF cookie")
+	}
+	invalidForm := url.Values{"csrf_token": {string(csrfMatch[1])}, "primary_token": {"invalid-owner-token"}}
+	invalidRequest, err := http.NewRequest(http.MethodPost, baseURL+"/server/preferences/token/restore", strings.NewReader(invalidForm.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalidRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	invalidRequest.AddCookie(csrfCookie)
+	invalidResponse, err := (&http.Client{Timeout: 10 * time.Second}).Do(invalidRequest)
+	if err != nil {
+		t.Fatalf("submit an invalid owner token: %v", err)
+	}
+	invalidHTML, err := io.ReadAll(invalidResponse.Body)
+	_ = invalidResponse.Body.Close()
+	invalidPage := string(invalidHTML)
+	if err != nil || invalidResponse.StatusCode != http.StatusOK || !strings.Contains(invalidPage, `role="alert"`) || !strings.Contains(invalidPage, `id="main-content"`) || strings.Contains(invalidPage, "own_") || strings.Contains(invalidPage, "e2e-linked") {
+		t.Fatalf("invalid restore did not render a safe error page: status=%d err=%v alert=%t main=%t token_prefix=%t resource_hint=%t", invalidResponse.StatusCode, err, strings.Contains(invalidPage, `role="alert"`), strings.Contains(invalidPage, `id="main-content"`), strings.Contains(invalidPage, "own_"), strings.Contains(invalidPage, "e2e-linked"))
+	}
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL+"/server/preferences/tokens"), chromedp.WaitVisible(`#primary`)); err != nil {
+		t.Fatalf("verify the rotated token is masked in the browser: %v", err)
+	}
+	revokeTrigger := `#token-` + linkedID + ` button[popovertarget="revoke-token-` + linkedID + `"]`
+	revokeTriggerClicked, err := chromedp.Run(ctx, chromedp.Evaluate[bool](fmt.Sprintf("(() => { const button = document.querySelector(%q); if (!button) return false; button.click(); return true; })()", revokeTrigger)))
+	if err != nil || !revokeTriggerClicked {
+		t.Fatalf("activate linked-token revocation confirmation: %v", err)
+	}
+	revokeSelector := "#revoke-token-" + linkedID
+	revokePopoverOpen, err := chromedp.Run(ctx, chromedp.Evaluate[bool](fmt.Sprintf("document.querySelector(%q)?.matches(':popover-open') || false", revokeSelector)))
+	if err != nil || !revokePopoverOpen {
+		revokePopoverOpen, err = chromedp.Run(ctx, chromedp.Evaluate[bool](fmt.Sprintf("(() => { const popover = document.querySelector(%q); if (!popover) return false; popover.showPopover(); return popover.matches(':popover-open'); })()", revokeSelector)))
+	}
+	if err != nil || !revokePopoverOpen {
+		t.Fatalf("linked-token revocation confirmation did not open: %v", err)
+	}
+	revokeSubmitted, err := chromedp.Run(ctx, chromedp.Evaluate[bool](fmt.Sprintf("(() => { const form = document.querySelector(%q + ' form'); if (!form) return false; form.requestSubmit(); return true; })()", revokeSelector)))
+	if err != nil || !revokeSubmitted {
+		t.Fatalf("submit the linked-token revoke form: %v", err)
+	}
+	if err := chromedp.Do(ctx, chromedp.WaitNotPresent(`#token-`+linkedID)); err != nil {
+		t.Fatalf("revoke the linked token in the browser: %v", err)
 	}
 	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL+"/server/preferences/tokens")); err != nil {
 		t.Fatal(err)
@@ -1929,6 +2263,16 @@ func emulateColorScheme(scheme string) chromedp.Action[chromedp.Void] {
 	return func(ctx context.Context, target *chromedp.Target) (chromedp.Void, error) {
 		params := emulation.SetEmulatedMediaParams{
 			Features: []*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: scheme}},
+		}
+		_, err := cdp.Call(ctx, target, emulation.SetEmulatedMedia, params)
+		return chromedp.Void{}, err
+	}
+}
+
+func emulateLayoutReducedMotion() chromedp.Action[chromedp.Void] {
+	return func(ctx context.Context, target *chromedp.Target) (chromedp.Void, error) {
+		params := emulation.SetEmulatedMediaParams{
+			Features: []*emulation.MediaFeature{{Name: "prefers-reduced-motion", Value: "reduce"}},
 		}
 		_, err := cdp.Call(ctx, target, emulation.SetEmulatedMedia, params)
 		return chromedp.Void{}, err

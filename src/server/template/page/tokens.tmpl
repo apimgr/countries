@@ -4,9 +4,9 @@
   <meta name="description" content="{{t .Lang "tokens.description"}}">
   <meta name="owner-token-storage-key" content="countries_owner_token_gId2fHet">{{end}}
 {{define "content"}}
-<main class="container container-md" id="main-content">
-    <header class="page-header"><nav class="breadcrumb" aria-label="Breadcrumb"><a href="{{path .URLPrefix "/server/preferences"}}">{{t .Lang "tokens.back_preferences"}}</a></nav><h1 class="page-title">{{t .Lang "tokens.title"}}</h1><p class="page-lead">{{t .Lang "tokens.description"}}</p></header>
-    {{if .TokenError}}<p class="alert alert-danger" role="alert">{{if eq .TokenError "invalid"}}{{t .Lang "tokens.error_invalid"}}{{else}}{{t .Lang "error.generic"}}{{end}}</p>{{end}}
+<main class="container container-sm" id="main-content">
+    <header class="page-header"><nav class="breadcrumb" aria-label="Breadcrumb"><a class="nav-link" href="{{path .URLPrefix "/server/preferences"}}">{{t .Lang "tokens.back_preferences"}}</a></nav><h1 class="page-title">{{t .Lang "tokens.title"}}</h1><p class="page-lead">{{t .Lang "tokens.description"}}</p></header>
+    {{if .TokenError}}<p class="alert alert-error" role="alert">{{if eq .TokenError "invalid"}}{{t .Lang "tokens.error_invalid"}}{{else}}{{t .Lang "error.generic"}}{{end}}</p>{{end}}
     {{if .NoticeKey}}<p class="alert alert-success" role="status">{{t .Lang .NoticeKey}}</p>{{end}}
     {{if not .HasOwner}}
     <section class="section-card" id="new-token" aria-labelledby="new-token-title">
@@ -30,7 +30,7 @@
     {{else}}
     <div class="token-management-layout">
       {{with .Primary}}
-      <section class="section-card" id="primary" aria-labelledby="primary-title">
+      <section class="section-card token-primary" id="primary" aria-labelledby="primary-title">
         <h2 id="primary-title">{{t $.Lang "tokens.primary_title"}}</h2>
         <p><span class="badge">{{t $.Lang "tokens.active"}}</span></p>
         {{if and $.RevealedToken (eq $.RevealedTokenID .Record.ID)}}<code class="copy-value" data-token-secret data-token-kind="primary">{{$.RevealedToken}}</code><button class="btn btn-secondary" type="button" data-copy-value data-copy-label="{{t $.Lang "tokens.copy"}}" data-copied="{{t $.Lang "tokens.copied"}}" data-copy-failed="{{t $.Lang "tokens.copy_failed"}}">{{t $.Lang "tokens.copy"}}</button><p>{{t $.Lang "tokens.shown_once"}}</p>
@@ -45,7 +45,7 @@
       {{end}}
       <section class="section-card token-linked-card" aria-labelledby="linked-title">
         <h2 id="linked-title">{{t .Lang "tokens.linked_title"}} ({{len .Linked}})</h2>
-        {{if .Linked}}<ul class="token-list">{{range .Linked}}
+        {{if .Linked}}<ul class="token-list{{if gt (len .Linked) 1}} token-list--multiple{{end}}">{{range .Linked}}
         <li class="token-list-item" id="token-{{.Record.ID}}">
           <h3>{{.Record.Name}}</h3>
           <p><span class="badge">{{if eq .Status "active"}}{{t $.Lang "tokens.active"}}{{else if eq .Status "expired"}}{{t $.Lang "tokens.expired"}}{{else}}{{t $.Lang "tokens.revoked"}}{{end}}</span></p>

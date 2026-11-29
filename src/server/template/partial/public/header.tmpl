@@ -3,7 +3,7 @@
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <input type="hidden" name="theme" value="{{nextTheme .Theme}}">
   <input type="hidden" name="redirect" value="{{path .URLPrefix .Path}}">
-  <button type="submit" aria-label="{{t .Lang "theme.switch"}}" title="{{t .Lang "theme.switch"}}">{{themeName .Lang (nextTheme .Theme)}}</button>
+  <button class="btn btn-secondary" type="submit" aria-label="{{t .Lang "theme.switch"}}" title="{{t .Lang "theme.switch"}}">{{themeName .Lang (nextTheme .Theme)}}</button>
 </form>
 {{end}}
 {{define "site-header"}}
@@ -20,9 +20,9 @@
 </header>
 <div class="nav-panel" id="nav-panel">
   <label for="nav-toggle" class="nav-close" aria-label="{{t .Lang "nav.close"}}">✕</label>
-  <a href="{{path .URLPrefix "/"}}"{{if eq .Path "/"}} aria-current="page"{{end}}>{{t .Lang "nav.home"}}</a>
-  <a href="{{path .URLPrefix "/search"}}"{{if eq .Path "/search"}} aria-current="page"{{end}}>{{t .Lang "nav.search"}}</a>
-  <a href="{{path .URLPrefix "/coordinates"}}"{{if eq .Path "/coordinates"}} aria-current="page"{{end}}>{{t .Lang "nav.location"}}</a>
+  <a class="nav-link" href="{{path .URLPrefix "/"}}"{{if eq .Path "/"}} aria-current="page"{{end}}>{{t .Lang "nav.home"}}</a>
+  <a class="nav-link" href="{{path .URLPrefix "/search"}}"{{if eq .Path "/search"}} aria-current="page"{{end}}>{{t .Lang "nav.search"}}</a>
+  <a class="nav-link" href="{{path .URLPrefix "/coordinates"}}"{{if eq .Path "/coordinates"}} aria-current="page"{{end}}>{{t .Lang "nav.location"}}</a>
 </div>
 <label for="nav-toggle" class="nav-overlay" aria-label="{{t .Lang "nav.close"}}"></label>
 {{end}}

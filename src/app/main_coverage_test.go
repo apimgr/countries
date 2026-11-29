@@ -26,6 +26,19 @@ func TestServerTimezoneAndStartupOverlayDefaults(t *testing.T) {
 	}
 }
 
+func TestPromptBackupPasswordUsesProjectEnvironmentVariable(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "encrypted-backup")
+	if err := os.WriteFile(path, []byte("BKUP1payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COUNTRIES_BACKUP_PASSWORD", "backup-secret")
+	password, err := promptBackupPassword(path, os.Stdin, os.Stderr)
+	if err != nil || password != "backup-secret" {
+		t.Fatalf("promptBackupPassword() = %q, %v; want env password", password, err)
+	}
+}
+
 func TestMaybeEscalateSystemServiceRejectsUnrecognizedCommand(t *testing.T) {
 	if maybeEscalateSystemService("not-a-service-command", false) {
 		t.Fatal("unrecognized command attempted privilege escalation")
@@ -156,6 +169,7 @@ func TestRecordUpdateAudit(t *testing.T) {
 }
 
 func TestRestoreAuthorizationAndPasswordPrompt(t *testing.T) {
+	t.Setenv("COUNTRIES_BACKUP_PASSWORD", "")
 	dir := testutil.TempDir(t)
 	input, err := os.CreateTemp(dir, "stdin-*")
 	if err != nil {

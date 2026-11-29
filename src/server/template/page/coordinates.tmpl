@@ -99,7 +99,7 @@
                 <!-- Loading State -->
                 <div id="loading" class="loading-state" aria-live="polite" hidden>
                     <div class="loading-spinner"></div>
-                    <p>{{t .Lang "server.page.coordinates.loading"}}</p>
+                    <p class="loading-text">{{t .Lang "server.page.coordinates.loading"}}</p>
                 </div>
 
                 <!-- Results Section -->
@@ -114,7 +114,7 @@
                 <div id="emptyState" class="empty-state" hidden>
                     <div class="empty-state-icon">📍</div>
                     <h3 class="empty-state-title">{{t .Lang "server.page.coordinates.no_country"}}</h3>
-                    <p class="empty-state-description">{{t .Lang "server.page.coordinates.no_nearby_country"}}</p>
+                    <p class="empty-state-message">{{t .Lang "server.page.coordinates.no_nearby_country"}}</p>
                 </div>
             </div>
         </section>

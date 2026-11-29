@@ -20,24 +20,6 @@ type languageOption struct {
 	NativeName string
 }
 
-func (s *Server) languagePreferenceConsentMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		apiPath := strings.TrimSuffix(s.requestURLPrefix(r), "/") + "/api/"
-		if r.Method == http.MethodGet && r.URL.Query().Has("lang") &&
-			!strings.HasPrefix(r.URL.Path, apiPath) && !s.preferencesConsentAccepted(r) {
-			query := r.URL.Query()
-			query.Del("lang")
-			query.Set("consent_required", "1")
-			redirect := *r.URL
-			redirect.RawQuery = query.Encode()
-			w.Header().Set("Cache-Control", "no-store")
-			http.Redirect(w, r, redirect.RequestURI(), http.StatusSeeOther)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
 func nextTheme(theme string) string {
 	switch theme {
 	case "dark":
@@ -139,7 +121,7 @@ func (s *Server) languageForRequest(w http.ResponseWriter, r *http.Request) stri
 		}
 		return lang
 	}
-	if requestPrivacySignal(r) == "" {
+	if s.preferencesConsentAccepted(r) && requestPrivacySignal(r) == "" {
 		if cookie, err := r.Cookie("lang"); err == nil && i18n.IsSupported(cookie.Value) {
 			return strings.ToLower(cookie.Value)
 		}

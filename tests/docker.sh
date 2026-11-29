@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611231230-git
+##@Version           :  202611280418-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created           :  Sunday, November 22, 2026 02:11 EST
 # @@File              :  docker.sh
 # @@Description       :  Validate the server and client binaries inside isolated Docker containers.
-# @@Changelog         :  Check server API assertions against documented JSON contracts.
+# @@Changelog         :  Use an available explicit bridge subnet for isolated smoke tests.
 # @@TODO              :  None
 # @@Other             :  Requires Docker, Make, GNU timeout, and the configured Go build image.
 # @@Resource          :  AI.md PARTS 26 and 28
@@ -25,7 +25,7 @@ set -eo pipefail
 
 APPNAME="${0##*/}"
 # shellcheck disable=SC2034
-VERSION="202611222004-git"
+VERSION="202611280418-git"
 # shellcheck disable=SC2034
 RUN_USER="${USER:-unknown}"
 # shellcheck disable=SC2034
@@ -42,6 +42,7 @@ DOCKER_TEST_BUILD_DIR=""
 DOCKER_TEST_ALPINE_IMAGE="alpine:latest"
 DOCKER_TEST_KEEP_ARTIFACTS=0
 DOCKER_TEST_FAILURES=0
+DOCKER_TEST_SUBNET=""
 DOCKER_TEST_PORT="$((64000 + RANDOM % 1000))"
 DOCKER_TEST_BASE_URL="http://127.0.0.1:${DOCKER_TEST_PORT}"
 
@@ -422,6 +423,22 @@ DOCKER_TEST_DATA_DIR="${DOCKER_TEST_ARTIFACT_DIR}/data"
 DOCKER_TEST_LOG_DIR="${DOCKER_TEST_ARTIFACT_DIR}/logs"
 mkdir -p "${DOCKER_TEST_CONFIG_DIR}" "${DOCKER_TEST_DATA_DIR}" "${DOCKER_TEST_LOG_DIR}"
 chmod 700 "${DOCKER_TEST_CONFIG_DIR}" "${DOCKER_TEST_DATA_DIR}" "${DOCKER_TEST_LOG_DIR}"
+mkdir -m 700 "${DOCKER_TEST_CONFIG_DIR}/yaml.d"
+cat >"${DOCKER_TEST_CONFIG_DIR}/yaml.d/security.yml" <<'EOF'
+server:
+  rate_limit:
+    read:
+      requests: 1000
+      window: 60
+    write:
+      requests: 1000
+      window: 60
+    health:
+      requests: 1000
+      window: 60
+    global_burst: 1000
+EOF
+chmod 600 "${DOCKER_TEST_CONFIG_DIR}/yaml.d/security.yml"
 
 __say "Building ${DOCKER_TEST_PROJECT_NAME} and its CLI in the required Go container..."
 if ! DOCKER_TEST_BUILD_OUTPUT="$(timeout 600s make -C "${DOCKER_TEST_PROJECT_DIR}" BINDIR="${DOCKER_TEST_BUILD_DIR}" RELDIR="${DOCKER_TEST_RELEASE_DIR}" PLATFORMS= build 2>&1)"; then
@@ -436,7 +453,14 @@ if [[ ! -x "${DOCKER_TEST_BUILD_DIR}/${DOCKER_TEST_PROJECT_NAME}" || ! -x "${DOC
 fi
 
 DOCKER_TEST_NETWORK_NAME="${DOCKER_TEST_PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-timeout 15s docker network create --driver bridge "${DOCKER_TEST_NETWORK_NAME}" >/dev/null || __fail "The Docker binary test network could not be created."
+for _ in {1..64}; do
+  DOCKER_TEST_SUBNET="10.253.$((RANDOM % 256)).0/24"
+  if timeout 15s docker network create --driver bridge --subnet "${DOCKER_TEST_SUBNET}" "${DOCKER_TEST_NETWORK_NAME}" >/dev/null 2>&1; then
+    break
+  fi
+  DOCKER_TEST_SUBNET=""
+done
+[[ -n "${DOCKER_TEST_SUBNET}" ]] || __fail "The Docker binary test network could not be created from the available private subnets."
 timeout 30s docker run --detach --init --name "${DOCKER_TEST_CONTAINER_NAME}" --network "${DOCKER_TEST_NETWORK_NAME}" \
   --memory=1g --cpus=2 --pids-limit=128 --security-opt=no-new-privileges:true \
   --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m --tmpfs /run:rw,nosuid,nodev,noexec,size=8m \
@@ -564,9 +588,9 @@ __assert_text_contains "robots.txt discovery" "/robots.txt" "User-agent: *"
 __assert_text_contains "robots sitemap declaration" "/robots.txt" "Sitemap:"
 __assert_contains "manifest discovery" "/manifest.json" "name"
 __assert_contains "service worker asset" "/sw.js" "CACHE_NAME"
-__assert_contains "common stylesheet asset" "/static/css/common.css" "--color-bg-primary"
+__assert_contains "common stylesheet asset" "/static/css/common.css" "--color-bg:"
 __assert_contains "shared components stylesheet asset" "/static/css/components.css" ".btn-primary"
-__assert_contains "public stylesheet asset" "/static/css/public.css" ".header"
+__assert_contains "public stylesheet asset" "/static/css/public.css" "@layer pages"
 __assert_contains "main JavaScript asset" "/static/js/app.js" "addEventListener"
 __assert_contains "sitemap discovery" "/sitemap.xml" "urlset"
 __assert_contains "Swagger API alias" "/api/swagger" "openapi"

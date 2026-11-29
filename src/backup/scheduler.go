@@ -558,6 +558,38 @@ func NewestFullArchive(ctx context.Context, projectName, backupDir string) (stri
 	return latestPath, nil
 }
 
+// DefaultTestArchives returns the newest full backup and every present daily or
+// hourly incremental archive, in the order the maintenance command verifies them.
+func DefaultTestArchives(ctx context.Context, projectName, backupDir string) ([]string, error) {
+	full, err := NewestFullArchive(ctx, projectName, backupDir)
+	if err != nil {
+		return nil, err
+	}
+	if full == "" {
+		return nil, nil
+	}
+	archives := []string{full}
+	for _, kind := range []string{"daily", "hourly"} {
+		for _, extension := range []string{".tar.gz", ".tar.gz.enc"} {
+			path := filepath.Join(backupDir, projectName+"-"+kind+extension)
+			info, err := os.Lstat(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("inspect %s incremental backup: %w", kind, err)
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return nil, fmt.Errorf("%s incremental backup is a symbolic link: %s", kind, path)
+			}
+			if info.Mode().IsRegular() {
+				archives = append(archives, path)
+			}
+		}
+	}
+	return archives, nil
+}
+
 func (s *Scheduler) diskPressure() (bool, string, error) {
 	usage, err := s.options.DiskUsage(s.backupDir)
 	if err != nil {

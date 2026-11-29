@@ -14,6 +14,7 @@ mkdir -p "$artifact_parent"
 artifact_dir="$(mktemp -d "$artifact_parent/${internal_name}-e2e-XXXXXX")"
 chmod 700 "$artifact_dir"
 network_name="countries-e2e-$(basename "$artifact_dir" | tr -cd '[:alnum:]')"
+network_subnet=""
 browser_name="countries-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 server_name="countries-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 keep_artifacts=0
@@ -80,12 +81,23 @@ docker run --rm \
   -e CGO_ENABLED=0 \
   casjaysdev/go:latest mod download
 
-docker network create --internal "$network_name" >/dev/null
+for _ in {1..64}; do
+  network_subnet="10.252.$((RANDOM % 256)).0/24"
+  if docker network create --internal --subnet "$network_subnet" "$network_name" >/dev/null 2>&1; then
+    break
+  fi
+  network_subnet=""
+done
+if [[ -z "$network_subnet" ]]; then
+  printf 'Could not create an isolated browser network from the available private subnets.\n' >&2
+  exit 1
+fi
 docker run --rm -d \
   --network "$network_name" \
   --network-alias countries-e2e-browser \
   --name "$browser_name" \
-  chromedp/headless-shell:latest >/dev/null
+  chromedp/headless-shell:latest \
+  --unsafely-treat-insecure-origin-as-secure="http://countries-e2e-server:$port" >/dev/null
 
 set +e
 docker run --rm \
@@ -108,8 +120,9 @@ docker run --rm \
   -e COUNTRIES_E2E_BASE_URL="http://countries-e2e-server:$port" \
   -e COUNTRIES_E2E_BINARY=/artifacts/countries \
   -e CHROMEDP_REMOTE_WS=ws://countries-e2e-browser:9222/ \
+  -e E2E_TEST_RUN="${E2E_TEST_RUN:-.}" \
   casjaysdev/go:latest \
-  -c 'go build -trimpath -o /artifacts/countries ./src && go test -tags e2e ./tests/e2e/...'
+  -c 'go build -trimpath -o /artifacts/countries ./src && go test -timeout 35m -tags e2e -run "$E2E_TEST_RUN" ./tests/e2e/...'
 status=$?
 set -e
 if [[ "$status" -ne 0 ]]; then

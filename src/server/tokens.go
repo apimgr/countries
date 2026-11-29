@@ -739,7 +739,7 @@ func (s *Server) tokensPageData(w http.ResponseWriter, r *http.Request, apiReque
 	data["Linked"] = []tokenPageItem{}
 	data["TokenStatus"] = ""
 	data["NoticeKey"] = ""
-	data["TokenError"] = ""
+	data["TokenError"] = r.URL.Query().Get("error")
 	data["PrimaryLast4"] = ""
 	data["PrimaryLinkedCount"] = 0
 	data["PrimaryResourceCount"] = int64(0)

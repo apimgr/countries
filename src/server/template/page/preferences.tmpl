@@ -16,7 +16,7 @@
       <fieldset>
         <legend>{{t .Lang "preferences.appearance"}}</legend>
         <label for="theme">{{t .Lang "theme.label"}}</label>
-        <select id="theme" name="theme">
+        <select class="input" id="theme" name="theme">
           <option value="dark" {{if eq .Theme "dark"}}selected{{end}}>{{t .Lang "theme.dark"}}</option>
           <option value="light" {{if eq .Theme "light"}}selected{{end}}>{{t .Lang "theme.light"}}</option>
           <option value="auto" {{if eq .Theme "auto"}}selected{{end}}>{{t .Lang "theme.auto"}}</option>
@@ -27,7 +27,7 @@
       <fieldset id="language">
         <legend>{{t .Lang "preferences.language"}}</legend>
         <label for="preference-language">{{t .Lang "nav.language"}}</label>
-        <select id="preference-language" name="lang">
+        <select class="input" id="preference-language" name="lang">
           <option value="auto" {{if eq .LanguagePreference "auto"}}selected{{end}}>{{t .Lang "language.automatic"}} ({{.DetectedLanguageName}})</option>
           {{range .Languages}}<option lang="{{.Code}}" value="{{.Code}}" {{if eq .Code $.LanguagePreference}}selected{{end}}>{{.NativeName}}</option>{{end}}
         </select>
@@ -37,22 +37,24 @@
       <fieldset>
         <legend>{{t .Lang "preferences.privacy"}}</legend>
         <input type="hidden" name="consent_form" value="1">
-        <label><input type="checkbox" checked disabled> {{t .Lang "preferences.essential"}}</label>
-        <label id="consent-preferences"><input type="checkbox" name="consent_preferences" {{if .ConsentPreferences}}checked{{end}}> {{t .Lang "preferences.preference_cookies"}}</label>
-        <label><input type="checkbox" name="consent_analytics" {{if .ConsentAnalytics}}checked{{end}}> {{t .Lang "preferences.analytics_cookies"}}</label>
-        {{if .ShowCCPA}}<label><input type="checkbox" name="ccpa_opt_out" {{if .CCPAOptOut}}checked{{end}}> {{t .Lang "preferences.ccpa"}}</label>{{end}}
+        <div class="stack">
+        <label class="check"><input class="check-box" type="checkbox" checked disabled> <span class="check-label">{{t .Lang "preferences.essential"}}</span></label>
+        {{if .CookiePreferencesEnabled}}<label class="check" id="consent-preferences"><input class="check-box" type="checkbox" name="consent_preferences" {{if .ConsentPreferences}}checked{{end}}> <span class="check-label">{{t .Lang "preferences.preference_cookies"}}</span></label>{{end}}
+        {{if .CookieAnalyticsEnabled}}<label class="check"><input class="check-box" type="checkbox" name="consent_analytics" {{if .ConsentAnalytics}}checked{{end}}> <span class="check-label">{{t .Lang "preferences.analytics_cookies"}}</span></label>{{end}}
+        {{if .ShowCCPA}}<label class="check"><input class="check-box" type="checkbox" name="ccpa_opt_out" {{if .CCPAOptOut}}checked{{end}}> <span class="check-label">{{t .Lang "preferences.ccpa"}}</span></label>{{end}}
+        </div>
       </fieldset>
       </section>
-      <div class="preference-actions">
-        <a href="{{path .URLPrefix "/server/preferences"}}">{{t .Lang "preferences.cancel"}}</a>
-        <button type="button" popovertarget="reset-warning">{{t .Lang "preferences.reset"}}</button>
-        <button type="submit">{{t .Lang "theme.save"}}</button>
+      <div class="form-actions">
+        <a class="btn btn-secondary" href="{{path .URLPrefix "/server/preferences"}}">{{t .Lang "preferences.cancel"}}</a>
+        <button class="btn btn-secondary" type="button" popovertarget="reset-warning">{{t .Lang "preferences.reset"}}</button>
+        <button class="btn btn-primary" type="submit">{{t .Lang "theme.save"}}</button>
       </div>
       <div id="reset-warning" popover>
         <h2>{{t .Lang "preferences.forget_title"}}</h2>
         <p>{{t .Lang "preferences.reset_warning"}}</p>
-        <button type="button" popovertarget="reset-warning" popovertargetaction="hide">{{t .Lang "preferences.keep"}}</button>
-        <button type="submit" name="action" value="reset">{{t .Lang "preferences.erase"}}</button>
+        <button class="btn btn-secondary" type="button" popovertarget="reset-warning" popovertargetaction="hide">{{t .Lang "preferences.keep"}}</button>
+        <button class="btn btn-danger" type="submit" name="action" value="reset">{{t .Lang "preferences.erase"}}</button>
       </div>
     </form>
     <section class="section-card" aria-labelledby="more-preferences"><h2 id="more-preferences">{{t .Lang "preferences.more"}}</h2><ul class="hub-list">{{range .PreferencePages}}<li class="hub-item"><a class="hub-link" href="{{path $.URLPrefix .Path}}"><span class="hub-title">{{t $.Lang .TitleKey}}</span><span class="hub-desc">{{t $.Lang .DescriptionKey}}</span></a></li>{{end}}</ul></section>

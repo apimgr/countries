@@ -62,17 +62,19 @@ func (s *Server) handlePreferencesSyncAPI(w http.ResponseWriter, r *http.Request
 	}
 	values = mergePreferenceValues(decodePreferenceCode(values.Get("code")), values)
 	applied, ignored := s.applyPreferenceImport(w, r, values)
-	consentRequired := !s.preferencesConsentAccepted(r)
-	if len(applied) == 0 && !consentRequired {
+	consentRequired := s.preferencesConsentRequired(r)
+	if len(applied) == 0 && !consentRequired && s.config.Server.Privacy.Cookies.Preferences.Enabled {
 		writeAPIError(w, http.StatusBadRequest, "VALIDATION_FAILED", "No supported preference value was supplied")
 		return
 	}
 	theme, lang := s.themeForRequest(r), s.languageForRequest(w, r)
-	if value := values.Get("theme"); validTheme(value) {
-		theme = value
-	}
-	if value, valid := normalizePreferenceLanguage(values.Get("lang")); valid {
-		lang = value
+	if s.preferencesConsentAccepted(r) {
+		if value := values.Get("theme"); validTheme(value) {
+			theme = value
+		}
+		if value, valid := normalizePreferenceLanguage(values.Get("lang")); valid {
+			lang = value
+		}
 	}
 	data := map[string]interface{}{"theme": theme, "lang": lang, "prefs": map[string]string{}, "applied": applied, "ignored": ignored}
 	if consentRequired {
@@ -197,7 +199,7 @@ func (s *Server) handlePreferencesSyncSave(w http.ResponseWriter, r *http.Reques
 	s.applyPreferenceImport(w, r, values)
 	w.Header().Set("Cache-Control", "no-store")
 	target := s.preferencesRedirect(r, "/server/preferences/sync")
-	if !s.preferencesConsentAccepted(r) {
+	if s.preferencesConsentRequired(r) {
 		target = addConsentRequiredQuery(target)
 	}
 	redirectPreferenceRequest(w, target)
@@ -209,14 +211,16 @@ func (s *Server) handlePreferencesImport(w http.ResponseWriter, r *http.Request)
 	applied, ignored := s.applyPreferenceImport(w, r, values)
 	if strings.HasPrefix(r.URL.Path, "/api/") || acceptsJSON(r) {
 		theme, lang := s.themeForRequest(r), s.languageForRequest(w, r)
-		if value := values.Get("theme"); validTheme(value) {
-			theme = value
-		}
-		if value, valid := normalizePreferenceLanguage(values.Get("lang")); valid {
-			lang = value
+		if s.preferencesConsentAccepted(r) {
+			if value := values.Get("theme"); validTheme(value) {
+				theme = value
+			}
+			if value, valid := normalizePreferenceLanguage(values.Get("lang")); valid {
+				lang = value
+			}
 		}
 		data := map[string]interface{}{"theme": theme, "lang": lang, "prefs": map[string]string{}, "applied": applied, "ignored": ignored}
-		if !s.preferencesConsentAccepted(r) {
+		if s.preferencesConsentRequired(r) {
 			data["consent_required"] = true
 		}
 		s.jsonResponse(w, map[string]interface{}{"ok": true, "data": data})
@@ -224,7 +228,7 @@ func (s *Server) handlePreferencesImport(w http.ResponseWriter, r *http.Request)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	target := s.preferencesRedirect(r, "/server/preferences/sync")
-	if !s.preferencesConsentAccepted(r) {
+	if s.preferencesConsentRequired(r) {
 		target = addConsentRequiredQuery(target)
 	}
 	redirectPreferenceRequest(w, target)

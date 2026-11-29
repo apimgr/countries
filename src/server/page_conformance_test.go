@@ -306,8 +306,9 @@ func assertPageHTMLConformance(t *testing.T, server *Server, pagePath string, do
 
 func assertBreadcrumbCount(t *testing.T, pagePath string, breadcrumbs []*html.Node) {
 	t.Helper()
+	hub := pageBreadcrumbHub(pagePath)
 	want := 0
-	if strings.HasPrefix(pagePath, "/server/help/") || strings.HasPrefix(pagePath, "/server/preferences/") {
+	if hub != "" {
 		want = 1
 	}
 	if len(breadcrumbs) != want {
@@ -315,14 +316,25 @@ func assertBreadcrumbCount(t *testing.T, pagePath string, breadcrumbs []*html.No
 		return
 	}
 	if want == 1 {
-		hub := "/server/help"
-		if strings.HasPrefix(pagePath, "/server/preferences/") {
-			hub = "/server/preferences"
-		}
 		links := findHTMLNodes(breadcrumbs[0], "a")
 		if len(links) != 1 || htmlAttribute(links[0], "href") != hub {
 			t.Errorf("sub-page breadcrumb must link once to %s", hub)
 		}
+	}
+}
+
+func pageBreadcrumbHub(pagePath string) string {
+	switch {
+	case strings.HasPrefix(pagePath, "/server/help/"):
+		return "/server/help"
+	case strings.HasPrefix(pagePath, "/server/preferences/"):
+		return "/server/preferences"
+	case pagePath == "/server/security/policy", pagePath == "/server/security/thanks", strings.HasPrefix(pagePath, "/server/security/report/"):
+		return "/server/security"
+	case pagePath == "/server/docs/swagger", pagePath == "/server/docs/graphql":
+		return "/server/help"
+	default:
+		return ""
 	}
 }
 

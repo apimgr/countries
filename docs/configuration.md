@@ -538,3 +538,14 @@ Use `server.tracking.url` for Matomo, Piwik, Open Web Analytics, and Umami. It i
 ## CLI settings
 
 The client reads `cli.yml` under the operating system's user config directory at `apimgr/countries/cli.yml`. It supports `server.primary`, `auth.token`, `defaults.output` (`table`, `plain`, or `json`), `lang`, `display.mode`, `tui.theme`, and `update.auto`/`update.channel`. Config files are restricted to owner access. `--server` and `COUNTRIES_SERVER_PRIMARY` take precedence over the file. The first-run setup can save to a file selected by `--config`; “Set as default server” also saves to the default file.
+
+The server's companion CLI release files are provisioned under `{data_dir}/cli/`. Configure the directory and optional download authentication in `yaml.d/maintenance.yml` (the server never downloads or builds these files):
+
+```yaml
+cli:
+  binary_download:
+    dir: "{data_dir}/cli"
+    require_auth: false
+```
+
+The directory must include `version.txt`, `sha256.txt`, and static release files named `countries-cli-{os}-{arch}[.exe]`. The server publishes only binaries whose checksum matches both the manifest and file contents. Windows download URLs omit `.exe`; the server serves the matching executable.

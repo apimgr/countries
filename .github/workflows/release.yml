@@ -27,6 +27,7 @@ jobs:
       image: casjaysdev/go:latest
       options: "--user 0:0"
     strategy:
+      fail-fast: false
       matrix:
         include:
           - goos: linux
@@ -49,7 +50,29 @@ jobs:
             goarch: arm64
 
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # Full history is required to verify the immutable release tag.
+          fetch-depth: 0
+
+      - name: Ensure release tag
+        run: |
+          ref="${{ github.ref }}"
+          if [[ "$ref" != refs/tags/* ]]; then
+            echo "::error::release.yml triggered on non-tag ref '$ref'. Releases require a tag push (refs/tags/v...)."
+            exit 1
+          fi
+          tag="${ref#refs/tags/}"
+          if printf '%s' "$tag" | grep -qP '[[:space:][:cntrl:]]'; then
+            echo "::error::Tag '$tag' contains whitespace or control characters and is not a valid GitHub tag name."
+            exit 1
+          fi
+          # The triggering tag is immutable: verify it points at the checked-out commit.
+          if [ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::Tag '$tag' does not point at the checked-out commit."
+            exit 1
+          fi
+          echo "Tag '$tag' verified at $(git rev-parse HEAD)"
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.2.4
         with:
           path: /tmp/countries-go-cache

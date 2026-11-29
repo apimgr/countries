@@ -24,23 +24,23 @@ pipeline {
 
         // ----- GITHUB (default) -----
         GIT_FQDN = 'github.com'
-        // Jenkins credentials ID
-        GIT_TOKEN = credentials('github-token')
+        // Jenkins credential ID is referenced only inside trusted publish stages.
+        REGISTRY_CREDENTIALS_ID = 'github-token'
         REGISTRY = "ghcr.io/${PROJECT_ORG}/${INTERNAL_NAME}"
 
         // ----- GITEA / FORGEJO (self-hosted) -----
         // GIT_FQDN = 'git.example.com'  // Your Gitea/Forgejo domain
-        // GIT_TOKEN = credentials('gitea-token')  // Jenkins credentials ID
+        // REGISTRY_CREDENTIALS_ID = 'gitea-token'  // Jenkins credential ID
         // REGISTRY = "${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}"
 
         // ----- GITLAB (gitlab.com or self-hosted) -----
         // GIT_FQDN = 'gitlab.com'  // or your self-hosted GitLab domain
-        // GIT_TOKEN = credentials('gitlab-token')  // Jenkins credentials ID
+        // REGISTRY_CREDENTIALS_ID = 'gitlab-token'  // Jenkins credential ID
         // REGISTRY = "registry.${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}"
 
         // ----- DOCKER HUB -----
         // GIT_FQDN = 'github.com'  // Git provider (separate from registry)
-        // GIT_TOKEN = credentials('github-token')
+        // REGISTRY_CREDENTIALS_ID = 'github-token'
         // REGISTRY = "docker.io/${PROJECT_ORG}/${INTERNAL_NAME}"
 
         // =========================================================================
@@ -450,15 +450,45 @@ pipeline {
             }
         }
 
-        // Security - matches the ci.yml security jobs (secret scan, workflow policy, vulnerability scan, image scan)
+        // Security - CI policy, secret and license scans, vulnerability scanning, and image scanning.
         stage('Security') {
             parallel {
                 stage('Secret scan') {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -v ${WORKSPACE}:/repo -w /repo trufflesecurity/trufflehog:latest \
-                                git file://. --results=verified --exclude-paths=.github/trufflehog-exclude.txt --fail
+                            set -eu
+                            BASE=""
+                            HEAD="$(git rev-parse HEAD)"
+                            if [ -n "${CHANGE_ID:-}" ]; then
+                                TARGET="origin/${CHANGE_TARGET:-main}"
+                                if git rev-parse --verify "$TARGET" >/dev/null 2>&1; then
+                                    BASE="$(git merge-base "$TARGET" "$HEAD")"
+                                fi
+                            elif [ "${BUILD_CAUSE_TIMERTRIGGER:-false}" != "true" ] && [ -n "${GIT_PREVIOUS_SUCCESSFUL_COMMIT:-}" ]; then
+                                BASE="$GIT_PREVIOUS_SUCCESSFUL_COMMIT"
+                            fi
+                            if [ -n "$BASE" ] && [ "$BASE" != "$HEAD" ]; then
+                                docker run --rm --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \\n')" -v ${WORKSPACE}:/repo -w /repo trufflesecurity/trufflehog:3.99.0@sha256:39ee0643ae620664287bcc95f133f3fc8484590d6ca4e7105d96b90dac4b9f6f \\
+                                    git file://. --since-commit "$BASE" --branch "$HEAD" --results=verified,unknown --exclude-paths=.github/trufflehog-exclude.txt --fail
+                            else
+                                docker run --rm --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \\n')" -v ${WORKSPACE}:/repo -w /repo trufflesecurity/trufflehog:3.99.0@sha256:39ee0643ae620664287bcc95f133f3fc8484590d6ca4e7105d96b90dac4b9f6f \\
+                                    git file://. --results=verified --exclude-paths=.github/trufflehog-exclude.txt --fail
+                            fi
+                        '''
+                    }
+                }
+                stage('License scan') {
+                    agent { label 'amd64' }
+                    steps {
+                        sh '''
+                            docker run --rm \\
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \\n')" \\
+                                -v ${WORKSPACE}:/app \\
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \\
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \\
+                                -w /app casjaysdev/go:latest \\
+                                bash ./scripts/verify-licenses.sh
                         '''
                     }
                 }
@@ -495,9 +525,9 @@ pipeline {
                             docker build -t local/scan-target:devel -f docker/Dockerfile.dev .
                             bash .github/scripts/verify-container-image.sh local/scan-target:ci
                             bash .github/scripts/verify-container-image.sh local/scan-target:devel
-                            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest \
+                            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
                                 image --exit-code 1 --severity CRITICAL,HIGH local/scan-target:ci
-                            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest \
+                            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
                                 image --exit-code 1 --severity CRITICAL,HIGH local/scan-target:devel
                         '''
                     }
@@ -630,9 +660,12 @@ pipeline {
             }
         }
 
-        // Docker - matches docker.yml (ALL branches and tags)
+        // Docker - matches docker.yml (main and release/beta tags only)
         stage('Docker') {
             agent { label 'amd64' }
+            when {
+                expression { env.BUILD_TYPE in ['devel', 'release', 'beta'] && !env.CHANGE_ID }
+            }
             steps {
                 script {
                     def tags = "-t ${REGISTRY}:${COMMIT_ID}"
@@ -647,15 +680,15 @@ pipeline {
                         // Beta tag - beta
                         tags += " -t ${REGISTRY}:beta"
                     }
-                    // else: all other branches get only the {commit_id} tag
-                    // above — :devel is built separately by the "Docker: Devel"
-                    // stage below, never by this stage
+                    // :devel is built separately by the "Docker: Devel" stage.
 
                     // Login to container registry
                     // Works with: ghcr.io, registry.gitlab.com, gitea/forgejo, docker.io
-                    sh """
-                        echo "\${GIT_TOKEN}" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
-                    """
+                    withCredentials([string(credentialsId: env.REGISTRY_CREDENTIALS_ID, variable: 'GIT_TOKEN')]) {
+                        sh """
+                            printf '%s' "\$GIT_TOKEN" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
+                        """
+                    }
 
                     // Build multi-arch with OCI labels and manifest annotations
                     sh """
@@ -711,9 +744,11 @@ pipeline {
                     // Runs on every push to main and always builds Dockerfile.dev with a
                     // single static :devel tag - MODE=development is baked into
                     // Dockerfile.dev via ENV, no extra build-arg needed here.
-                    sh """
-                        echo "\${GIT_TOKEN}" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
-                    """
+                    withCredentials([string(credentialsId: env.REGISTRY_CREDENTIALS_ID, variable: 'GIT_TOKEN')]) {
+                        sh """
+                            printf '%s' "\$GIT_TOKEN" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
+                        """
+                    }
 
                     sh """
                         docker buildx create --name multiarch-builder --use 2>/dev/null || docker buildx use multiarch-builder

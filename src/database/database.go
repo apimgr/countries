@@ -37,7 +37,7 @@ var schema = []string{
 	`CREATE INDEX IF NOT EXISTS idx_audit_category ON audit_log(category)`,
 	`CREATE INDEX IF NOT EXISTS idx_audit_actor_ip ON audit_log(actor_ip)`,
 	`CREATE INDEX IF NOT EXISTS idx_audit_target ON audit_log(target_type, target_id)`,
-	`CREATE TABLE IF NOT EXISTS scheduler_tasks (id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, schedule TEXT NOT NULL, last_run INTEGER, next_run INTEGER, last_status TEXT, last_error TEXT, run_count INTEGER NOT NULL DEFAULT 0, fail_count INTEGER NOT NULL DEFAULT 0)`,
+	`CREATE TABLE IF NOT EXISTS scheduler_tasks (id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, schedule TEXT NOT NULL, last_run INTEGER, next_run INTEGER, last_status TEXT, last_error TEXT, run_count INTEGER NOT NULL DEFAULT 0, fail_count INTEGER NOT NULL DEFAULT 0, locked_by TEXT, locked_at INTEGER)`,
 	`CREATE TABLE IF NOT EXISTS scheduler_history (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER, status TEXT NOT NULL, error TEXT, duration_ms INTEGER)`,
 	`CREATE INDEX IF NOT EXISTS idx_scheduler_history_task ON scheduler_history(task_id)`,
 	`CREATE INDEX IF NOT EXISTS idx_scheduler_history_started ON scheduler_history(started_at)`,
@@ -83,6 +83,9 @@ func EnsureSchema(ctx context.Context, db *sql.DB) error {
 	if err := ensureTokenScope(ctx, db); err != nil {
 		return fmt.Errorf("migrate API token scopes: %w", err)
 	}
+	if err := ensureSchedulerLocks(ctx, db); err != nil {
+		return fmt.Errorf("migrate scheduler locks: %w", err)
+	}
 	// Schema update 7107920 adds the canonical report window and erases legacy rotating identifiers.
 	if err := Write(ctx, db, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `ALTER TABLE security_reports ADD COLUMN id_window BIGINT NOT NULL DEFAULT 0`)
@@ -100,6 +103,32 @@ func EnsureSchema(ctx context.Context, db *sql.DB) error {
 			return err
 		}); err != nil {
 			return fmt.Errorf("migrate security report window metadata: %w", err)
+		}
+	}
+	return nil
+}
+
+func ensureSchedulerLocks(ctx context.Context, db *sql.DB) error {
+	for _, column := range []struct {
+		name     string
+		typeName string
+	}{
+		{name: "locked_by", typeName: "TEXT"},
+		{name: "locked_at", typeName: "INTEGER"},
+	} {
+		exists, err := hasColumn(ctx, db, "scheduler_tasks", column.name)
+		if err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
+		statement := `ALTER TABLE scheduler_tasks ADD COLUMN ` + column.name + ` ` + column.typeName
+		if err := Write(ctx, db, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, statement)
+			return err
+		}); err != nil {
+			return err
 		}
 	}
 	return nil

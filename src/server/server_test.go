@@ -154,7 +154,7 @@ func TestDebugEndpointsRequireDebugFlag(t *testing.T) {
 	withDebug.config.Server.Cache.URL = cfg.Server.Cache.URL
 	paths := []string{
 		"/debug/vars", "/debug/config", "/debug/routes", "/debug/cache", "/debug/db",
-		"/debug/scheduler", "/debug/memory", "/debug/goroutines", "/debug/pprof",
+		"/debug/scheduler", "/debug/components", "/debug/memory", "/debug/goroutines", "/debug/pprof",
 	}
 	for _, path := range paths {
 		if got := doRequest(withDebug, http.MethodGet, path, nil).Code; got != http.StatusUnauthorized {
@@ -166,6 +166,9 @@ func TestDebugEndpointsRequireDebugFlag(t *testing.T) {
 		withDebug.router.ServeHTTP(response, request)
 		if response.Code != http.StatusOK {
 			t.Errorf("debug endpoint %s with operator token status = %d, want 200: %s", path, response.Code, response.Body.String())
+		}
+		if path == "/debug/components" && (!strings.Contains(response.Body.String(), "Dark theme") || !strings.Contains(response.Body.String(), "light-rtl") || !strings.Contains(response.Body.String(), "aria-busy=\"true\"")) {
+			t.Error("component gallery omitted theme/direction previews or component states")
 		}
 		if path == "/debug/config" && strings.Contains(response.Body.String(), cfg.Server.Token) {
 			t.Error("debug configuration exposed the operator token")
@@ -552,6 +555,7 @@ func TestPreferenceSyncExportsAndImports(t *testing.T) {
 	request.Header.Set("Accept", "application/json")
 	request.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
 	request.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
+	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true}`)})
 	export := httptest.NewRecorder()
 	s.router.ServeHTTP(export, request)
 	var exported struct {
@@ -643,6 +647,73 @@ func TestPreferencesConsentAndReset(t *testing.T) {
 		if !deleted[name] {
 			t.Errorf("reset did not expire %q with Max-Age=0", name)
 		}
+	}
+}
+
+func TestDisabledCookieCategoriesAreHiddenIgnoredAndEffectivelyOff(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Privacy.Cookies.Preferences.Enabled = false
+	cfg.Server.Privacy.Cookies.Analytics.Enabled = false
+	s := newTestServerWithConfig(t, cfg)
+	consentValue := url.PathEscape(`{"essential":true,"preferences":true,"analytics":false,"timestamp":1}`)
+	pageRequest := httptest.NewRequest(http.MethodGet, "/server/preferences", nil)
+	pageRequest.AddCookie(&http.Cookie{Name: "cookie_consent", Value: consentValue})
+	pageRequest.AddCookie(&http.Cookie{Name: "lang", Value: "de"})
+	pageRequest.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
+	pageRequest.Header.Set("Accept-Language", "fr")
+	pageResponse := httptest.NewRecorder()
+	s.router.ServeHTTP(pageResponse, pageRequest)
+	if pageResponse.Code != http.StatusOK {
+		t.Fatalf("preferences page status=%d body=%q", pageResponse.Code, pageResponse.Body.String())
+	}
+	for _, hiddenControl := range []string{`name="consent_preferences"`, `name="consent_analytics"`} {
+		if strings.Contains(pageResponse.Body.String(), hiddenControl) {
+			t.Errorf("disabled category control %q is visible", hiddenControl)
+		}
+	}
+	if s.preferencesConsentAccepted(pageRequest) || s.preferencesConsentRequired(pageRequest) {
+		t.Fatal("disabled preference category was accepted or required based on stored consent")
+	}
+	if language := s.languageForRequest(httptest.NewRecorder(), pageRequest); language != "fr" {
+		t.Fatalf("disabled preference category used stored language %q, want Accept-Language fr", language)
+	}
+	if theme := s.themeForRequest(pageRequest); theme != cfg.WebUI.Theme {
+		t.Fatalf("disabled preference category used stored theme %q, want configured theme %q", theme, cfg.WebUI.Theme)
+	}
+
+	token := "csrf-disabled-cookie-category-token-123456"
+	form := url.Values{
+		"csrf_token": {token}, "consent_form": {"1"}, "theme": {"light"}, "lang": {"en"},
+		"consent_preferences": {"on"}, "consent_analytics": {"on"},
+	}
+	request := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
+	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: consentValue})
+	response := httptest.NewRecorder()
+	s.router.ServeHTTP(response, request)
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("save disabled categories status=%d body=%q", response.Code, response.Body.String())
+	}
+	var consentFound bool
+	for _, cookie := range response.Result().Cookies() {
+		switch cookie.Name {
+		case "theme", "lang":
+			t.Errorf("disabled preference category persisted %s cookie", cookie.Name)
+		case "cookie_consent":
+			var saved storedCookieConsent
+			decoded, err := url.PathUnescape(cookie.Value)
+			if err != nil || json.Unmarshal([]byte(decoded), &saved) != nil {
+				t.Fatalf("decode saved consent cookie %q", cookie.Value)
+			}
+			consentFound = true
+			if !saved.Preferences || saved.Analytics {
+				t.Errorf("disabled categories overwrote stored choices: %+v", saved)
+			}
+		}
+	}
+	if !consentFound {
+		t.Fatal("preferences save did not preserve the cookie consent choice")
 	}
 }
 
@@ -1065,13 +1136,23 @@ func TestSecurityHeadersAndReportEndpoint(t *testing.T) {
 		"X-Frame-Options":                   "SAMEORIGIN",
 		"Referrer-Policy":                   "strict-origin-when-cross-origin",
 		"X-Permitted-Cross-Domain-Policies": "none",
+		"Origin-Agent-Cluster":              "?1",
 	} {
 		if got := record.Header().Get(name); got != want {
 			t.Errorf("%s = %q, want %q", name, got, want)
 		}
 	}
+	permissionsPolicy := record.Header().Get("Permissions-Policy")
+	for _, unsupported := range []string{"attribution-reporting", "browsing-topics", "ambient-light-sensor", "battery", "web-share", "interest-cohort"} {
+		if strings.Contains(permissionsPolicy, unsupported) {
+			t.Errorf("Permissions-Policy contains unsupported feature %q: %q", unsupported, permissionsPolicy)
+		}
+	}
 	if !strings.Contains(record.Header().Get("Content-Security-Policy"), "script-src 'self'") {
 		t.Errorf("CSP does not disallow inline scripts: %q", record.Header().Get("Content-Security-Policy"))
+	}
+	if !strings.Contains(record.Header().Get("Content-Security-Policy"), "font-src 'self' data: https:") {
+		t.Errorf("CSP does not allow the vendored GraphiQL data fonts: %q", record.Header().Get("Content-Security-Policy"))
 	}
 	if got := record.Header().Get("Reporting-Endpoints"); !strings.Contains(got, "default=") || !strings.Contains(got, "nel=") {
 		t.Errorf("Reporting-Endpoints = %q, want default and NEL endpoints", got)
@@ -1436,7 +1517,7 @@ func TestPWAActionsUseLocalizedAccessibleCopy(t *testing.T) {
 	}
 }
 
-func TestFallbackHTMLUsesServerBuildStampAndThemeAssets(t *testing.T) {
+func TestFallbackHTMLIsMinimalAndIndependentOfServerState(t *testing.T) {
 	s := newTestServer(t)
 	request := httptest.NewRequest(http.MethodGet, "http://example.com/missing-template", nil)
 	request.RemoteAddr = "127.0.0.1:1234"
@@ -1448,20 +1529,83 @@ func TestFallbackHTMLUsesServerBuildStampAndThemeAssets(t *testing.T) {
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("fallback status = %d, want 500", recorder.Code)
 	}
-	for _, required := range []string{`lang="fr"`, `dir="ltr"`, `class="theme-dark"`, `href="/countries/static/css/common.css?v=test-version-abc123"`, `href="/countries/static/css/components.css?v=test-version-abc123"`, `href="/countries/static/css/public.css?v=test-version-abc123"`, `id="main-content"`} {
-		if !strings.Contains(recorder.Body.String(), required) {
+	body := recorder.Body.String()
+	for _, required := range []string{"<!doctype html>", `<title>500 Internal Server Error</title>`, `<main><h1>500 Internal Server Error</h1>`, `<a href="/">Home</a>`} {
+		if !strings.Contains(body, required) {
 			t.Errorf("fallback response omitted %q", required)
 		}
 	}
-	if strings.Contains(recorder.Body.String(), "data-theme=") {
-		t.Error("fallback response still uses data-theme instead of a theme class")
+	if !strings.Contains(body, `<html lang="en">`) {
+		t.Error("minimal fallback response omitted its deterministic language")
 	}
-	if recorder.Header().Get("Cache-Control") != "no-store" || recorder.Header().Get("ETag") != `"test-version-abc123"` {
-		t.Errorf("fallback cache headers = %q / %q", recorder.Header().Get("Cache-Control"), recorder.Header().Get("ETag"))
+	for _, forbidden := range []string{"dir=", "theme-", "stylesheet", "<header", "<footer", "Vous êtes hors ligne", "/countries/"} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("minimal fallback response depends on %q", forbidden)
+		}
 	}
-	cookie := recorder.Result().Cookies()
-	if len(cookie) == 0 || cookie[0].Name != buildCookieName || cookie[0].Value != "test-version-abc123" {
-		t.Errorf("fallback build cookie = %#v", cookie)
+	if strings.Count(body, "<main>") != 1 || strings.Count(body, "<h1>") != 1 {
+		t.Errorf("minimal fallback structure has %d main elements and %d h1 elements", strings.Count(body, "<main>"), strings.Count(body, "<h1>"))
+	}
+	if recorder.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("fallback cache control = %q, want no-store", recorder.Header().Get("Cache-Control"))
+	}
+}
+
+func TestRecoverMiddlewareReturnsNegotiatedFallback(t *testing.T) {
+	tests := []struct {
+		name        string
+		path        string
+		accept      string
+		contentType string
+	}{
+		{name: "browser", path: "/", accept: "text/html", contentType: "text/html"},
+		{name: "json accept", path: "/", accept: "application/json", contentType: "application/json"},
+		{name: "api path", path: "/api/v1/server/preferences/tokens", accept: "text/html", contentType: "application/json"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			handler := RecoverMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("private panic details") }))
+			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+			request.Header.Set("Accept", test.accept)
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+			if recorder.Code != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want 500", recorder.Code)
+			}
+			if got := recorder.Header().Get("Content-Type"); !strings.HasPrefix(got, test.contentType) {
+				t.Fatalf("content type = %q, want prefix %q", got, test.contentType)
+			}
+			if recorder.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("cache control = %q, want no-store", recorder.Header().Get("Cache-Control"))
+			}
+			body := recorder.Body.String()
+			if strings.Contains(body, "private panic details") || strings.Contains(body, "goroutine") {
+				t.Fatalf("panic details leaked in response: %q", body)
+			}
+			if test.contentType == "application/json" {
+				var payload map[string]any
+				if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+					t.Fatalf("fallback JSON: %v", err)
+				}
+				if payload["ok"] != false || payload["error"] != "SERVER_ERROR" || payload["message"] != "Internal Server Error" {
+					t.Errorf("fallback JSON = %#v", payload)
+				}
+				if _, exists := payload["status"]; exists {
+					t.Error("fallback JSON unexpectedly includes a status field")
+				}
+				return
+			}
+			for _, required := range []string{"<!doctype html>", `<main><h1>500 Internal Server Error</h1>`, `<a href="/">Home</a>`} {
+				if !strings.Contains(body, required) {
+					t.Errorf("HTML fallback omitted %q", required)
+				}
+			}
+			for _, forbidden := range []string{"theme-", "stylesheet", "<header", "<footer"} {
+				if strings.Contains(body, forbidden) {
+					t.Errorf("HTML fallback includes forbidden %q", forbidden)
+				}
+			}
+		})
 	}
 }
 
@@ -1554,6 +1698,80 @@ func TestStaticCLIBinaryNameExcludesGUIArtifacts(t *testing.T) {
 		if isStaticCLIBinaryName(name) {
 			t.Errorf("isStaticCLIBinaryName(%q) = true, want false", name)
 		}
+	}
+}
+
+func TestCLIBinaryManifestPublishesOnlyVerifiedReleaseFiles(t *testing.T) {
+	directory := t.TempDir()
+	files := map[string][]byte{
+		"countries-cli-linux-amd64":       []byte("linux cli"),
+		"countries-cli-windows-amd64.exe": []byte("windows cli"),
+		"countries-cli-gui-linux-amd64":   []byte("gui cli"),
+		"countries-cli-darwin-arm64":      []byte("corrupt cli"),
+	}
+	var manifest strings.Builder
+	for name, contents := range files {
+		if err := os.WriteFile(filepath.Join(directory, name), contents, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(name, "corrupt") {
+			continue
+		}
+		if name == "countries-cli-gui-linux-amd64" {
+			continue
+		}
+		digest := sha256.Sum256(contents)
+		manifest.WriteString(hex.EncodeToString(digest[:]) + "  " + name + "\n")
+	}
+	// Deliberately record the wrong checksum for the Darwin artifact.
+	manifest.WriteString(strings.Repeat("0", sha256.Size*2) + "  countries-cli-darwin-arm64\n")
+	if err := os.WriteFile(filepath.Join(directory, "version.txt"), []byte("1.2.3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "sha256.txt"), []byte(manifest.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := newTestServer(t)
+	s.config.CLI.BinaryDownload.Dir = directory
+	available := s.availableCLIBinaries()
+	if len(available) != 2 || available["linux-amd64"].version != "1.2.3" || available["windows-amd64"].name != "countries-cli-windows-amd64.exe" {
+		t.Fatalf("available CLI binaries = %#v, want verified Linux and Windows assets", available)
+	}
+	if _, exists := available["darwin-arm64"]; exists {
+		t.Fatal("binary with a mismatched checksum was published")
+	}
+	if _, exists := available["linux-amd64"]; !exists {
+		t.Fatal("static CLI binary was not published")
+	}
+
+	response := doRequest(s, http.MethodGet, "/api/v1/cli/binaries/countries-cli-windows-amd64", nil)
+	if response.Code != http.StatusOK || response.Body.String() != "windows cli" {
+		t.Fatalf("Windows extensionless download = %d %q, want verified .exe contents", response.Code, response.Body.String())
+	}
+	missing := doRequest(s, http.MethodGet, "/api/v1/cli/binaries/countries-cli-gui-linux-amd64", nil)
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("GUI download status = %d, want 404", missing.Code)
+	}
+}
+
+func TestCLIBinaryManifestRequiresSingleVersionLine(t *testing.T) {
+	directory := t.TempDir()
+	contents := []byte("cli")
+	digest := sha256.Sum256(contents)
+	if err := os.WriteFile(filepath.Join(directory, "countries-cli-linux-amd64"), contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "sha256.txt"), []byte(hex.EncodeToString(digest[:])+"  countries-cli-linux-amd64\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "version.txt"), []byte("1.2.3\n4.5.6\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer(t)
+	s.config.CLI.BinaryDownload.Dir = directory
+	if available := s.availableCLIBinaries(); len(available) != 0 {
+		t.Fatalf("invalid multi-line version manifest published binaries: %#v", available)
 	}
 }
 
@@ -1806,7 +2024,7 @@ func TestSwaggerUIPageUsesLocalAssetsAndVersionedSpec(t *testing.T) {
 		`data-spec-url="/api/v1/server/swagger"`,
 		`/static/vendor/swagger-ui/swagger-ui.css`,
 		`/static/vendor/swagger-ui/swagger-ui-bundle.js`,
-		`/static/css/swagger-ui-theme.css`,
+		`/static/css/swagger-theme.css`,
 		`/static/js/docs-swagger.js`,
 	} {
 		if !strings.Contains(response.Body.String(), expected) {
@@ -1820,7 +2038,7 @@ func TestSwaggerUIPageUsesLocalAssetsAndVersionedSpec(t *testing.T) {
 	for _, path := range []string{
 		"/static/vendor/swagger-ui/swagger-ui.css",
 		"/static/vendor/swagger-ui/swagger-ui-bundle.js",
-		"/static/css/swagger-ui-theme.css",
+		"/static/css/swagger-theme.css",
 		"/static/js/docs-swagger.js",
 	} {
 		assetRequest := httptest.NewRequest(http.MethodGet, path, nil)
@@ -1861,7 +2079,7 @@ func TestGraphiQLPageUsesLocalAssetsAndKeepsNoJavaScriptFallback(t *testing.T) {
 		"/static/vendor/graphiql/react.production.min.js",
 		"/static/vendor/graphiql/react-dom.production.min.js",
 		"/static/vendor/graphiql/graphiql.min.js",
-		"/static/css/graphiql-theme.css",
+		"/static/css/graphql-theme.css",
 		"/static/js/docs-graphql.js",
 	} {
 		assetRequest := httptest.NewRequest(http.MethodGet, path, nil)
@@ -1910,6 +2128,7 @@ func TestRenderedPagesUseThemeClasses(t *testing.T) {
 			request.Header.Set("Accept", "text/html")
 			if theme != "dark" {
 				request.AddCookie(&http.Cookie{Name: "theme", Value: theme})
+				request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true}`)})
 			}
 			response := httptest.NewRecorder()
 			s.router.ServeHTTP(response, request)
@@ -1933,44 +2152,56 @@ func TestRenderedPagesUseThemeClasses(t *testing.T) {
 func TestThemeCSSUsesThemeClasses(t *testing.T) {
 	s := newTestServer(t)
 	assets := map[string]string{
-		"/static/css/common.css":           "html.theme-dark, html.theme-light, html.theme-auto {",
-		"/static/css/components.css":       ".btn-primary {",
-		"/static/css/public.css":           ".header {",
-		"/static/css/swagger-ui-theme.css": swagger.CSSVariables(),
-		"/static/css/graphiql-theme.css":   graphqlapi.CSSVariables(),
+		"/static/css/common.css":        "@layer reset, tokens, base, components, pages, utilities;",
+		"/static/css/components.css":    ".btn-primary {",
+		"/static/css/public.css":        "@layer pages {",
+		"/static/css/swagger-theme.css": swagger.CSSVariables(),
+		"/static/css/graphql-theme.css": graphqlapi.CSSVariables(),
 	}
 	commonCSS := doRequest(s, http.MethodGet, "/static/css/common.css", nil)
-	if !strings.Contains(commonCSS.Body.String(), "--color-bg-primary: "+commontheme.ThemePaletteDark.Background+";") {
+	if !strings.HasPrefix(commonCSS.Body.String(), "@layer reset, tokens, base, components, pages, utilities;") {
+		t.Error("common stylesheet does not begin with the canonical cascade layer order")
+	}
+	if !strings.Contains(commonCSS.Body.String(), "--color-bg: "+commontheme.ThemePaletteDark.Background+";") {
 		t.Error("common stylesheet does not contain the shared dark palette")
 	}
-	if !strings.Contains(commonCSS.Body.String(), "--color-text-muted: "+commontheme.ThemePaletteDark.Muted+";") {
+	if !strings.Contains(commonCSS.Body.String(), "--color-muted: "+commontheme.ThemePaletteDark.Muted+";") {
 		t.Error("common stylesheet does not contain the shared muted text color")
 	}
+	if !strings.Contains(commonCSS.Body.String(), "@layer tokens {") || !strings.Contains(commonCSS.Body.String(), ".theme-preview.theme-light") {
+		t.Error("generated theme tokens are not layered or do not support gallery previews")
+	}
 	for _, palette := range []commontheme.ThemePalette{commontheme.ThemePaletteDark, commontheme.ThemePaletteLight} {
+		secondary, card, hover := "#21222c", "#2b2d3a", "#343746"
+		if palette.Background == "#ffffff" {
+			secondary, card, hover = "#f6f8fa", "#ffffff", "#eff2f5"
+		}
 		for role, declaration := range map[string]string{
-			"background":       "--color-bg-primary: " + palette.Background + ";",
-			"surface":          "--color-bg-secondary: " + palette.Surface + ";",
-			"surface_alt":      "--color-bg-tertiary: " + palette.SurfaceAlt + ";",
-			"surface_elevated": "--color-bg-elevated: " + palette.Surface + ";",
-			"surface_hover":    "--color-bg-hover: " + palette.SurfaceHover + ";",
-			"foreground":       "--color-text-primary: " + palette.Foreground + ";",
-			"muted_secondary":  "--color-text-secondary: " + palette.Muted + ";",
-			"muted":            "--color-text-muted: " + palette.Muted + ";",
-			"primary":          "--color-accent-primary: " + palette.Primary + ";",
-			"secondary":        "--color-accent-secondary: " + palette.Secondary + ";",
-			"accent":           "--color-accent-gradient: linear-gradient(135deg, " + palette.Primary + " 0%, " + palette.Accent + " 100%);",
-			"accent_hover":     "--color-accent-hover: " + palette.AccentHover + ";",
-			"accent_glow":      "--color-accent-glow: " + palette.AccentGlow + ";",
-			"success":          "--color-success: " + palette.Success + ";",
-			"warning":          "--color-warning: " + palette.Warning + ";",
-			"error":            "--color-error: " + palette.Error + ";",
-			"info":             "--color-info: " + palette.Info + ";",
-			"border":           "--color-border: " + palette.Border + ";",
-			"border_hover":     "--color-border-hover: " + palette.Muted + ";",
+			"background":    "--color-bg: " + palette.Background + ";",
+			"surface":       "--color-bg-card: " + card + ";",
+			"surface_alt":   "--color-bg-secondary: " + secondary + ";",
+			"surface_hover": "--color-bg-hover: " + hover + ";",
+			"foreground":    "--color-text: " + palette.Foreground + ";",
+			"muted":         "--color-muted: " + palette.Muted + ";",
+			"primary":       "--color-primary: " + palette.Primary + ";",
+			"secondary":     "--color-secondary: " + palette.Secondary + ";",
+			"accent":        "--color-accent: " + palette.Accent + ";",
+			"success":       "--color-success: " + palette.Success + ";",
+			"warning":       "--color-warning: " + palette.Warning + ";",
+			"error":         "--color-error: " + palette.Error + ";",
+			"info":          "--color-info: " + palette.Info + ";",
+			"border":        "--color-border: " + palette.Border + ";",
 		} {
 			if !strings.Contains(commonCSS.Body.String(), declaration) {
 				t.Errorf("common stylesheet omitted shared %s role declaration %q", role, declaration)
 			}
+		}
+		borderHover := "#6272a4"
+		if palette.Background == "#ffffff" {
+			borderHover = "#818b98"
+		}
+		if !strings.Contains(commonCSS.Body.String(), "--color-border-hover: "+borderHover+";") {
+			t.Errorf("common stylesheet omitted page-only border-hover role %q", borderHover)
 		}
 	}
 	for path, required := range assets {

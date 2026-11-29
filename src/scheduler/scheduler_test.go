@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,6 +39,36 @@ func (m *memoryStore) SaveTask(_ context.Context, task Task) error {
 	return nil
 }
 
+func (m *memoryStore) AcquireTask(_ context.Context, id, holder string, now time.Time, lease time.Duration) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	task, exists := m.tasks[id]
+	if !exists || task.LockedBy != "" && task.LockedAt.Add(lease).After(now) {
+		return false, nil
+	}
+	if task.LockedBy != "" && task.LastStatus == StatusRunning {
+		task.LastStatus = StatusInterrupted
+	}
+	task.LockedBy = holder
+	task.LockedAt = now
+	m.tasks[id] = task
+	return true, nil
+}
+
+func (m *memoryStore) ReleaseTask(_ context.Context, task Task, holder string, lockedAt time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	current, exists := m.tasks[task.ID]
+	if !exists || current.LockedBy != holder || !current.LockedAt.Equal(lockedAt) {
+		return false, nil
+	}
+	task.Func = nil
+	task.LockedBy = ""
+	task.LockedAt = time.Time{}
+	m.tasks[task.ID] = task
+	return true, nil
+}
+
 func (m *memoryStore) RecordRun(_ context.Context, record RunRecord) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -58,6 +89,21 @@ func TestRegisterValidatesTaskAndSchedule(t *testing.T) {
 	}
 }
 
+func TestNodeLockHoldersAreUniquePerSchedulerInstance(t *testing.T) {
+	first := NewWithOptions(Options{NodeID: "node-a"})
+	second := NewWithOptions(Options{NodeID: "node-a"})
+	if first.options.NodeID != second.options.NodeID {
+		t.Fatalf("node IDs differ: %q and %q", first.options.NodeID, second.options.NodeID)
+	}
+	if first.lockHolder == second.lockHolder {
+		t.Fatalf("server lock holders are not unique: %q", first.lockHolder)
+	}
+	pid, ok := nodeLockPID(first.lockHolder, "node-a")
+	if !ok || pid != os.Getpid() {
+		t.Fatalf("nodeLockPID(%q) = (%d, %t), want current process", first.lockHolder, pid, ok)
+	}
+}
+
 func TestUpdateConfigurationAppliesTimezoneAndTaskSettings(t *testing.T) {
 	scheduler := NewWithOptions(Options{Timezone: "UTC", CatchUpWindow: time.Hour, RetryDelay: time.Minute})
 	called := false
@@ -68,12 +114,12 @@ func TestUpdateConfigurationAppliesTimezoneAndTaskSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := scheduler.UpdateConfiguration("Europe/Paris", 2*time.Hour, map[string]TaskConfiguration{
-		"sample": {Enabled: false, Schedule: "@hourly", RetryOnFail: true, RetryDelay: 2 * time.Minute},
+		"sample": {Enabled: false, Schedule: "@hourly", RetryOnFail: true, RetryDelay: 2 * time.Minute, Timeout: 3 * time.Minute},
 	}); err != nil {
 		t.Fatalf("UpdateConfiguration() error = %v", err)
 	}
 	tasks := scheduler.GetTasks()
-	if len(tasks) != 1 || tasks[0].Enabled || tasks[0].Schedule != "@hourly" || !tasks[0].RetryOnFail || tasks[0].RetryDelay != 2*time.Minute {
+	if len(tasks) != 1 || tasks[0].Enabled || tasks[0].Schedule != "@hourly" || !tasks[0].RetryOnFail || tasks[0].RetryDelay != 2*time.Minute || tasks[0].Timeout != 3*time.Minute {
 		t.Fatalf("updated task = %+v", tasks)
 	}
 	scheduler.mu.RLock()
@@ -92,6 +138,66 @@ func TestUpdateConfigurationAppliesTimezoneAndTaskSettings(t *testing.T) {
 	defer scheduler.mu.RUnlock()
 	if scheduler.location.String() != "Europe/Paris" {
 		t.Fatalf("invalid update changed timezone to %q", scheduler.location)
+	}
+}
+
+func TestRunNowAppliesConfiguredTaskTimeout(t *testing.T) {
+	s := New()
+	if err := s.Register(Task{
+		ID: "timeout", Name: "timeout", Schedule: "@daily", Enabled: true, Timeout: 10 * time.Millisecond,
+		Func: func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := s.RunNow("timeout")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("RunNow() error = %v, want context deadline exceeded", err)
+	}
+	if got := s.GetTasks()[0].LastStatus; got != StatusFailed {
+		t.Fatalf("timed-out task status = %q, want failed", got)
+	}
+}
+
+func TestRunNowWithHolderSerializesCLIAndServerRuns(t *testing.T) {
+	store := &memoryStore{}
+	started := make(chan struct{}, 1)
+	finish := make(chan struct{})
+	taskFn := func(context.Context) error {
+		started <- struct{}{}
+		<-finish
+		return nil
+	}
+	server := NewWithOptions(Options{Store: store, NodeID: "node-a"})
+	cli := NewWithOptions(Options{Store: store, NodeID: "node-b"})
+	for _, instance := range []*Scheduler{server, cli} {
+		if err := instance.Register(Task{ID: "backup_daily", Name: "Daily backup", Schedule: "@daily", Enabled: true, Func: taskFn}); err != nil {
+			t.Fatal(err)
+		}
+		if err := instance.Restore(context.Background()); err != nil {
+			t.Fatalf("Restore() error = %v", err)
+		}
+	}
+	finished := make(chan error, 1)
+	go func() { finished <- server.RunNowWithHolder("backup_daily", "cli:1234") }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("CLI task did not start")
+	}
+	if err := cli.RunNow("backup_daily"); err == nil {
+		t.Fatal("second node ran a task while the CLI lock was held")
+	}
+	close(finish)
+	if err := <-finished; err != nil {
+		t.Fatalf("first task run error = %v", err)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.tasks["backup_daily"].LockedBy != "" {
+		t.Fatalf("task lock after completion = %q, want released", store.tasks["backup_daily"].LockedBy)
 	}
 }
 
@@ -139,6 +245,9 @@ func TestRunNowRecordsResultAndState(t *testing.T) {
 	wantErr := errors.New("task failed")
 	if err := s.Register(Task{ID: "sample", Name: "sample", Schedule: "@hourly", Enabled: true, Func: func(context.Context) error { return wantErr }}); err != nil {
 		t.Fatal(err)
+	}
+	if err := s.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore() error = %v", err)
 	}
 	before := time.Now()
 	if err := s.RunNow("sample"); !errors.Is(err, wantErr) {
@@ -243,6 +352,98 @@ func TestRestoreMarksRunningTaskInterruptedAndRetriesImmediately(t *testing.T) {
 	defer store.mu.Unlock()
 	if len(store.entries) != 1 || store.entries[0].Status != StatusInterrupted || store.entries[0].Error != "" {
 		t.Fatalf("recovered interrupted history = %+v", store.entries)
+	}
+}
+
+func TestRestoreLeavesAnotherLiveNodesTaskLocked(t *testing.T) {
+	lockedAt := time.Now()
+	store := &memoryStore{tasks: map[string]Task{
+		"running": {ID: "running", Name: "running", Enabled: true, Schedule: "@every 1h", LastStatus: StatusRunning, LastError: "preserved", LastRun: lockedAt, LockedBy: "node-b", LockedAt: lockedAt},
+	}}
+	s := NewWithOptions(Options{Store: store, NodeID: "node-a", ProcessAlive: func(int) bool { return true }})
+	if err := s.Register(Task{ID: "running", Name: "running", Schedule: "@every 1h", Enabled: true, Func: func(context.Context) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore() error = %v", err)
+	}
+	state := s.GetTasks()[0]
+	if state.LastStatus != StatusRunning || state.LastError != "preserved" || state.LockedBy != "node-b" {
+		t.Fatalf("live remote task state = %+v", state)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if len(store.entries) != 0 || store.tasks["running"].LockedBy != "node-b" {
+		t.Fatalf("restore changed other node's lock or history: task=%+v history=%+v", store.tasks["running"], store.entries)
+	}
+}
+
+func TestRestoreLeavesSameNodeLiveProcessTaskLocked(t *testing.T) {
+	lockedAt := time.Now()
+	store := &memoryStore{tasks: map[string]Task{
+		"running": {ID: "running", Name: "running", Enabled: true, Schedule: "@every 1h", LastStatus: StatusRunning, LastError: "preserved", LastRun: lockedAt, LockedBy: "node-a:4321:instance-token", LockedAt: lockedAt},
+	}}
+	s := NewWithOptions(Options{Store: store, NodeID: "node-a", ProcessAlive: func(pid int) bool { return pid == 4321 }})
+	if err := s.Register(Task{ID: "running", Name: "running", Schedule: "@every 1h", Enabled: true, Func: func(context.Context) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore() error = %v", err)
+	}
+	state := s.GetTasks()[0]
+	if state.LastStatus != StatusRunning || state.LastError != "preserved" || state.LockedBy != "node-a:4321:instance-token" {
+		t.Fatalf("same-node live task state = %+v", state)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if len(store.entries) != 0 || store.tasks["running"].LockedBy != "node-a:4321:instance-token" {
+		t.Fatalf("restore changed same-node live lock or history: task=%+v history=%+v", store.tasks["running"], store.entries)
+	}
+}
+
+func TestRestoreRecoversDeadNodeProcess(t *testing.T) {
+	lockedAt := time.Now()
+	store := &memoryStore{tasks: map[string]Task{
+		"running": {ID: "running", Name: "running", Enabled: true, Schedule: "@every 1h", LastStatus: StatusRunning, LastError: "preserved", LastRun: lockedAt, LockedBy: "node-a:4321:instance-token", LockedAt: lockedAt},
+	}}
+	s := NewWithOptions(Options{Store: store, NodeID: "node-a", ProcessAlive: func(int) bool { return false }})
+	if err := s.Register(Task{ID: "running", Name: "running", Schedule: "@every 1h", Enabled: true, Func: func(context.Context) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore() error = %v", err)
+	}
+	state := s.GetTasks()[0]
+	if state.LastStatus != StatusInterrupted || state.LastError != "preserved" || state.FailCount != 0 {
+		t.Fatalf("dead node process recovery = %+v", state)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.tasks["running"].LockedBy != "" || len(store.entries) != 1 || store.entries[0].Status != StatusInterrupted {
+		t.Fatalf("dead node lock recovery = task %+v history %+v", store.tasks["running"], store.entries)
+	}
+}
+
+func TestRestoreRecoversDeadCLIHolder(t *testing.T) {
+	started := time.Now().Add(-time.Minute)
+	store := &memoryStore{tasks: map[string]Task{
+		"running": {ID: "running", Name: "running", Enabled: true, Schedule: "@every 1h", LastStatus: StatusRunning, LastError: "preserved", LastRun: started, LockedBy: "cli:4321", LockedAt: time.Now()},
+	}}
+	s := NewWithOptions(Options{Store: store, NodeID: "node-a", ProcessAlive: func(int) bool { return false }})
+	if err := s.Register(Task{ID: "running", Name: "running", Schedule: "@every 1h", Enabled: true, Func: func(context.Context) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore() error = %v", err)
+	}
+	state := s.GetTasks()[0]
+	if state.LastStatus != StatusInterrupted || state.LastError != "preserved" || state.FailCount != 0 || state.NextRun.After(time.Now()) {
+		t.Fatalf("dead CLI task recovery = %+v", state)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.tasks["running"].LockedBy != "" || len(store.entries) != 1 || store.entries[0].Status != StatusInterrupted {
+		t.Fatalf("dead CLI lock recovery = task %+v history %+v", store.tasks["running"], store.entries)
 	}
 }
 

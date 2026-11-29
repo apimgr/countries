@@ -111,6 +111,53 @@ func TestNewestFullArchiveHandlesMissingDirectoryAndCancellation(t *testing.T) {
 	}
 }
 
+func TestDefaultTestArchivesSelectsNewestFullAndPresentIncrementals(t *testing.T) {
+	dir := t.TempDir()
+	paths := []string{
+		filepath.Join(dir, "countries_backup_2026-11-24.tar.gz"),
+		filepath.Join(dir, "countries_backup_2026-11-25.tar.gz.enc"),
+		filepath.Join(dir, "countries-daily.tar.gz.enc"),
+		filepath.Join(dir, "countries-hourly.tar.gz"),
+		filepath.Join(dir, "countries-unrelated.tar.gz"),
+	}
+	for _, path := range paths {
+		if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{paths[1], paths[2], paths[3]}
+	got, err := DefaultTestArchives(context.Background(), "countries", dir)
+	if err != nil {
+		t.Fatalf("DefaultTestArchives() error = %v", err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("DefaultTestArchives() = %q, want %q", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("DefaultTestArchives() = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestDefaultTestArchivesRequiresNewestFullAndRejectsIncrementalSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	if got, err := DefaultTestArchives(context.Background(), "countries", dir); err != nil || len(got) != 0 {
+		t.Fatalf("DefaultTestArchives(without full) = %q, %v; want empty result", got, err)
+	}
+	full := filepath.Join(dir, "countries_backup_2026-11-25.tar.gz")
+	if err := os.WriteFile(full, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "countries-daily.tar.gz")
+	if err := os.Symlink(full, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := DefaultTestArchives(context.Background(), "countries", dir); err == nil {
+		t.Fatal("DefaultTestArchives() accepted an incremental symlink")
+	}
+}
+
 func TestBackupExportsAndRestoresAllApplicationSecrets(t *testing.T) {
 	root := createBackupTestRoot(t)
 	source := makeBackupFixture(t, root, "source\n")

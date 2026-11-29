@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -36,23 +37,25 @@ func TestLanguageForRequestUsesConfiguredFallbackOrder(t *testing.T) {
 
 	cookieRequest := httptest.NewRequest("GET", "/", nil)
 	cookieRequest.AddCookie(&http.Cookie{Name: "lang", Value: "de"})
+	cookieRequest.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
 	cookieRequest.Header.Set("Accept-Language", "es")
 	if got := s.languageForRequest(httptest.NewRecorder(), cookieRequest); got != "de" {
 		t.Fatalf("cookie language = %q, want de", got)
 	}
 }
 
-func TestLanguagePreferenceRedirectRequiresConsent(t *testing.T) {
+func TestLanguageQueryAppliesForOneResponseWithoutConsent(t *testing.T) {
 	s := newTestServer(t)
 	request := httptest.NewRequest(http.MethodGet, "/search?q=place&lang=fr", nil)
+	request.Header.Set("Accept", "text/html")
 	recorder := httptest.NewRecorder()
 	s.router.ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusSeeOther || recorder.Header().Get("Location") != "/search?consent_required=1&q=place" {
-		t.Fatalf("language switch status/location = %d/%q", recorder.Code, recorder.Header().Get("Location"))
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `lang="fr"`) {
+		t.Fatalf("language query status/body did not use request language: %d/%q", recorder.Code, recorder.Body.String())
 	}
 	for _, cookie := range recorder.Result().Cookies() {
 		if cookie.Name == "lang" {
-			t.Errorf("language preference written without consent: %+v", cookie)
+			t.Errorf("request-scoped language query persisted without consent: %+v", cookie)
 		}
 	}
 }

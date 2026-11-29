@@ -391,6 +391,28 @@ func TestLoadDNSCredentialsEncryptsAndMigratesToSecretsFile(t *testing.T) {
 	}
 }
 
+func TestFirstRunPlacesCLIConfigInMaintenanceArea(t *testing.T) {
+	directory := testutil.TempDir(t)
+	path := filepath.Join(directory, "server.yml")
+	if _, err := LoadConfigFromFile(path); err != nil {
+		t.Fatalf("LoadConfigFromFile() first run: %v", err)
+	}
+	serverBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(serverBytes), "cli:") {
+		t.Fatal("server.yml contains the top-level cli area setting")
+	}
+	maintenanceBytes, err := os.ReadFile(filepath.Join(directory, "yaml.d", "maintenance.yml"))
+	if err != nil {
+		t.Fatalf("read maintenance area: %v", err)
+	}
+	if !strings.Contains(string(maintenanceBytes), "cli:") || !strings.Contains(string(maintenanceBytes), "{data_dir}/cli") {
+		t.Fatalf("maintenance area does not contain default CLI download settings: %s", maintenanceBytes)
+	}
+}
+
 func TestLoadHealthzRootAliasConfiguration(t *testing.T) {
 	path := filepath.Join(testutil.TempDir(t), "server.yml")
 	if err := os.WriteFile(path, []byte("server:\n  healthz:\n    root:\n      enabled: true\n"), 0o600); err != nil {
@@ -580,7 +602,7 @@ func TestLoadSecurityAllowlistNormalizesAddressesAndRejectsInvalidEntries(t *tes
 func TestSchedulerConfigValidatesSchedulesAndCriticalTaskSwitches(t *testing.T) {
 	dir := testutil.TempDir(t)
 	path := filepath.Join(dir, "server.yml")
-	contents := "server:\n  scheduler:\n    timezone: America/New_York\n    catch_up_window: 30m\n    tasks:\n      geoip_update:\n        enabled: false\n        schedule: invalid\n      healthcheck_self:\n        enabled: false\n"
+	contents := "server:\n  scheduler:\n    timezone: America/New_York\n    catch_up_window: 30m\n    tasks:\n      geoip_update:\n        enabled: false\n        schedule: invalid\n        timeout: -1m\n      healthcheck_self:\n        enabled: false\n        timeout: 3m\n"
 	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -593,6 +615,9 @@ func TestSchedulerConfigValidatesSchedulesAndCriticalTaskSwitches(t *testing.T) 
 	}
 	if !cfg.Server.Scheduler.Tasks["healthcheck_self"].Enabled {
 		t.Error("critical healthcheck_self task must stay enabled")
+	}
+	if cfg.Server.Scheduler.Tasks["geoip_update"].Timeout != "1h" || cfg.Server.Scheduler.Tasks["healthcheck_self"].Timeout != "3m" {
+		t.Errorf("scheduler task timeouts = geoip %q, healthcheck %q; want 1h default and 3m configured", cfg.Server.Scheduler.Tasks["geoip_update"].Timeout, cfg.Server.Scheduler.Tasks["healthcheck_self"].Timeout)
 	}
 }
 
@@ -1210,7 +1235,7 @@ func TestMigrateConfigLayoutSplitsAreasAndSecrets(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "yaml.d"), 0o700); err != nil {
 		t.Fatalf("create yaml.d: %v", err)
 	}
-	if err := os.WriteFile(path, []byte("server:\n  port: \"64502\"\n  database:\n    driver: sqlite\n  token: from-server\n  security:\n    encryption_key: from-server-key\n    installation_secret: legacy-app-secret\n  branding:\n    title: Migrated title\n    description: Migrated description\n  notifications:\n    email:\n      smtp:\n        password: smtp-secret\n  pages:\n    help:\n      enabled: true\nweb-ui:\n  theme: light\nweb:\n  api_contact: api@example.test\ndata:\n  cve:\n    api_key: cve-secret\ncustom:\n  enabled: true\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("server:\n  port: \"64502\"\n  database:\n    driver: sqlite\n  token: from-server\n  security:\n    encryption_key: from-server-key\n    installation_secret: legacy-app-secret\n  branding:\n    title: Migrated title\n    description: Migrated description\n  notifications:\n    email:\n      smtp:\n        password: smtp-secret\n  pages:\n    help:\n      enabled: true\ncli:\n  binary_download:\n    dir: \"{data_dir}/release-cli\"\n    require_auth: true\nweb-ui:\n  theme: light\nweb:\n  api_contact: api@example.test\ndata:\n  cve:\n    api_key: cve-secret\ncustom:\n  enabled: true\n"), 0o600); err != nil {
 		t.Fatalf("write server.yml: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "yaml.d", "branding.yml"), []byte("server:\n  branding:\n    title: Existing title\n"), 0o600); err != nil {
@@ -1246,6 +1271,12 @@ func TestMigrateConfigLayoutSplitsAreasAndSecrets(t *testing.T) {
 	}
 	if branding["web"].(map[string]any)["ui"].(map[string]any)["theme"] != "light" {
 		t.Errorf("migrated web UI = %#v", branding["web"])
+	}
+	maintenance := read(filepath.Join(dir, "yaml.d", "maintenance.yml"))
+	cli := maintenance["cli"].(map[string]any)
+	download := cli["binary_download"].(map[string]any)
+	if download["dir"] != "{data_dir}/release-cli" || download["require_auth"] != true {
+		t.Errorf("migrated CLI settings = %#v", cli)
 	}
 	secrets := read(filepath.Join(dir, "secrets.yml"))["server"].(map[string]any)
 	if secrets["token"] != "existing-token" || secrets["security"].(map[string]any)["encryption_key"] != "from-server-key" || secrets["notifications"].(map[string]any)["email"].(map[string]any)["smtp"].(map[string]any)["password"] != "smtp-secret" {

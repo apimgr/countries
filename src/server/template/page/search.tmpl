@@ -40,7 +40,7 @@
                         >
                         <p class="form-hint">{{t .Lang "search.hint"}}</p>
                     </div>
-                    <button type="submit" class="btn btn-primary btn-lg btn-block">
+                    <button type="submit" class="btn btn-primary btn-lg btn--block">
                         <span class="btn-icon">🔍</span>
                         {{t .Lang "search.submit"}}
                     </button>
@@ -75,7 +75,7 @@
                 <!-- Loading State -->
                 <div id="loading" class="loading-state" aria-live="polite" hidden>
                     <div class="loading-spinner"></div>
-                    <p>{{t .Lang "server.page.search.loading"}}</p>
+                    <p class="loading-text">{{t .Lang "server.page.search.loading"}}</p>
                 </div>
 
                 <!-- Results Section -->
@@ -91,7 +91,7 @@
                 <div id="emptyState" class="empty-state" hidden>
                     <div class="empty-state-icon">🔍</div>
                     <h3 class="empty-state-title">{{t .Lang "server.page.search.no_countries"}}</h3>
-                    <p class="empty-state-description">{{t .Lang "server.page.search.try_different_query"}}</p>
+                    <p class="empty-state-message">{{t .Lang "server.page.search.try_different_query"}}</p>
                 </div>
             </div>
         </section>

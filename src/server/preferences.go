@@ -20,14 +20,11 @@ func (s *Server) handlePreferencesPage(w http.ResponseWriter, r *http.Request) {
 	data["PreferencePages"] = s.registeredPages("/server/preferences")
 	data["PrivacySignal"] = requestPrivacySignal(r)
 	data["ShowCCPA"] = s.config.Server.Privacy.Data.Sold
-	if cookie, err := r.Cookie("cookie_consent"); err == nil {
-		var consent map[string]interface{}
-		consentValue, err := url.PathUnescape(cookie.Value)
-		if err == nil && json.Unmarshal([]byte(consentValue), &consent) == nil {
-			data["ConsentPreferences"] = consent["preferences"] == true
-			data["ConsentAnalytics"] = consent["analytics"] == true
-		}
-	}
+	data["CookiePreferencesEnabled"] = s.config.Server.Privacy.Cookies.Preferences.Enabled
+	data["CookieAnalyticsEnabled"] = s.config.Server.Privacy.Cookies.Analytics.Enabled
+	consent := readCookieConsent(r)
+	data["ConsentPreferences"] = consent.Preferences
+	data["ConsentAnalytics"] = consent.Analytics
 	if cookie, err := r.Cookie("ccpa_opt_out"); err == nil && cookie.Value == "true" {
 		data["CCPAOptOut"] = true
 	}
@@ -61,7 +58,7 @@ func (s *Server) handleSavePreferencesAPI(w http.ResponseWriter, r *http.Request
 	}
 	applied := make([]string, 0, len(values))
 	ignored := make([]string, 0)
-	consentRequired := !s.preferencesConsentAccepted(r)
+	consentRequired := s.preferencesConsentRequired(r)
 	theme := s.themeForRequest(r)
 	lang := s.languageForRequest(w, r)
 	for key, value := range values {
@@ -71,7 +68,7 @@ func (s *Server) handleSavePreferencesAPI(w http.ResponseWriter, r *http.Request
 				ignored = append(ignored, key)
 				continue
 			}
-			if consentRequired {
+			if !s.preferencesConsentAccepted(r) {
 				ignored = append(ignored, key)
 				continue
 			}
@@ -84,7 +81,7 @@ func (s *Server) handleSavePreferencesAPI(w http.ResponseWriter, r *http.Request
 				ignored = append(ignored, key)
 				continue
 			}
-			if consentRequired {
+			if !s.preferencesConsentAccepted(r) {
 				ignored = append(ignored, key)
 				continue
 			}
@@ -95,7 +92,7 @@ func (s *Server) handleSavePreferencesAPI(w http.ResponseWriter, r *http.Request
 			ignored = append(ignored, key)
 		}
 	}
-	if len(applied) == 0 && !consentRequired {
+	if len(applied) == 0 && !consentRequired && s.config.Server.Privacy.Cookies.Preferences.Enabled {
 		writeAPIError(w, http.StatusBadRequest, "VALIDATION_FAILED", "No supplied preference value was valid")
 		return
 	}
@@ -107,18 +104,34 @@ func (s *Server) handleSavePreferencesAPI(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) preferencesConsentAccepted(r *http.Request) bool {
+	return s.config.Server.Privacy.Cookies.Preferences.Enabled && readCookieConsent(r).Preferences
+}
+
+func (s *Server) preferencesConsentRequired(r *http.Request) bool {
+	return s.config.Server.Privacy.Cookies.Preferences.Enabled && !readCookieConsent(r).Preferences
+}
+
+type storedCookieConsent struct {
+	Essential   bool  `json:"essential"`
+	Preferences bool  `json:"preferences"`
+	Analytics   bool  `json:"analytics"`
+	Timestamp   int64 `json:"timestamp"`
+}
+
+func readCookieConsent(r *http.Request) storedCookieConsent {
 	cookie, err := r.Cookie("cookie_consent")
 	if err != nil {
-		return false
+		return storedCookieConsent{}
 	}
 	value, err := url.PathUnescape(cookie.Value)
 	if err != nil {
-		return false
+		return storedCookieConsent{}
 	}
-	var consent struct {
-		Preferences bool `json:"preferences"`
+	var consent storedCookieConsent
+	if err := json.Unmarshal([]byte(value), &consent); err != nil {
+		return storedCookieConsent{}
 	}
-	return json.Unmarshal([]byte(value), &consent) == nil && consent.Preferences
+	return consent
 }
 
 func (s *Server) handleSavePreferences(w http.ResponseWriter, r *http.Request) {
@@ -151,25 +164,32 @@ func (s *Server) handleSavePreferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	theme := strings.TrimSpace(r.FormValue("theme"))
-	consentRequired := !s.preferencesConsentAccepted(r)
-	if validTheme(theme) && !consentRequired {
+	consentRequired := s.preferencesConsentRequired(r)
+	if validTheme(theme) && s.preferencesConsentAccepted(r) {
 		http.SetCookie(w, &http.Cookie{
 			Name: "theme", Value: theme, Path: "/", MaxAge: 365 * 24 * 60 * 60,
 			Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode,
 		})
 	}
 	lang := strings.ToLower(strings.TrimSpace(r.FormValue("lang")))
-	if !consentRequired && lang == "auto" {
+	if s.preferencesConsentAccepted(r) && lang == "auto" {
 		http.SetCookie(w, &http.Cookie{Name: "lang", Value: "", Path: "/", MaxAge: -1, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode})
-	} else if !consentRequired && i18n.IsSupported(lang) {
+	} else if s.preferencesConsentAccepted(r) && i18n.IsSupported(lang) {
 		http.SetCookie(w, &http.Cookie{
 			Name: "lang", Value: lang, Path: "/", MaxAge: 365 * 24 * 60 * 60,
 			Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode,
 		})
 	}
 	if r.FormValue("consent_form") == "1" {
-		preferencesConsent := r.Form.Has("consent_preferences")
-		analyticsConsent := r.Form.Has("consent_analytics")
+		storedConsent := readCookieConsent(r)
+		preferencesConsent := storedConsent.Preferences
+		analyticsConsent := storedConsent.Analytics
+		if s.config.Server.Privacy.Cookies.Preferences.Enabled {
+			preferencesConsent = r.Form.Has("consent_preferences")
+		}
+		if s.config.Server.Privacy.Cookies.Analytics.Enabled {
+			analyticsConsent = r.Form.Has("consent_analytics")
+		}
 		if s.consentWithdrawn(r, preferencesConsent, analyticsConsent) {
 			w.Header().Set("Clear-Site-Data", `"cache", "storage"`)
 		}
@@ -244,10 +264,18 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 		s.errorResponse(w, r, "Invalid consent choice", http.StatusBadRequest)
 		return
 	}
+	storedConsent := readCookieConsent(r)
+	preferencesConsent, analyticsConsent := storedConsent.Preferences, storedConsent.Analytics
+	if s.config.Server.Privacy.Cookies.Preferences.Enabled {
+		preferencesConsent = choice == "accept"
+	}
+	if s.config.Server.Privacy.Cookies.Analytics.Enabled {
+		analyticsConsent = choice == "accept"
+	}
 	consent, _ := json.Marshal(map[string]interface{}{
-		"essential": true, "preferences": choice == "accept", "analytics": choice == "accept", "timestamp": time.Now().Unix(),
+		"essential": true, "preferences": preferencesConsent, "analytics": analyticsConsent, "timestamp": time.Now().Unix(),
 	})
-	if s.consentWithdrawn(r, choice == "accept", choice == "accept") {
+	if s.consentWithdrawn(r, preferencesConsent, analyticsConsent) {
 		w.Header().Set("Clear-Site-Data", `"cache", "storage"`)
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -270,10 +298,7 @@ func (s *Server) consentWithdrawn(r *http.Request, preferences, analytics bool) 
 	if err != nil {
 		return false
 	}
-	var previous struct {
-		Preferences bool `json:"preferences"`
-		Analytics   bool `json:"analytics"`
-	}
+	var previous storedCookieConsent
 	if json.Unmarshal([]byte(value), &previous) != nil {
 		return false
 	}

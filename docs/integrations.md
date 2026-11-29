@@ -16,7 +16,7 @@
 
 `GET /api/autodiscover` is unversioned so a client can learn the current API base path before constructing versioned requests. It requires no authentication and returns a JSON object containing the server name, version and build date; `api_base_path`; `cli_versions`; and `cli_min_version`.
 
-Each `cli_versions` entry is keyed by platform and architecture, such as `linux-amd64`, and contains the served version and SHA-256 checksum. The server discovers regular `countries-cli-*` files beside its working directory in `binaries/`, beside the server executable, or in that executable directory's `binaries/` subdirectory. If no client binaries are installed, `cli_versions` is empty. `cli_min_version` is the configured minimum companion-client version; an empty value means the server does not enforce a minimum.
+Each `cli_versions` entry is keyed by platform and architecture, such as `linux-amd64`, and contains the version from `version.txt` and the SHA-256 checksum verified against `sha256.txt` and the binary contents. The operator provisions release files in `{data_dir}/cli/`; an empty or invalid directory publishes no binaries. Windows downloads use the extensionless platform URL and serve the matching `.exe` file. `cli_min_version` is the configured minimum companion-client version; an empty value means the server does not enforce a minimum.
 
 ## Companion CLI downloads and updates
 
@@ -24,14 +24,15 @@ Download a client binary from the deployment with a platform-specific path:
 
 ```sh
 SERVER_URL="${COUNTRIES_SERVER_PRIMARY:?Set this to your deployment URL}"
-curl -q -LSsf "$SERVER_URL/cli/binaries/countries-cli-linux-amd64" -o countries-cli
+curl -q -LSsf "$SERVER_URL/api/v1/cli/binaries/countries-cli-linux-amd64" -o countries-cli
 ```
 
-The download route streams only the named `countries-cli-{os}-{arch}` binary and returns 404 when that file is unavailable. Downloads are public by default. To restrict them, set this top-level setting in `server.yml`:
+The download route streams only a verified static CLI binary and returns 404 when that file is unavailable. Downloads are public by default. To restrict them, set this in `yaml.d/maintenance.yml`:
 
 ```yaml
 cli:
   binary_download:
+    dir: "{data_dir}/cli"
     require_auth: true
 ```
 

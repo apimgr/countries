@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"io"
 	"net"
@@ -231,6 +233,41 @@ func TestMaintenanceBackupAndRestoreUseTempPaths(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(configDir, "should-not-appear.txt"), []byte("outside backup roots"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestVerifyBackupArchivesReportsEveryResult(t *testing.T) {
+	archives := []string{"full.tar.gz", "daily.tar.gz.enc", "hourly.tar.gz"}
+	var prompted, verified, output, errorOutput strings.Builder
+	err := verifyBackupArchives(
+		t.Context(), archives, backup.Limits{},
+		func(path string) (string, error) {
+			prompted.WriteString(path + "\n")
+			if path == archives[1] {
+				return "", errors.New("password unavailable")
+			}
+			return "password", nil
+		},
+		func(_ context.Context, path, password string, _ backup.Limits) (backup.Result, error) {
+			verified.WriteString(path + "=" + password + "\n")
+			return backup.Result{Manifest: backup.Manifest{AppVersion: "1.2.3", Type: "full"}}, nil
+		},
+		&output, &errorOutput,
+	)
+	if err == nil || !strings.Contains(err.Error(), "1 backup archive") {
+		t.Fatalf("verifyBackupArchives() error = %v, want one reported failure", err)
+	}
+	if got, want := prompted.String(), "full.tar.gz\ndaily.tar.gz.enc\nhourly.tar.gz\n"; got != want {
+		t.Fatalf("prompted paths = %q, want %q", got, want)
+	}
+	if got, want := verified.String(), "full.tar.gz=password\nhourly.tar.gz=password\n"; got != want {
+		t.Fatalf("verified paths = %q, want %q", got, want)
+	}
+	if !strings.Contains(output.String(), "Backup verified: full.tar.gz") || !strings.Contains(output.String(), "Backup verified: hourly.tar.gz") {
+		t.Fatalf("successful results were not reported: %q", output.String())
+	}
+	if !strings.Contains(errorOutput.String(), "daily.tar.gz.enc: password unavailable") {
+		t.Fatalf("failed result was not reported: %q", errorOutput.String())
 	}
 }
 

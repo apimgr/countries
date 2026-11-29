@@ -139,7 +139,7 @@ func readContractRoutes(t *testing.T, path string, ideaInventory bool) map[strin
 
 func collectRegisteredRoutes(routes chi.Routes, result map[string]struct{}) error {
 	if err := chi.Walk(routes, func(method, path string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
-		if (!strings.HasPrefix(path, "/api/") && path != "/mcp") || !contractMethodRE.MatchString(method) {
+		if path == api.APIBasePath()+"/" || (!strings.HasPrefix(path, "/api/") && path != "/mcp") || !contractMethodRE.MatchString(method) {
 			return nil
 		}
 		result[method+" "+path] = struct{}{}

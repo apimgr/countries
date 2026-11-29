@@ -267,8 +267,8 @@ func TestFakeSAMLifecycleUsesPersistentKeyAndSecondSilentForwardSocket(t *testin
 }
 
 func TestI2PDConfigDisablesRouterAndProxyListeners(t *testing.T) {
-	configText := renderI2PDConfig(12345, "i2pd.log")
-	for _, required := range []string{"notransit = true", "floodfill = false", "[sam]\nenabled = true\naddress = 127.0.0.1\nport = 12345", "[httpproxy]\nenabled = false", "[socksproxy]\nenabled = false", "[bob]\nenabled = false", "[upnp]\nenabled = false"} {
+	configText := renderI2PDConfig(12345, "i2pd.log", "/usr/share/i2pd/certificates")
+	for _, required := range []string{"notransit = true", "floodfill = false", "certsdir = /usr/share/i2pd/certificates", "[sam]\nenabled = true\naddress = 127.0.0.1\nport = 12345", "[httpproxy]\nenabled = false", "[socksproxy]\nenabled = false", "[bob]\nenabled = false", "[upnp]\nenabled = false"} {
 		if !strings.Contains(configText, required) {
 			t.Errorf("i2pd config missing %q", required)
 		}
@@ -277,6 +277,27 @@ func TestI2PDConfigDisablesRouterAndProxyListeners(t *testing.T) {
 		if strings.Contains(configText, forbiddenPort) {
 			t.Errorf("i2pd config contains forbidden listener port %s", forbiddenPort)
 		}
+	}
+}
+
+func TestFirstI2PCertificateDirUsesPackagedDirectoryOrder(t *testing.T) {
+	root := t.TempDir()
+	first := filepath.Join(root, "first")
+	second := filepath.Join(root, "second")
+	if err := os.Mkdir(second, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := firstI2PCertificateDir([]string{first, second}); err != nil || got != second {
+		t.Fatalf("firstI2PCertificateDir() = %q, %v; want %q", got, err, second)
+	}
+	if err := os.Mkdir(first, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := firstI2PCertificateDir([]string{first, second}); err != nil || got != first {
+		t.Fatalf("firstI2PCertificateDir() = %q, %v; want first existing path %q", got, err, first)
+	}
+	if _, err := firstI2PCertificateDir([]string{filepath.Join(root, "missing")}); err == nil {
+		t.Fatal("firstI2PCertificateDir() accepted a missing certificate directory")
 	}
 }
 

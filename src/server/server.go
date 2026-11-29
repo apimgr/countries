@@ -429,6 +429,7 @@ func parsePageTemplates(functions template.FuncMap) map[string]*template.Templat
 	pages := map[string]string{
 		"contact.html":                "contact.tmpl",
 		"coordinates.html":            "coordinates.tmpl",
+		"debug-components.html":       "debug-components.tmpl",
 		"error.html":                  "error.tmpl",
 		"graphql.html":                "graphql.tmpl",
 		"home.html":                   "index.tmpl",
@@ -470,7 +471,7 @@ func (s *Server) renderTemplateResponse(w http.ResponseWriter, r *http.Request, 
 	var rendered bytes.Buffer
 	if err := s.executeTemplate(&rendered, name, data); err != nil {
 		log.Printf("Template %q failed: %v", name, err)
-		renderFallbackError(w, r, http.StatusInternalServerError, s)
+		renderFallbackError(w, r, http.StatusInternalServerError)
 		return
 	}
 	if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/plain") {
@@ -562,72 +563,42 @@ func isHTMLBlockTag(tag string) bool {
 
 // RecoverMiddleware turns handler panics into a bounded error response.
 func RecoverMiddleware(next http.Handler) http.Handler {
-	return recoverMiddleware(next, nil)
+	return recoverMiddleware(next)
 }
 
 func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
-	return recoverMiddleware(next, s)
+	return recoverMiddleware(next)
 }
 
-func recoverMiddleware(next http.Handler, server *Server) http.Handler {
+func recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				log.Printf("panic recovered: %v\n%s", recovered, debug.Stack())
-				renderFallbackError(w, r, http.StatusInternalServerError, server)
+				renderFallbackError(w, r, http.StatusInternalServerError)
 			}
 		}()
 		next.ServeHTTP(w, r)
 	})
 }
 
-func renderFallbackError(w http.ResponseWriter, r *http.Request, status int, server ...*Server) {
+func renderFallbackError(w http.ResponseWriter, r *http.Request, status int) {
 	if isAPIRequestPath(r.URL.Path) || strings.Contains(r.Header.Get("Accept"), "application/json") {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(status)
-		_, _ = fmt.Fprintf(w, "{\n  \"ok\": false,\n  \"error\": %q,\n  \"message\": %q\n}\n", fallbackErrorCode(status), "The request could not be completed.")
+		_, _ = fmt.Fprintf(w, "{\"ok\":false,\"error\":\"SERVER_ERROR\",\"message\":%q}\n", http.StatusText(status))
 		return
 	}
-	lang, theme, prefix, stamp := "en", "dark", "", ""
-	if len(server) > 0 && server[0] != nil {
-		app := server[0]
-		lang = app.languageForRequest(w, r)
-		theme = app.themeForRequest(r)
-		prefix = app.requestURLPrefix(r)
-		stamp = app.assetStamp()
-		app.setHTMLResponseHeaders(w, r, status)
-	} else {
-		w.Header().Set("Cache-Control", "no-store")
-	}
-	title := i18n.Translate(lang, "error.title")
-	messageKey := "error.generic"
-	if status == http.StatusNotFound {
-		messageKey = "error.not_found"
-	}
-	message := i18n.Translate(lang, messageKey)
-	home := i18n.Translate(lang, "error.home")
-	dir := i18n.Direction(lang)
-	cssLinks := strings.Builder{}
-	for _, name := range []string{"common.css", "components.css", "public.css"} {
-		cssURL := strings.TrimSuffix(prefix, "/") + "/static/css/" + name
-		if stamp != "" {
-			cssURL += "?v=" + stamp
-		}
-		fmt.Fprintf(&cssLinks, `<link rel="stylesheet" href="%s">`, template.HTMLEscapeString(cssURL))
-	}
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_, _ = fmt.Fprintf(w, "<!doctype html><html lang=\"%s\" dir=\"%s\" class=\"theme-%s\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>%d %s</title>%s</head><body><a class=\"skip-link\" href=\"#main-content\">%s</a><header class=\"site-header\"><nav aria-label=\"%s\"><a href=\"%s/\">%s</a></nav></header><main id=\"main-content\" class=\"page-content error-page\"><h1>%s</h1><p>%s</p><a class=\"btn btn-primary\" href=\"%s/\">%s</a></main></body></html>",
-		template.HTMLEscapeString(lang), template.HTMLEscapeString(dir), template.HTMLEscapeString(theme), status,
-		template.HTMLEscapeString(title), cssLinks.String(), template.HTMLEscapeString(i18n.Translate(lang, "nav.skip_main")),
-		template.HTMLEscapeString(i18n.Translate(lang, "nav.main_navigation")), template.HTMLEscapeString(strings.TrimSuffix(prefix, "/")),
-		template.HTMLEscapeString(i18n.Translate(lang, "nav.home")), template.HTMLEscapeString(title),
-		template.HTMLEscapeString(message), template.HTMLEscapeString(strings.TrimSuffix(prefix, "/")), template.HTMLEscapeString(home))
+	_, _ = fmt.Fprintf(w, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>%d %s</title></head><body><main><h1>%d %s</h1><p><a href=\"/\">Home</a></p></main></body></html>", status, http.StatusText(status), status, http.StatusText(status))
 }
 
 func (s *Server) setupRoutes() {
 	r := s.router
+	r.Use(s.recoverMiddleware)
 	r.Use(s.startupMaintenanceMiddleware)
 	r.Use(URLNormalizeMiddleware)
 	r.Use(requestIDMiddleware)
@@ -637,9 +608,7 @@ func (s *Server) setupRoutes() {
 	r.Use(s.privacySignalMiddleware)
 	r.Use(s.secFetchValidationMiddleware)
 	r.Use(s.configReloadMiddleware)
-	r.Use(s.recoverMiddleware)
 	r.Use(s.maintenanceWriteMiddleware)
-	r.Use(s.languagePreferenceConsentMiddleware)
 	r.Use(apiContentNegotiation)
 	r.Use(s.publicNotificationsMiddleware)
 	r.Use(s.healthStatsMiddleware)
@@ -717,9 +686,9 @@ func (s *Server) setupRoutes() {
 	} else {
 		fileServer := http.StripPrefix("/static/", http.FileServer(http.FS(staticFiles)))
 		themeAssets := map[string]func() string{
-			"css/common.css":           commontheme.CSSVariables,
-			"css/swagger-ui-theme.css": swagger.CSSVariables,
-			"css/graphiql-theme.css":   graphqlapi.CSSVariables,
+			"css/common.css":        commontheme.CSSVariables,
+			"css/swagger-theme.css": swagger.CSSVariables,
+			"css/graphql-theme.css": graphqlapi.CSSVariables,
 		}
 		r.Handle("/static/*", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, "/static/css/notifications.css") {
@@ -739,15 +708,17 @@ func (s *Server) setupRoutes() {
 				if !strings.HasSuffix(r.URL.Path, "/static/"+asset) {
 					continue
 				}
-				css, readErr := fs.ReadFile(staticFiles, asset)
-				if readErr != nil {
-					http.Error(w, "Static asset unavailable", http.StatusInternalServerError)
-					return
-				}
 				w.Header().Set("Content-Type", "text/css; charset=utf-8")
 				if r.Method != http.MethodHead {
+					if asset == "css/common.css" {
+						css, readErr := fs.ReadFile(staticFiles, asset)
+						if readErr != nil {
+							http.Error(w, "Static asset unavailable", http.StatusInternalServerError)
+							return
+						}
+						_, _ = w.Write(css)
+					}
 					_, _ = io.WriteString(w, variables())
-					_, _ = w.Write(css)
 				}
 				return
 			}
@@ -786,7 +757,6 @@ func (s *Server) setupRoutes() {
 	r.Post("/api/mcp", s.handleMCP)
 	r.Post("/mcp", s.handleMCP)
 	r.Get("/api/autodiscover", s.handleAutodiscover)
-	r.Get("/cli/binaries/{binary}", s.handleCLIBinary)
 }
 
 func (s *Server) SetStartupMaintenance(active bool) {
@@ -978,6 +948,7 @@ func (s *Server) registerDebugRoutes(router chi.Router, prefix string) {
 	debugProtected.Get("/cache", s.handleDebugCache)
 	debugProtected.Get("/db", s.handleDebugDB)
 	debugProtected.Get("/scheduler", s.handleDebugScheduler)
+	debugProtected.Get("/components", s.handleDebugComponents)
 	if s.config.Server.Debug.RuntimeEndpoints {
 		debugProtected.Get("/memory", s.handleDebugMemory)
 		debugProtected.Get("/goroutines", s.handleDebugGoroutines)
@@ -1006,31 +977,9 @@ func (s *Server) requireDebugOperator(next http.Handler) http.Handler {
 	})
 }
 
-func fallbackErrorCode(status int) string {
-	switch status {
-	case http.StatusBadRequest:
-		return "BAD_REQUEST"
-	case http.StatusUnauthorized:
-		return "UNAUTHORIZED"
-	case http.StatusForbidden:
-		return "FORBIDDEN"
-	case http.StatusNotFound:
-		return "NOT_FOUND"
-	case http.StatusMethodNotAllowed:
-		return "METHOD_NOT_ALLOWED"
-	case http.StatusRequestEntityTooLarge:
-		return "PAYLOAD_TOO_LARGE"
-	case http.StatusUnsupportedMediaType:
-		return "UNSUPPORTED_MEDIA_TYPE"
-	case http.StatusTooManyRequests:
-		return "RATE_LIMITED"
-	default:
-		return "INTERNAL_ERROR"
-	}
-}
-
 func (s *Server) registerAPIRoutes(r chi.Router) {
 	r.Get("/", s.handleAutodiscover)
+	r.Get("/cli/binaries/{filename}", s.handleCLIBinary)
 	r.Get("/server/preferences", s.handlePreferencesAPI)
 	r.Get("/server/preferences/sync/import", s.handlePreferencesImport)
 	r.Post("/server/preferences/sync", s.handlePreferencesSyncAPI)
@@ -1062,7 +1011,7 @@ func (s *Server) registerAPIRoutes(r chi.Router) {
 	r.Post("/server/graphql", s.graphqlEndpoint())
 	r.Post("/server/mcp", s.handleMCP)
 	r.Get("/server/swagger", s.handleOpenAPISpec)
-	r.Post("/server/reports/{report}", s.handleSecurityReport)
+	r.Post("/server/reports/{name}", s.handleSecurityReport)
 	r.Get("/countries", s.handleGetCountries)
 	r.Get("/countries/search", s.handleSearchCountries)
 	r.Get("/countries/{code}", s.handleGetCountryByCode)
@@ -1127,7 +1076,7 @@ func (s *Server) handleAutodiscover(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCLIBinary(w http.ResponseWriter, r *http.Request) {
-	binary := chi.URLParam(r, "binary")
+	binary := chi.URLParam(r, "filename")
 	if !isStaticCLIBinaryName(binary) {
 		s.errorResponse(w, r, "CLI binary not found", http.StatusNotFound)
 		return
@@ -1200,10 +1149,11 @@ func (s *Server) availableCLIBinaries() map[string]cliBinary {
 	available := make(map[string]cliBinary)
 	for _, directory := range s.cliBinaryDirectories() {
 		versionBytes, err := os.ReadFile(filepath.Join(directory, "version.txt"))
-		if err != nil || strings.TrimSpace(string(versionBytes)) == "" {
+		version := strings.TrimSuffix(string(versionBytes), "\n")
+		version = strings.TrimSuffix(version, "\r")
+		if err != nil || strings.TrimSpace(version) == "" || strings.ContainsAny(version, "\r\n") {
 			continue
 		}
-		version := strings.TrimSpace(string(versionBytes))
 		manifestBytes, err := os.ReadFile(filepath.Join(directory, "sha256.txt"))
 		if err != nil {
 			continue
@@ -1791,7 +1741,7 @@ func (s *Server) RunListenersWithPrebound(ctx context.Context, httpAddr, httpsAd
 // Web UI handlers
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	if s.templates == nil {
-		renderFallbackError(w, r, http.StatusInternalServerError, s)
+		renderFallbackError(w, r, http.StatusInternalServerError)
 		return
 	}
 
@@ -1805,7 +1755,7 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 	if s.templates == nil {
-		renderFallbackError(w, r, http.StatusInternalServerError, s)
+		renderFallbackError(w, r, http.StatusInternalServerError)
 		return
 	}
 
@@ -1826,7 +1776,7 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCoordinatesPage(w http.ResponseWriter, r *http.Request) {
 	if s.templates == nil {
-		renderFallbackError(w, r, http.StatusInternalServerError, s)
+		renderFallbackError(w, r, http.StatusInternalServerError)
 		return
 	}
 
@@ -1852,7 +1802,7 @@ func (s *Server) handleCoordinatesPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleOpenAPIPage(w http.ResponseWriter, r *http.Request) {
 	if s.templates == nil {
-		renderFallbackError(w, r, http.StatusInternalServerError, s)
+		renderFallbackError(w, r, http.StatusInternalServerError)
 		return
 	}
 
@@ -2512,7 +2462,7 @@ func (s *Server) errorResponse(w http.ResponseWriter, r *http.Request, message s
 		var rendered bytes.Buffer
 		if err := s.executeTemplate(&rendered, "error.html", data); err != nil {
 			log.Printf("Error page template: %v", err)
-			renderFallbackError(w, r, status, s)
+			renderFallbackError(w, r, status)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

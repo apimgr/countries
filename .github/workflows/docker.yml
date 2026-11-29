@@ -4,6 +4,10 @@ on:
   push:
     # Only main publishes the rolling container image.
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
     tags:
       - 'v*'
       - '*.*.*'

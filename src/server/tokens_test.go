@@ -69,6 +69,11 @@ func TestOwnerTokenPageIssueRestoreAndMasking(t *testing.T) {
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "restore-token") || strings.Contains(page.Body.String(), "linked-title") {
 		t.Fatalf("unauthenticated token page status=%d body=%q", page.Code, page.Body.String())
 	}
+	invalidPage := httptest.NewRecorder()
+	s.router.ServeHTTP(invalidPage, httptest.NewRequest(http.MethodGet, "/server/preferences/tokens?error=invalid", nil))
+	if invalidPage.Code != http.StatusOK || !strings.Contains(invalidPage.Body.String(), `role="alert"`) || !strings.Contains(invalidPage.Body.String(), "The token is invalid, expired, or revoked.") || strings.Contains(invalidPage.Body.String(), "linked-title") || strings.Contains(invalidPage.Body.String(), "own_") {
+		t.Fatalf("invalid token restore page status=%d body=%q", invalidPage.Code, invalidPage.Body.String())
+	}
 	var csrf string
 	for _, cookie := range page.Result().Cookies() {
 		if cookie.Name == "csrf_token" {
@@ -167,6 +172,20 @@ func TestOwnerTokenPageIssueRestoreAndMasking(t *testing.T) {
 	}
 	if cookie := findCookie(restored.Result().Cookies(), ownerTokenCookieName); cookie == nil || cookie.Value != ownerCookie.Value {
 		t.Fatalf("restore owner cookie = %+v", cookie)
+	}
+	invalidRestoreForm := url.Values{"csrf_token": []string{restoreCSRF}, "primary_token": []string{"invalid-owner-token"}}
+	invalidRestoreRequest := httptest.NewRequest(http.MethodPost, "/server/preferences/token/restore", strings.NewReader(invalidRestoreForm.Encode()))
+	invalidRestoreRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	invalidRestoreRequest.AddCookie(&http.Cookie{Name: "csrf_token", Value: restoreCSRF})
+	invalidRestore := httptest.NewRecorder()
+	s.router.ServeHTTP(invalidRestore, invalidRestoreRequest)
+	if invalidRestore.Code != http.StatusSeeOther || invalidRestore.Header().Get("Location") != "/server/preferences/tokens?error=invalid" {
+		t.Fatalf("invalid restore status=%d location=%q", invalidRestore.Code, invalidRestore.Header().Get("Location"))
+	}
+	invalidErrorPage := httptest.NewRecorder()
+	s.router.ServeHTTP(invalidErrorPage, httptest.NewRequest(http.MethodGet, invalidRestore.Header().Get("Location"), nil))
+	if invalidErrorPage.Code != http.StatusOK || !strings.Contains(invalidErrorPage.Body.String(), `role="alert"`) || !strings.Contains(invalidErrorPage.Body.String(), "The token is invalid, expired, or revoked.") || strings.Contains(invalidErrorPage.Body.String(), ownerCookie.Value) || strings.Contains(invalidErrorPage.Body.String(), "linked-title") {
+		t.Fatalf("invalid restore error page status=%d body=%q", invalidErrorPage.Code, invalidErrorPage.Body.String())
 	}
 }
 

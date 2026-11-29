@@ -858,7 +858,7 @@ description="Countries API Server"
 command="%s"
 command_args=""
 command_background=true
-retry="TERM/60"
+retry="TERM/60/KILL/5"
 # OpenRC supervisor PID file; do not share the server's own PID path.
 pidfile="/var/run/%s-%s.pid"
 output_log="/var/log/%s/%s/server.log"

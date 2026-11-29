@@ -58,10 +58,11 @@ import (
 )
 
 var (
-	unresolvedFQDNWarning sync.Once
-	torAddressLogged      sync.Once
-	errUpdateStaged       = errors.New("update downloaded and staged; restart with elevated privileges to apply it")
-	auditMirrorDB         *sql.DB
+	unresolvedFQDNWarning     sync.Once
+	torAddressLogged          sync.Once
+	errUpdateStaged           = errors.New("update downloaded and staged; restart with elevated privileges to apply it")
+	auditMirrorDB             *sql.DB
+	schedulerMaintenanceRunID string
 )
 
 var (
@@ -273,8 +274,31 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 		return 0
 	}
 	if *maintenanceCmd != "" {
-		handleMaintenanceCommand(*maintenanceCmd, configDir, dataDir, logsDir, configPath)
-		return 0
+		maintenanceArgs := flag.Args()
+		if strings.EqualFold(*maintenanceCmd, "scheduler") && len(maintenanceArgs) > 0 && strings.EqualFold(maintenanceArgs[0], "run") {
+			if len(maintenanceArgs) != 2 || !validMaintenanceSchedulerID(maintenanceArgs[1]) {
+				fmt.Fprintln(os.Stderr, "Usage: countries --maintenance scheduler run TASK_ID")
+				return 64
+			}
+			if err := authorizeMaintenance(&startupConfig, privilege.IsElevated()); err != nil {
+				fmt.Fprintf(os.Stderr, "Scheduler maintenance authorization failed: %v\n", err)
+				return 1
+			}
+			taskConfig, exists := startupConfig.Server.Scheduler.Tasks[maintenanceArgs[1]]
+			if !exists {
+				fmt.Fprintf(os.Stderr, "Scheduler task %q is not configured\n", maintenanceArgs[1])
+				return 1
+			}
+			if !taskConfig.Enabled {
+				fmt.Fprintf(os.Stderr, "Scheduler task %q is disabled\n", maintenanceArgs[1])
+				return 1
+			}
+			schedulerMaintenanceRunID = maintenanceArgs[1]
+			defer func() { schedulerMaintenanceRunID = "" }()
+		} else {
+			handleMaintenanceCommand(*maintenanceCmd, configDir, dataDir, logsDir, configPath)
+			return 0
+		}
 	}
 	if args := flag.Args(); len(args) > 0 && args[0] == "email" {
 		if err := runEmailCommand(args[1:], &startupConfig, configPath, configDir); err != nil {
@@ -395,7 +419,7 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 	if pidFilePath == "" {
 		pidFilePath = paths.GetPIDFilePath(projectName, dataDir, startedElevated)
 	}
-	if startupSettings.PIDFile && !paths.IsContainer() && runtime.GOOS != "windows" && pidFilePath != "" && *pidFileFlag == "" {
+	if schedulerMaintenanceRunID == "" && startupSettings.PIDFile && !paths.IsContainer() && runtime.GOOS != "windows" && pidFilePath != "" && *pidFileFlag == "" {
 		if err := os.MkdirAll(filepath.Dir(pidFilePath), 0o755); err != nil {
 			log.Fatalf("Failed to create PID directory: %v", err)
 		}
@@ -437,10 +461,12 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 	if addressFallback {
 		log.Printf("IPv6 is unavailable; falling back to IPv4 listener 0.0.0.0")
 	}
-	if parent, daemonErr := startDaemonIfRequested(*daemon, startupSettings.Daemonize, false); daemonErr != nil {
-		log.Fatalf("Failed to daemonize: %v", daemonErr)
-	} else if parent {
-		return 0
+	if schedulerMaintenanceRunID == "" {
+		if parent, daemonErr := startDaemonIfRequested(*daemon, startupSettings.Daemonize, false); daemonErr != nil {
+			log.Fatalf("Failed to daemonize: %v", daemonErr)
+		} else if parent {
+			return 0
+		}
 	}
 
 	httpPort, httpsPort, listenerErr := resolveServerListeners(serverPort, false)
@@ -449,7 +475,7 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 	}
 	httpAddr, httpsAddr := listenerAddress(serverAddress, httpPort), listenerAddress(serverAddress, httpsPort)
 	listenerAddresses := []string{httpAddr, httpsAddr}
-	if serviceIdentity == nil {
+	if serviceIdentity == nil && schedulerMaintenanceRunID == "" {
 		if err := rejectUnprivilegedPortUse(listenerAddresses...); err != nil {
 			log.Fatal(err)
 		}
@@ -457,7 +483,7 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 
 	var err error
 	var preboundListeners map[string]net.Listener
-	if serviceIdentity != nil {
+	if serviceIdentity != nil && schedulerMaintenanceRunID == "" {
 		preboundListeners, err = bindPrivilegedListeners(listenerAddresses...)
 		if err != nil {
 			log.Fatalf("Failed to bind privileged listeners: %v", err)
@@ -466,10 +492,12 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 			closeListeners(preboundListeners)
 			log.Fatalf("Failed to drop service privileges: %v", err)
 		}
-	} else if err := rejectUnprivilegedPortUse(listenerAddresses...); err != nil {
-		log.Fatal(err)
+	} else if serviceIdentity == nil && schedulerMaintenanceRunID == "" {
+		if err := rejectUnprivilegedPortUse(listenerAddresses...); err != nil {
+			log.Fatal(err)
+		}
 	}
-	if startupSettings.PIDFile && !paths.IsContainer() && runtime.GOOS != "windows" {
+	if schedulerMaintenanceRunID == "" && startupSettings.PIDFile && !paths.IsContainer() && runtime.GOOS != "windows" {
 		pidMode := os.FileMode(0o600)
 		if startedElevated {
 			pidMode = 0o644
@@ -597,24 +625,28 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 	server.BuildDate = BuildDate
 	startupServer := server.New(countriesService, cfg, serverAddress, serverPort, Version, BuildDate, CommitID)
 	startupServer.SetStartupMaintenance(true)
-	listenerCtx, stopListener := context.WithCancel(serviceContext)
-	defer stopListener()
 	serverDone := make(chan error, 1)
-	go func() {
-		serverDone <- startupServer.RunListenersWithPrebound(listenerCtx, httpAddr, httpsAddr, sslManager, sslDomains(cfg), preboundListeners)
-	}()
+	stopListener := func() {}
 	startupAddress := httpAddr
 	if startupAddress == "" {
 		startupAddress = httpsAddr
 	}
-	if ready, listenerErr := waitForListener(serviceContext, startupAddress, serverDone); !ready {
-		if serviceContext.Err() != nil {
-			return 0
+	if schedulerMaintenanceRunID == "" {
+		listenerCtx, cancelListener := context.WithCancel(serviceContext)
+		stopListener = cancelListener
+		defer stopListener()
+		go func() {
+			serverDone <- startupServer.RunListenersWithPrebound(listenerCtx, httpAddr, httpsAddr, sslManager, sslDomains(cfg), preboundListeners)
+		}()
+		if ready, listenerErr := waitForListener(serviceContext, startupAddress, serverDone); !ready {
+			if serviceContext.Err() != nil {
+				return 0
+			}
+			if listenerErr != nil {
+				log.Printf("Could not start maintenance listener: %v", listenerErr)
+			}
+			return 70
 		}
-		if listenerErr != nil {
-			log.Printf("Could not start maintenance listener: %v", listenerErr)
-		}
-		return 70
 	}
 	emailManager, emailErr := prepareNotificationManager(cfg, configPath, configDir)
 	if emailErr != nil {
@@ -1528,6 +1560,21 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 	}); err != nil {
 		log.Printf("Could not register SSL renewal task: %v", err)
 	}
+	if err := updateSchedulerConfiguration(backgroundScheduler, cfg.Server.Scheduler); err != nil {
+		log.Printf("Could not apply initial scheduler configuration: %v", err)
+		return 70
+	}
+	if schedulerMaintenanceRunID != "" {
+		if err := backgroundScheduler.Restore(ctx); err != nil {
+			log.Printf("Could not restore scheduler state for maintenance run: %v", err)
+			return 1
+		}
+		if err := runSchedulerMaintenanceTask(backgroundScheduler, schedulerMaintenanceRunID, logsDir); err != nil {
+			log.Printf("Scheduler task %q failed: %v", schedulerMaintenanceRunID, err)
+			return 1
+		}
+		return 0
+	}
 	backgroundScheduler.Start()
 	srv.SetScheduler(backgroundScheduler)
 
@@ -1548,6 +1595,7 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 				case reasonChan <- "signal":
 				default:
 				}
+				stopListener()
 				cancel()
 				return
 			}
@@ -1936,8 +1984,15 @@ func updateSchedulerConfiguration(scheduler *backgroundscheduler.Scheduler, cfg 
 				return fmt.Errorf("parse scheduler task %s retry delay: %w", id, err)
 			}
 		}
+		timeout := time.Hour
+		if strings.TrimSpace(task.Timeout) != "" {
+			timeout, err = time.ParseDuration(task.Timeout)
+			if err != nil || timeout <= 0 {
+				return fmt.Errorf("parse scheduler task %s timeout: invalid duration %q", id, task.Timeout)
+			}
+		}
 		tasks[id] = backgroundscheduler.TaskConfiguration{
-			Enabled: task.Enabled, Schedule: task.Schedule, RetryOnFail: task.RetryOnFail, RetryDelay: retryDelay,
+			Enabled: task.Enabled, Schedule: task.Schedule, RetryOnFail: task.RetryOnFail, RetryDelay: retryDelay, Timeout: timeout,
 		}
 	}
 	return scheduler.UpdateConfiguration(cfg.Timezone, catchUpWindow, tasks)
@@ -2484,6 +2539,7 @@ Maintenance Commands:
   --maintenance data <action>    Export or delete owner data
   --maintenance security <action> Manage security reports
   --maintenance compliance report Print the compliance summary
+  --maintenance scheduler <command> Inspect and operate scheduled tasks
 
 `, Version, name)
 }
@@ -2733,17 +2789,17 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 				fmt.Fprintln(os.Stderr, "Usage: countries --maintenance backup test [backup-file]")
 				os.Exit(64)
 			}
-			backupFile := ""
+			backupFiles := make([]string, 0, 3)
 			if len(args) == 2 {
-				backupFile = args[1]
+				backupFiles = append(backupFiles, args[1])
 			} else {
 				var selectErr error
-				backupFile, selectErr = backup.NewestFullArchive(context.Background(), projectName, paths.GetBackupDir(projectName))
+				backupFiles, selectErr = backup.DefaultTestArchives(context.Background(), projectName, paths.GetBackupDir(projectName))
 				if selectErr != nil {
-					fmt.Fprintf(os.Stderr, "Failed to select newest full backup: %v\n", selectErr)
+					fmt.Fprintf(os.Stderr, "Failed to select backups to test: %v\n", selectErr)
 					os.Exit(1)
 				}
-				if backupFile == "" {
+				if len(backupFiles) == 0 {
 					fmt.Fprintln(os.Stderr, "No full backup is available to test")
 					os.Exit(1)
 				}
@@ -2753,17 +2809,14 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 				fmt.Fprintf(os.Stderr, "Failed to load configuration: %v\n", err)
 				os.Exit(1)
 			}
-			password, err := promptBackupPassword(backupFile, os.Stdin, os.Stderr)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Failed to read backup password: %v\n", err)
+			if err := verifyBackupArchives(
+				context.Background(), backupFiles, backupLimits(cfg.Server.Restore),
+				func(path string) (string, error) { return promptBackupPassword(path, os.Stdin, os.Stderr) },
+				backup.Verify, os.Stdout, os.Stderr,
+			); err != nil {
+				fmt.Fprintf(os.Stderr, "%v\n", err)
 				os.Exit(1)
 			}
-			verified, err := backup.Verify(context.Background(), backupFile, password, backupLimits(cfg.Server.Restore))
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Backup verification failed: %v\n", err)
-				os.Exit(1)
-			}
-			fmt.Printf("Backup verified: %s (version %s, %s)\n", backupFile, verified.Manifest.AppVersion, verified.Manifest.Type)
 			return
 		}
 		cfg, err := config.LoadConfigFromFile(configPath)
@@ -2915,7 +2968,7 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 			fmt.Fprintf(os.Stderr, "Secret maintenance failed: %v\n", err)
 			os.Exit(1)
 		}
-	case "security", "token", "data", "compliance":
+	case "security", "token", "data", "compliance", "scheduler":
 		handled, err := runMaintenanceOps(cmd, args, configDir, dataDir, logsDir, configPath)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Maintenance command failed: %v\n", err)
@@ -3005,8 +3058,12 @@ func promptBackupPassword(path string, input *os.File, output *os.File) (string,
 	if n < len(prefix) || string(prefix[:]) != "BKUP1" {
 		return "", nil
 	}
+	passwordEnv := strings.ToUpper(strings.ReplaceAll(projectName, "-", "_")) + "_BACKUP_PASSWORD"
+	if password, ok := os.LookupEnv(passwordEnv); ok && password != "" {
+		return password, nil
+	}
 	if !term.IsTerminal(int(input.Fd())) {
-		return "", errors.New("encrypted backup restore requires an interactive terminal")
+		return "", errors.New("encrypted backup operation requires an interactive terminal")
 	}
 	if _, err := fmt.Fprint(output, "Enter backup password: "); err != nil {
 		return "", err
@@ -3016,6 +3073,38 @@ func promptBackupPassword(path string, input *os.File, output *os.File) (string,
 		err = writeErr
 	}
 	return string(password), err
+}
+
+func verifyBackupArchives(
+	ctx context.Context,
+	archives []string,
+	limits backup.Limits,
+	prompt func(string) (string, error),
+	verify func(context.Context, string, string, backup.Limits) (backup.Result, error),
+	output, errorOutput io.Writer,
+) error {
+	var failures int
+	for _, path := range archives {
+		password, err := prompt(path)
+		var result backup.Result
+		if err == nil {
+			result, err = verify(ctx, path, password, limits)
+		}
+		if err != nil {
+			failures++
+			if _, writeErr := fmt.Fprintf(errorOutput, "Backup verification failed for %s: %v\n", path, err); writeErr != nil {
+				return fmt.Errorf("report backup verification failure: %w", writeErr)
+			}
+			continue
+		}
+		if _, err := fmt.Fprintf(output, "Backup verified: %s (version %s, %s)\n", path, result.Manifest.AppVersion, result.Manifest.Type); err != nil {
+			return fmt.Errorf("report verified backup: %w", err)
+		}
+	}
+	if failures > 0 {
+		return fmt.Errorf("%d backup archive(s) failed verification", failures)
+	}
+	return nil
 }
 
 func authorizeRestore(cfg *config.Config, databasePath string, remoteDatabase *sql.DB, root bool, input *os.File, output *os.File) error {

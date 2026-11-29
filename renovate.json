@@ -1,12 +1,23 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
-  "dependencyDashboard": true,
+  "dependencyDashboard": {"enabled": true},
   "labels": ["dependencies"],
   "packageRules": [
     {
-      "matchManagers": ["gomod", "github-actions", "dockerfile", "docker-compose"],
+      "matchManagers": ["gomod", "github-actions", "gitlabci", "dockerfile", "docker-compose", "custom.regex"],
       "groupName": "{{manager}} dependencies"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^Jenkinsfile$/"],
+      "matchStrings": [
+        "(?<depName>trufflesecurity/trufflehog):(?<currentValue>3\\.99\\.0)@(?<currentDigest>sha256:[a-f0-9]{64})",
+        "(?<depName>aquasec/trivy):(?<currentValue>latest)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
     }
   ]
 }

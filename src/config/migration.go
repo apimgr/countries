@@ -183,7 +183,7 @@ func migrateConfigLayout(path string) error {
 		key  string
 		area string
 	}{
-		{"data", "security"}, {"cli", "app"}, {"web", "web"}, {"web-robots", "web"}, {"web-security", "web"}, {"web-ui", "branding"},
+		{"data", "security"}, {"cli", "maintenance"}, {"web", "web"}, {"web-robots", "web"}, {"web-security", "web"}, {"web-ui", "branding"},
 	} {
 		value := mappingNodeValue(root, item.key)
 		if value == nil {

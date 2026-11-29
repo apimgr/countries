@@ -5,7 +5,7 @@ import (
 )
 
 func (s *Server) themeForRequest(r *http.Request) string {
-	if requestPrivacySignal(r) == "" {
+	if s.preferencesConsentAccepted(r) && requestPrivacySignal(r) == "" {
 		if cookie, err := r.Cookie("theme"); err == nil && validTheme(cookie.Value) {
 			return cookie.Value
 		}

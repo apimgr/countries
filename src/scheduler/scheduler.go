@@ -2,9 +2,12 @@
 package scheduler
 
 import (
+	cryptorand "crypto/rand"
 	"context"
+	"encoding/hex"
 	"fmt"
 	"log"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,6 +40,9 @@ type Task struct {
 	LastError   string
 	RunCount    int64
 	FailCount   int64
+	Timeout     time.Duration
+	LockedBy    string
+	LockedAt    time.Time
 	Func        func(context.Context) error
 
 	interval  time.Duration
@@ -51,6 +57,7 @@ type TaskConfiguration struct {
 	Schedule    string
 	RetryOnFail bool
 	RetryDelay  time.Duration
+	Timeout     time.Duration
 }
 
 // RunRecord is the durable history of one task attempt.
@@ -67,6 +74,8 @@ type RunRecord struct {
 type Store interface {
 	LoadTasks(context.Context) ([]Task, error)
 	SaveTask(context.Context, Task) error
+	AcquireTask(context.Context, string, string, time.Time, time.Duration) (bool, error)
+	ReleaseTask(context.Context, Task, string, time.Time) (bool, error)
 	RecordRun(context.Context, RunRecord) error
 }
 
@@ -74,6 +83,8 @@ type Store interface {
 // starts the control loop, even when there are no registered tasks.
 type Options struct {
 	Store           Store
+	NodeID          string
+	ProcessAlive    func(int) bool
 	Timezone        string
 	DefaultTimezone string
 	CatchUpWindow   time.Duration
@@ -90,6 +101,7 @@ type Scheduler struct {
 	mu          sync.RWMutex
 	tasks       map[string]*Task
 	options     Options
+	lockHolder  string
 	location    *time.Location
 	controlCtx  context.Context
 	stopControl context.CancelFunc
@@ -143,6 +155,16 @@ func NewWithOptions(options Options) *Scheduler {
 	if options.RetryDelay <= 0 {
 		options.RetryDelay = 5 * time.Minute
 	}
+	if options.NodeID == "" {
+		options.NodeID, _ = os.Hostname()
+	}
+	if options.NodeID == "" {
+		options.NodeID = "unknown-node"
+	}
+	lockHolder := newNodeLockHolder(options.NodeID, os.Getpid())
+	if options.ProcessAlive == nil {
+		options.ProcessAlive = processAlive
+	}
 	if options.Logf == nil {
 		options.Logf = func(level, format string, args ...any) {
 			log.Printf("%s: %s", level, fmt.Sprintf(format, args...))
@@ -160,10 +182,48 @@ func NewWithOptions(options Options) *Scheduler {
 	return &Scheduler{
 		tasks:       make(map[string]*Task),
 		options:     options,
+		lockHolder:  lockHolder,
 		location:    location,
 		semaphore:   make(chan struct{}, options.MaxConcurrent),
 		stateLoaded: options.Store == nil,
 	}
+}
+
+func taskLease(timeout time.Duration) time.Duration {
+	lease := 2 * timeout
+	if lease < 10*time.Minute {
+		return 10 * time.Minute
+	}
+	return lease
+}
+
+func cliLockPID(holder string) (int, bool) {
+	if !strings.HasPrefix(holder, "cli:") {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(strings.TrimPrefix(holder, "cli:"))
+	return pid, err == nil && pid > 0
+}
+
+func newNodeLockHolder(nodeID string, pid int) string {
+	nonce := make([]byte, 16)
+	if _, err := cryptorand.Read(nonce); err != nil {
+		nonce = []byte(fmt.Sprintf("%x", time.Now().UnixNano()))
+	}
+	return fmt.Sprintf("%s:%d:%s", nodeID, pid, hex.EncodeToString(nonce))
+}
+
+func nodeLockPID(holder, nodeID string) (int, bool) {
+	prefix := nodeID + ":"
+	if !strings.HasPrefix(holder, prefix) {
+		return 0, false
+	}
+	parts := strings.SplitN(strings.TrimPrefix(holder, prefix), ":", 2)
+	if len(parts) != 2 || parts[1] == "" {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(parts[0])
+	return pid, err == nil && pid > 0
 }
 
 // AddTask is the compatibility interval API. Invalid intervals and nil
@@ -210,6 +270,9 @@ func (s *Scheduler) Register(task Task) error {
 	if task.LastStatus == "" {
 		task.LastStatus = StatusPending
 	}
+	if task.Timeout <= 0 {
+		task.Timeout = time.Hour
+	}
 	if task.NextRun.IsZero() {
 		next, err := NextTime(task.Schedule, time.Now(), s.location)
 		if err != nil {
@@ -230,6 +293,11 @@ func (s *Scheduler) Register(task Task) error {
 		copy.LastError = current.LastError
 		copy.RunCount = current.RunCount
 		copy.FailCount = current.FailCount
+		copy.LockedBy = current.LockedBy
+		copy.LockedAt = current.LockedAt
+		if task.Timeout <= 0 {
+			copy.Timeout = current.Timeout
+		}
 		copy.retries = current.retries
 		copy.running = current.running
 		if current.Schedule != task.Schedule {
@@ -288,6 +356,11 @@ func (s *Scheduler) UpdateConfiguration(timezone string, catchUpWindow time.Dura
 		if current.RetryDelay <= 0 {
 			current.RetryDelay = s.options.RetryDelay
 		}
+		if settings.Timeout > 0 {
+			current.Timeout = settings.Timeout
+		} else if current.Timeout <= 0 {
+			current.Timeout = time.Hour
+		}
 	}
 	return nil
 }
@@ -305,6 +378,8 @@ func (s *Scheduler) Restore(ctx context.Context) error {
 	now := time.Now()
 	s.mu.Lock()
 	var interrupted []RunRecord
+	interruptedTasks := make(map[string]Task)
+	protectedTasks := make(map[string]struct{})
 	for _, old := range stored {
 		current := s.tasks[old.ID]
 		if current == nil {
@@ -322,17 +397,40 @@ func (s *Scheduler) Restore(ctx context.Context) error {
 		current.LastError = old.LastError
 		current.RunCount = old.RunCount
 		current.FailCount = old.FailCount
+		current.LockedBy = old.LockedBy
+		current.LockedAt = old.LockedAt
 		if old.Schedule == current.Schedule {
 			current.NextRun = old.NextRun
 		}
 		if old.LastStatus == StatusRunning {
+			lease := taskLease(current.Timeout)
+			stale := !old.LockedAt.IsZero() && !old.LockedAt.Add(lease).After(now)
+			deadCLI := false
+			if pid, ok := cliLockPID(old.LockedBy); ok {
+				deadCLI = !s.options.ProcessAlive(pid)
+			}
+			deadNodeProcess := false
+			if pid, ok := nodeLockPID(old.LockedBy, s.options.NodeID); ok {
+				deadNodeProcess = !s.options.ProcessAlive(pid)
+			}
+			recover := old.LockedBy == "" || old.LockedBy == s.lockHolder || stale || deadCLI || deadNodeProcess
+			if !recover {
+				protectedTasks[old.ID] = struct{}{}
+				continue
+			}
 			current.LastStatus = StatusInterrupted
 			current.NextRun = now
+			current.LockedBy = ""
+			current.LockedAt = time.Time{}
 			started := old.LastRun
 			if started.IsZero() {
 				started = now
 			}
 			interrupted = append(interrupted, RunRecord{TaskID: old.ID, StartedAt: started, FinishedAt: now, Status: StatusInterrupted, Duration: now.Sub(started)})
+			interruptedTask := *current
+			interruptedTask.LockedBy = old.LockedBy
+			interruptedTask.LockedAt = old.LockedAt
+			interruptedTasks[old.ID] = interruptedTask
 		}
 		if current.NextRun.IsZero() || old.Schedule != current.Schedule {
 			current.NextRun, err = NextTime(current.Schedule, now, s.location)
@@ -349,6 +447,22 @@ func (s *Scheduler) Restore(ctx context.Context) error {
 	}
 	s.mu.Unlock()
 	for _, task := range snapshots {
+		if _, protected := protectedTasks[task.ID]; protected {
+			continue
+		}
+		if interruptedTask, recovered := interruptedTasks[task.ID]; recovered {
+			storeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			released, err := s.options.Store.ReleaseTask(storeCtx, interruptedTask, interruptedTask.LockedBy, interruptedTask.LockedAt)
+			if err != nil {
+				cancel()
+				return fmt.Errorf("release recovered scheduler task %q: %w", task.ID, err)
+			}
+			cancel()
+			if !released {
+				return fmt.Errorf("scheduler task %q lock changed during recovery", task.ID)
+			}
+			continue
+		}
 		if err := s.persist(task); err != nil {
 			return fmt.Errorf("persist scheduler task %q after restore: %w", task.ID, err)
 		}
@@ -487,6 +601,10 @@ func (s *Scheduler) launch(task *Task, now time.Time) {
 		<-s.semaphore
 		return
 	}
+	previousStatus := current.LastStatus
+	previousLastRun := current.LastRun
+	previousLockHolder := current.LockedBy
+	previousLockAt := current.LockedAt
 	current.running = true
 	current.startedAt = now
 	current.LastStatus = StatusRunning
@@ -494,6 +612,31 @@ func (s *Scheduler) launch(task *Task, now time.Time) {
 	runTask := *current
 	s.runs.Add(1)
 	s.mu.Unlock()
+	if !s.acquireTask(runTask, now, s.lockHolder) {
+		s.mu.Lock()
+		if current := s.tasks[task.ID]; current != nil && current.running && current.startedAt.Equal(now) {
+			current.running = false
+			current.startedAt = time.Time{}
+			current.LastStatus = previousStatus
+			current.LastRun = previousLastRun
+		}
+		s.mu.Unlock()
+		s.runs.Done()
+		<-s.semaphore
+		return
+	}
+	if s.options.Store != nil {
+		runTask.LockedBy = s.lockHolder
+		runTask.LockedAt = time.Unix(now.Unix(), 0)
+		s.mu.Lock()
+		if current := s.tasks[task.ID]; current != nil && current.running && current.startedAt.Equal(now) {
+			current.LockedBy = runTask.LockedBy
+			current.LockedAt = runTask.LockedAt
+			runTask = *current
+		}
+		s.mu.Unlock()
+		s.recordStaleRun(currentTaskSnapshot(runTask, previousStatus, previousLastRun, previousLockHolder, previousLockAt), now)
+	}
 	if err := s.persist(runTask); err != nil {
 		s.log("WARN", "scheduler could not persist running task %q: %v", runTask.ID, err)
 	}
@@ -513,7 +656,9 @@ func (s *Scheduler) execute(task Task) {
 	if runCtx == nil {
 		runCtx = context.Background()
 	}
-	err := invoke(runCtx, task.Func)
+	taskCtx, cancel := context.WithTimeout(runCtx, task.Timeout)
+	defer cancel()
+	err := invoke(taskCtx, task.Func)
 	finished := time.Now()
 	status := StatusSuccess
 	message := ""
@@ -529,6 +674,8 @@ func (s *Scheduler) execute(task Task) {
 		current.LastRun = finished
 		current.LastStatus = status
 		current.LastError = message
+		current.LockedBy = ""
+		current.LockedAt = time.Time{}
 		if err == nil {
 			current.RunCount++
 			current.retries = 0
@@ -566,12 +713,66 @@ func (s *Scheduler) execute(task Task) {
 		} else {
 			s.log("DEBUG", "scheduler task %q completed", task.ID)
 		}
-		if persistErr := s.persist(updated); persistErr != nil {
+		if released, persistErr := s.releaseTask(updated, task.LockedBy, task.LockedAt); persistErr != nil {
 			s.log("WARN", "scheduler could not persist task %q: %v", task.ID, persistErr)
+		} else if !released {
+			s.log("WARN", "scheduler lost the task lock for %q before it finished", task.ID)
 		}
 		return
 	}
 	s.mu.Unlock()
+}
+
+func (s *Scheduler) acquireTask(task Task, now time.Time, holder string) bool {
+	if s.options.Store == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	acquired, err := s.options.Store.AcquireTask(ctx, task.ID, holder, now, taskLease(task.Timeout))
+	if err != nil {
+		s.log("WARN", "scheduler could not acquire task lock for %q: %v", task.ID, err)
+		return false
+	}
+	if !acquired {
+		s.log("DEBUG", "scheduler task %q is locked by another runner", task.ID)
+	}
+	return acquired
+}
+
+func (s *Scheduler) recordStaleRun(task Task, now time.Time) {
+	if s.options.Store == nil || task.LastStatus != StatusRunning {
+		return
+	}
+	if !task.LockedAt.IsZero() && task.LockedAt.Add(taskLease(task.Timeout)).After(now) {
+		return
+	}
+	started := task.LastRun
+	if started.IsZero() {
+		started = now
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.options.Store.RecordRun(ctx, RunRecord{TaskID: task.ID, StartedAt: started, FinishedAt: now, Status: StatusInterrupted, Duration: now.Sub(started)}); err != nil {
+		s.log("WARN", "scheduler could not persist stale interrupted run for %q: %v", task.ID, err)
+	}
+}
+
+func currentTaskSnapshot(task Task, status string, lastRun time.Time, holder string, lockedAt time.Time) Task {
+	task.LastStatus = status
+	task.LastRun = lastRun
+	task.LockedBy = holder
+	task.LockedAt = lockedAt
+	return task
+}
+
+func (s *Scheduler) releaseTask(task Task, holder string, lockedAt time.Time) (bool, error) {
+	if s.options.Store == nil {
+		return true, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return s.options.Store.ReleaseTask(ctx, task, holder, lockedAt)
 }
 
 func invoke(ctx context.Context, fn func(context.Context) error) (err error) {
@@ -583,8 +784,21 @@ func invoke(ctx context.Context, fn func(context.Context) error) (err error) {
 	return fn(ctx)
 }
 
-// RunNow executes one enabled task immediately and returns its result.
+// RunNow executes one enabled task immediately under this scheduler's node lock.
 func (s *Scheduler) RunNow(name string) error {
+	return s.RunNowWithHolder(name, s.lockHolder)
+}
+
+// RunNowWithHolder executes one enabled task immediately under a supplied lock identity.
+func (s *Scheduler) RunNowWithHolder(name, holder string) error {
+	if strings.TrimSpace(holder) == "" {
+		return fmt.Errorf("scheduler lock holder is required")
+	}
+	if holder != s.lockHolder {
+		if _, ok := cliLockPID(holder); !ok {
+			return fmt.Errorf("scheduler lock holder must be this node or cli:{pid}")
+		}
+	}
 	s.mu.RLock()
 	task := s.tasks[name]
 	if task == nil {
@@ -619,6 +833,10 @@ func (s *Scheduler) RunNow(name string) error {
 		<-s.semaphore
 		return fmt.Errorf("scheduler task is unavailable, disabled, already running, or scheduler is stopping")
 	}
+	previousStatus := task.LastStatus
+	previousLastRun := task.LastRun
+	previousLockHolder := task.LockedBy
+	previousLockAt := task.LockedAt
 	task.running = true
 	task.startedAt = time.Now()
 	task.LastStatus = StatusRunning
@@ -626,6 +844,27 @@ func (s *Scheduler) RunNow(name string) error {
 	copy := *task
 	s.runs.Add(1)
 	s.mu.Unlock()
+	if !s.acquireTask(copy, copy.startedAt, holder) {
+		s.mu.Lock()
+		task.running = false
+		task.startedAt = time.Time{}
+		task.LastStatus = previousStatus
+		task.LastRun = previousLastRun
+		s.mu.Unlock()
+		s.runs.Done()
+		<-s.semaphore
+		return fmt.Errorf("scheduler task %q is locked by another runner", copy.ID)
+	}
+	if s.options.Store != nil {
+		copy.LockedBy = holder
+		copy.LockedAt = time.Unix(copy.startedAt.Unix(), 0)
+		s.mu.Lock()
+		task.LockedBy = copy.LockedBy
+		task.LockedAt = copy.LockedAt
+		copy = *task
+		s.mu.Unlock()
+		s.recordStaleRun(currentTaskSnapshot(copy, previousStatus, previousLastRun, previousLockHolder, previousLockAt), copy.startedAt)
+	}
 	if err := s.persist(copy); err != nil {
 		s.log("WARN", "scheduler could not persist running task %q: %v", copy.ID, err)
 	}
@@ -636,7 +875,9 @@ func (s *Scheduler) RunNow(name string) error {
 	if runCtx == nil {
 		runCtx = context.Background()
 	}
-	err := invoke(runCtx, copy.Func)
+	taskCtx, cancel := context.WithTimeout(runCtx, copy.Timeout)
+	err := invoke(taskCtx, copy.Func)
+	cancel()
 	finished := time.Now()
 	status, message := StatusSuccess, ""
 	if err != nil {
@@ -658,6 +899,8 @@ func (s *Scheduler) finishManual(task Task, started, finished time.Time, status,
 	current.LastRun = finished
 	current.LastStatus = status
 	current.LastError = message
+	current.LockedBy = ""
+	current.LockedAt = time.Time{}
 	if status == StatusSuccess {
 		current.RunCount++
 		current.retries = 0
@@ -693,39 +936,46 @@ func (s *Scheduler) finishManual(task Task, started, finished time.Time, status,
 	} else {
 		s.log("WARN", "scheduler task %q failed: %s", task.ID, message)
 	}
-	if err := s.persist(updated); err != nil {
+	if released, err := s.releaseTask(updated, task.LockedBy, task.LockedAt); err != nil {
 		s.log("WARN", "scheduler could not persist task %q: %v", task.ID, err)
+	} else if !released {
+		s.log("WARN", "scheduler lost the task lock for %q before manual run finished", task.ID)
 	}
 }
 
 // EnableTask enables a registered task and schedules its next occurrence.
-func (s *Scheduler) EnableTask(name string) {
-	s.setEnabled(name, true)
+func (s *Scheduler) EnableTask(name string) error {
+	return s.setEnabled(name, true)
 }
 
 // DisableTask prevents future executions while allowing an active invocation to finish.
-func (s *Scheduler) DisableTask(name string) {
-	s.setEnabled(name, false)
+func (s *Scheduler) DisableTask(name string) error {
+	return s.setEnabled(name, false)
 }
 
-func (s *Scheduler) setEnabled(name string, enabled bool) {
+func (s *Scheduler) setEnabled(name string, enabled bool) error {
 	s.mu.Lock()
 	task := s.findTask(name)
 	if task == nil {
 		s.mu.Unlock()
-		return
+		return fmt.Errorf("scheduler task %q not found", name)
+	}
+	if enabled {
+		nextRun, err := NextTime(task.Schedule, time.Now(), s.location)
+		if err != nil {
+			s.mu.Unlock()
+			return fmt.Errorf("calculate next run for scheduler task %q: %w", task.ID, err)
+		}
+		task.NextRun = nextRun
 	}
 	task.Enabled = enabled
-	if enabled {
-		if next, err := NextTime(task.Schedule, time.Now(), s.location); err == nil {
-			task.NextRun = next
-		}
-	}
 	copy := *task
 	s.mu.Unlock()
 	if err := s.persist(copy); err != nil {
 		s.log("WARN", "scheduler could not persist task %q: %v", copy.ID, err)
+		return fmt.Errorf("persist scheduler task %q: %w", copy.ID, err)
 	}
+	return nil
 }
 
 // RemoveTask removes a task by id or name.
@@ -808,6 +1058,8 @@ func (s *Scheduler) markInterrupted() {
 	now := time.Now()
 	s.mu.Lock()
 	var interrupted []Task
+	holders := make(map[string]string)
+	lockTimes := make(map[string]time.Time)
 	for _, task := range s.tasks {
 		if !task.running {
 			continue
@@ -820,6 +1072,10 @@ func (s *Scheduler) markInterrupted() {
 		task.running = false
 		task.LastStatus = StatusInterrupted
 		task.NextRun = now
+		holders[task.ID] = task.LockedBy
+		lockTimes[task.ID] = task.LockedAt
+		task.LockedBy = ""
+		task.LockedAt = time.Time{}
 		interrupted = append(interrupted, *task)
 	}
 	s.mu.Unlock()
@@ -831,8 +1087,10 @@ func (s *Scheduler) markInterrupted() {
 			}
 			cancel()
 		}
-		if err := s.persist(task); err != nil {
+		if released, err := s.releaseTask(task, holders[task.ID], lockTimes[task.ID]); err != nil {
 			s.log("WARN", "scheduler could not persist interrupted task %q: %v", task.ID, err)
+		} else if !released {
+			s.log("WARN", "scheduler lost the task lock while interrupting %q", task.ID)
 		}
 	}
 }

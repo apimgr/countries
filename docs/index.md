@@ -45,9 +45,9 @@ See the [installation guide](installation.md) for platform downloads and service
 ## Links
 
 - [GitHub repository](https://github.com/apimgr/countries)
-- [Swagger UI](http://YOUR_SERVER/server/docs/swagger)
+- Swagger UI: `/server/docs/swagger` on your deployment
 - GraphiQL explorer: `/server/docs/graphql` on your deployment
-- Live service pages: `http://YOUR_SERVER/server/about`, including help, privacy, security, and preferences. Replace `YOUR_SERVER` with the deployment's public address.
+- Live service pages: `/server/about`, including help, privacy, security, and preferences
 
 ## License
 

@@ -38,16 +38,14 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 		}
 		header.Set("Referrer-Policy", referrerPolicy)
 		header.Set("X-Permitted-Cross-Domain-Policies", headerValue(configured.CrossDomainPolicies, "none"))
-		if configured.OriginAgentCluster {
-			header.Set("Origin-Agent-Cluster", "?1")
-		}
+		header.Set("Origin-Agent-Cluster", "?1")
 		header.Set("Cross-Origin-Opener-Policy", headerValue(configured.COOP, "unsafe-none"))
 		header.Set("Cross-Origin-Embedder-Policy", headerValue(configured.COEP, "unsafe-none"))
 		header.Set("Cross-Origin-Resource-Policy", headerValue(configured.CORP, "cross-origin"))
 		if configured.DNSPrefetchControl == "off" || configured.DNSPrefetchControl == "on" {
 			header.Set("X-DNS-Prefetch-Control", configured.DNSPrefetchControl)
 		}
-		header.Set("Permissions-Policy", "accelerometer=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), screen-wake-lock=(), serial=(), usb=(), xr-spatial-tracking=(), attribution-reporting=(), browsing-topics=(), autoplay=(self), encrypted-media=(self), fullscreen=(self), payment=(self), picture-in-picture=(self), publickey-credentials-get=(self), storage-access=(self)")
+		header.Set("Permissions-Policy", "accelerometer=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(), midi=(), screen-wake-lock=(), serial=(), usb=(), xr-spatial-tracking=(), autoplay=(self), encrypted-media=(self), fullscreen=(self), payment=(self), picture-in-picture=(self), publickey-credentials-get=(self), storage-access=(self)")
 		reportURL := s.BuildURL(r, api.APIPath("server/reports/default"))
 		reporting := []string{`default="` + reportURL + `"`}
 		legacyReports := make([]string, 0, 2)
@@ -68,7 +66,7 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 		header.Set("Reporting-Endpoints", strings.Join(reporting, ", "))
 		header.Set("Report-To", strings.Join(legacyReports, ", "))
 		scriptSources, frameSources, connectSources := "'self'", "'self'", "'self'"
-		imageSources, styleSources, fontSources := "'self' data: blob: https:", "'self' 'unsafe-inline'", "'self' https:"
+		imageSources, styleSources, fontSources := "'self' data: blob: https:", "'self' 'unsafe-inline'", "'self' data: https:"
 		tracking, trackingConfigured := s.analyticsTracker()
 		if trackingConfigured && s.trackingEnabled() && !isOverlayRequest(s, r) {
 			for _, source := range tracking.scriptHosts {
@@ -500,7 +498,7 @@ func (s *Server) requestURLPrefix(r *http.Request) string {
 }
 
 func (s *Server) handleSecurityReport(w http.ResponseWriter, r *http.Request) {
-	if reportType := chi.URLParam(r, "report"); reportType != "default" && reportType != "csp" && reportType != "nel" {
+	if reportType := chi.URLParam(r, "name"); reportType != "default" && reportType != "csp" && reportType != "nel" {
 		http.NotFound(w, r)
 		return
 	}

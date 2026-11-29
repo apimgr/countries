@@ -98,7 +98,7 @@ The browser interface also includes `/`, `/search`, and `/coordinates`. Server p
 | POST | `/api/v1/server/preferences/tokens/{id}/rotate` | Rotate a linked token; primary owner bearer token required. |
 | PATCH | `/api/v1/server/preferences/tokens/{id}` | Rename a linked token or change its expiry; primary owner bearer token required. |
 | DELETE | `/api/v1/server/preferences/tokens/{id}` | Revoke a linked token; primary owner bearer token required. |
-| POST | `/api/v1/server/reports/{report}` | Receive CSP/Reporting API reports. |
+| POST | `/api/v1/server/reports/{name}` | Receive supported CSP/Reporting API reports. |
 | POST | `/server/consent` | Save a browser's accept/decline choice for optional cookies; requires the page's CSRF token and redirects to a validated local path. |
 | POST | `/server/ccpa` | Record a browser's Global Privacy Control opt-out choice when the configured privacy policy enables data sales. |
 | POST | `/announcements/dismiss` | Dismiss a displayed announcement for the browser; requires the page's CSRF token. |
@@ -119,7 +119,7 @@ The server-rendered browser forms also accept `POST /server/contact`, `POST /ser
 | GET | `/llms.txt`, `/.well-known/llms.txt` | Generated plain-text API and integration index. |
 | GET | `/server/tracking.js` | Consent-aware tracking bootstrap script. |
 | GET | `/api/autodiscover` | Unversioned server, API, and CLI discovery for clients. |
-| GET | `/cli/binaries/{binary}` | Download an allowlisted companion CLI release binary. |
+| GET | `/api/v1/cli/binaries/{filename}` | Download a verified static companion CLI release binary. Windows URLs omit `.exe`; the server serves the matching executable. |
 
 The stable unversioned API aliases are `/api/healthz`, `/api/healthz.txt`, `/api/swagger`, `/api/graphql`, `/api/mcp`, and `/mcp`; they call the same handlers as their canonical routes without redirects. The GraphQL alias accepts both GET queries and JSON POST requests, matching `/api/v1/server/graphql`. Metrics and debug routes are feature/configuration gated and documented in [Integrations](integrations.md) and [Configuration](configuration.md).
 

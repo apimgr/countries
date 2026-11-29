@@ -927,6 +927,7 @@ type SchedulerTaskConfig struct {
 	Schedule    string `yaml:"schedule"`
 	RetryOnFail bool   `yaml:"retry_on_fail"`
 	RetryDelay  string `yaml:"retry_delay"`
+	Timeout     string `yaml:"timeout"`
 }
 
 func (c *MetricsConfig) UnmarshalYAML(node *yaml.Node) error {
@@ -1112,7 +1113,7 @@ type WebRobotsConfig struct {
 }
 
 func defaultSchedulerConfig() SchedulerConfig {
-	return SchedulerConfig{
+	config := SchedulerConfig{
 		Timezone: "America/New_York", CatchUpWindow: "1h",
 		Tasks: map[string]SchedulerTaskConfig{
 			"ssl_renewal":      {Enabled: true, Schedule: "0 3 * * *"},
@@ -1133,6 +1134,11 @@ func defaultSchedulerConfig() SchedulerConfig {
 			"i2p_health":       {Enabled: true, Schedule: "@every 10m"},
 		},
 	}
+	for id, task := range config.Tasks {
+		task.Timeout = "1h"
+		config.Tasks[id] = task
+	}
+	return config
 }
 
 func defaultPrivacyConfig() PrivacyConfig {
@@ -1425,7 +1431,7 @@ func LoadConfigFromFile(path string) (*Config, error) {
 		if err != nil {
 			return cfg, fmt.Errorf("select default server port: %w", err)
 		}
-		if err := saveNodeConfiguration(path, cfg); err != nil {
+		if err := Save(path, cfg); err != nil {
 			return cfg, fmt.Errorf("create default configuration: %w", err)
 		}
 	} else if err != nil {
@@ -3367,6 +3373,14 @@ func validateSchedulerConfig(cfg *Config) {
 				log.Printf("Warning: invalid server.scheduler.tasks.%s.retry_delay; using default", name)
 				task.RetryDelay = fallback.RetryDelay
 			}
+		}
+		if task.Timeout != "" {
+			if timeout, err := time.ParseDuration(task.Timeout); err != nil || timeout <= 0 {
+				log.Printf("Warning: invalid server.scheduler.tasks.%s.timeout; using default", name)
+				task.Timeout = fallback.Timeout
+			}
+		} else {
+			task.Timeout = fallback.Timeout
 		}
 		cfg.Server.Scheduler.Tasks[name] = task
 	}

@@ -38,6 +38,7 @@ BUILD_OUTPUT_MOUNTS = $(if $(filter /%,$(BINDIR)),-v $(BINDIR):$(BINDIR)) $(if $
 GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
+	--tmpfs /tmp:rw,size=4g \
 	-v $(PWD):/app $(BUILD_OUTPUT_MOUNTS) \
 	-v $(GO_CACHE):/usr/local/share/go/pkg/mod \
 	-v $(GO_BUILD):/usr/local/share/go/cache \
@@ -52,14 +53,18 @@ build: clean
 	@mkdir -p $(BINDIR) $(GO_CACHE) $(GO_BUILD)
 	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(DEBUG_LDFLAGS)" -e BUILD_GCFLAGS="$(DEBUG_GCFLAGS)" casjaysdev/go:latest sh -c '\
 	set -e; \
+	platform_cache_base=$${TMPDIR:-/tmp}/$(PROJECT_ORG); mkdir -p "$$platform_cache_base"; \
+	platform_cache_root=$$(mktemp -d "$$platform_cache_base/$(INTERNAL_NAME)-platform-cache-XXXXXX"); \
+	trap '\''rm -rf "$$platform_cache_root"'\'' EXIT; \
 	go mod tidy; \
 	go mod download; \
 	go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME) ./src; \
 	if [ -d src/client ]; then go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-cli ./src/client; fi; \
 	for platform in $$(echo "$(PLATFORMS)" | tr "," " "); do \
-	  os=$${platform%/*}; arch=$${platform#*/}; suffix=""; [ "$$os" != windows ] || suffix=.exe; \
-	  GOOS=$$os GOARCH=$$arch go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-$$os-$$arch$$suffix ./src; \
-	  if [ -d src/client ]; then GOOS=$$os GOARCH=$$arch go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-cli-$$os-$$arch$$suffix ./src/client; fi; \
+	  os=$${platform%/*}; arch=$${platform#*/}; suffix=""; [ "$$os" != windows ] || suffix=.exe; platform_cache=$$(mktemp -d "$$platform_cache_root/$$os-$$arch-XXXXXX"); \
+	  GOCACHE=$$platform_cache GOOS=$$os GOARCH=$$arch go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-$$os-$$arch$$suffix ./src; \
+	  if [ -d src/client ]; then GOCACHE=$$platform_cache GOOS=$$os GOARCH=$$arch go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-cli-$$os-$$arch$$suffix ./src/client; fi; \
+	  rm -rf "$$platform_cache"; \
 	done'
 	@echo "Build complete: $(BINDIR)/"
 
@@ -76,6 +81,7 @@ test:
 	timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck --network "$$TEST_NETWORK" \
 	--name $(PROJECT_NAME)-$$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n') \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
+	--tmpfs /tmp:rw,size=4g \
 	-v "$$TEST_SOURCE:/app:ro" -v "$$COVERAGE_DIR:/coverage" \
 	-v $(GO_CACHE):/usr/local/share/go/pkg/mod -v $(GO_BUILD):/usr/local/share/go/cache \
 	-w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false casjaysdev/go:latest \

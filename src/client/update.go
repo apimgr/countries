@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apimgr/countries/src/common/api"
 	"github.com/apimgr/countries/src/common/i18n"
 	"github.com/apimgr/countries/src/paths"
 	"github.com/apimgr/countries/src/updater"
@@ -197,7 +198,7 @@ func installClientUpdate(ctx context.Context, client *http.Client, serverURL, to
 	if !strings.HasPrefix(parsed, "https://") {
 		return clientUpdateError(lang, "https", nil)
 	}
-	url := parsed + "/cli/binaries/" + projectName + "-cli-" + osArch
+	url := parsed + api.APIPath("cli/binaries/"+projectName+"-cli-"+osArch)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return clientUpdateWrap(lang, "create_binary_request", err)

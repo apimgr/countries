@@ -131,9 +131,11 @@ if ('serviceWorker' in navigator) {
         const dialog = document.createElement('dialog');
         dialog.className = 'pwa-install-dialog';
         const title = document.createElement('h2');
+        title.className = 'pwa-install-title';
         title.id = 'pwa-install-title';
         title.textContent = copy?.iosInstallTitle || '';
         const steps = document.createElement('ol');
+        steps.className = 'pwa-install-steps';
         for (const key of ['iosInstallStep1', 'iosInstallStep2', 'iosInstallStep3']) {
             const step = document.createElement('li');
             step.textContent = copy?.[key] || '';
@@ -141,6 +143,7 @@ if ('serviceWorker' in navigator) {
         }
         const close = document.createElement('button');
         close.type = 'button';
+        close.className = 'btn btn-secondary pwa-install-close';
         close.textContent = copy?.iosInstallClose || '';
         close.addEventListener('click', () => dialog.close());
         dialog.setAttribute('aria-labelledby', title.id);
@@ -173,16 +176,27 @@ if ('serviceWorker' in navigator) {
     });
 
     function showUpdateNotification(worker) {
-        if (document.querySelector('.update-banner')) return;
+        if (document.querySelector('[data-pwa-update-notification]')) return;
         const copy = document.getElementById('toast-container');
-        const banner = document.createElement('section');
-        banner.className = 'update-banner';
+        const announcements = Array.from(document.querySelectorAll('.site-banner[data-announcement-id]'));
+        const header = document.querySelector('.site-header');
+        const slot = announcements[0]?.parentElement || header?.parentElement;
+        if (!slot) return;
+        const banner = document.createElement('div');
+        banner.className = 'site-banner site-banner-info';
+        banner.dataset.pwaUpdateNotification = 'true';
         banner.setAttribute('role', 'status');
         banner.setAttribute('aria-live', 'polite');
+        const icon = document.createElement('span');
+        icon.className = 'site-banner-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.textContent = 'ℹ';
         const label = document.createElement('span');
+        label.className = 'site-banner-text';
         label.textContent = copy?.dataset.updateAvailable || '';
         const updateButton = document.createElement('button');
         updateButton.type = 'button';
+        updateButton.className = 'btn btn-primary btn-sm';
         updateButton.textContent = copy?.dataset.updateNow || '';
         updateButton.addEventListener('click', () => {
             updateAccepted = true;
@@ -191,10 +205,15 @@ if ('serviceWorker' in navigator) {
         });
         const laterButton = document.createElement('button');
         laterButton.type = 'button';
+        laterButton.className = 'btn btn-secondary btn-sm';
         laterButton.textContent = copy?.dataset.updateLater || '';
-        laterButton.addEventListener('click', () => banner.remove());
-        banner.append(label, updateButton, laterButton);
-        document.body.appendChild(banner);
+        laterButton.addEventListener('click', () => {
+            banner.remove();
+            announcements.forEach((announcement) => { announcement.hidden = false; });
+        });
+        announcements.forEach((announcement) => { announcement.hidden = true; });
+        banner.append(icon, label, updateButton, laterButton);
+        slot.insertBefore(banner, announcements[0] || header);
     }
 }
 
@@ -211,6 +230,30 @@ async function fetchAPI(endpoint) {
     }
     return response.json();
 }
+})();
+
+(() => {
+  'use strict';
+
+  const triggers = new WeakMap();
+  document.querySelectorAll('dialog[aria-modal="true"]').forEach((dialog) => {
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) dialog.close();
+    });
+    dialog.addEventListener('close', () => {
+      const trigger = triggers.get(dialog);
+      if (trigger instanceof HTMLElement) requestAnimationFrame(() => trigger.focus());
+    });
+  });
+
+  document.addEventListener('click', (event) => {
+    const trigger = event.target.closest('[data-modal-open]');
+    if (!trigger) return;
+    const dialog = document.getElementById(trigger.dataset.modalOpen);
+    if (!(dialog instanceof HTMLDialogElement) || dialog.open) return;
+    triggers.set(dialog, trigger);
+    dialog.showModal();
+  });
 })();
 
 (() => {
@@ -280,7 +323,7 @@ const searchForm = document.getElementById('searchForm');
                 loading.hidden = true;
                 console.error('Search error:', error);
                 emptyState.querySelector('.empty-state-title').textContent = searchForm.dataset.errorTitle;
-                emptyState.querySelector('.empty-state-description').textContent = searchForm.dataset.errorDescription;
+                emptyState.querySelector('.empty-state-message').textContent = searchForm.dataset.errorDescription;
                 emptyState.hidden = false;
             }
         });
@@ -356,13 +399,13 @@ const coordForm = document.getElementById('coordForm');
             // Validate coordinates
             if (lat < -90 || lat > 90) {
                 emptyState.querySelector('.empty-state-title').textContent = coordForm.dataset.invalidLatitude;
-                emptyState.querySelector('.empty-state-description').textContent = coordForm.dataset.invalidLatitudeDescription;
+                emptyState.querySelector('.empty-state-message').textContent = coordForm.dataset.invalidLatitudeDescription;
                 emptyState.hidden = false;
                 return;
             }
             if (lon < -180 || lon > 180) {
                 emptyState.querySelector('.empty-state-title').textContent = coordForm.dataset.invalidLongitude;
-                emptyState.querySelector('.empty-state-description').textContent = coordForm.dataset.invalidLongitudeDescription;
+                emptyState.querySelector('.empty-state-message').textContent = coordForm.dataset.invalidLongitudeDescription;
                 emptyState.hidden = false;
                 return;
             }
@@ -419,7 +462,7 @@ const coordForm = document.getElementById('coordForm');
                 loading.hidden = true;
                 console.error('Search error:', error);
                 emptyState.querySelector('.empty-state-title').textContent = coordForm.dataset.errorTitle;
-                emptyState.querySelector('.empty-state-description').textContent = coordForm.dataset.errorDescription;
+                emptyState.querySelector('.empty-state-message').textContent = coordForm.dataset.errorDescription;
                 emptyState.hidden = false;
             }
         });
@@ -499,7 +542,7 @@ form.addEventListener("submit", async (event) => {
   const updateNavigation = () => {
     const links = document.querySelector('.header .nav-links');
     const collapsed = window.innerWidth >= 768 && links && links.scrollWidth > links.clientWidth;
-    document.documentElement.classList.toggle('nav-collapsed', Boolean(collapsed));
+    document.documentElement.classList.toggle('is-nav-collapsed', Boolean(collapsed));
   };
   updateNavigation();
   window.addEventListener('resize', updateNavigation);
@@ -534,12 +577,12 @@ form.addEventListener("submit", async (event) => {
       await navigator.clipboard.writeText(value);
       feedback.textContent = button.dataset.copied || button.dataset.copiedLabel || '';
       if (icon) icon.textContent = '✓';
-      button.classList.add('copied');
+      button.classList.add('is-copied');
       window.showToast?.(document.getElementById('toast-container')?.dataset.copySuccess || '', 'success');
       window.setTimeout(() => {
         feedback.textContent = button.dataset.copyLabel || originalFeedback;
         if (icon) icon.textContent = originalIcon;
-        button.classList.remove('copied');
+        button.classList.remove('is-copied');
       }, 1800);
     } catch {
       if (button.dataset.copyFailed) feedback.textContent = button.dataset.copyFailed;
@@ -568,6 +611,7 @@ form.addEventListener("submit", async (event) => {
     toast.dataset.closing = 'true';
     window.clearTimeout(toast.toastTimer);
     toast.classList.remove('toast-visible');
+    toast.classList.add('toast-removing');
     window.setTimeout(() => {
       toast.remove();
       const index = visible.indexOf(toast);
