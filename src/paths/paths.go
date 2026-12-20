@@ -121,10 +121,6 @@ func GetLogsDir(appName string) string {
 	if dir := os.Getenv("LOG_DIR"); dir != "" {
 		return dir
 	}
-	if dir := os.Getenv("LOGS_DIR"); dir != "" {
-		return dir
-	}
-
 	// Check if running in container
 	if isContainer() {
 		return filepath.Join("/data", "log", appName)

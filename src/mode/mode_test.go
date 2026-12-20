@@ -90,6 +90,9 @@ func TestIsDevelopmentIsProduction(t *testing.T) {
 	if !IsDebug() || IsProduction() {
 		t.Error("expected IsDebug=true and IsProduction=false after Set(debug)")
 	}
+	if !IsAppModeDev() {
+		t.Error("IsAppModeDev() should include debug mode")
+	}
 }
 
 func TestInitialize_Priority(t *testing.T) {
@@ -160,11 +163,8 @@ func TestGetErrorDetail(t *testing.T) {
 		t.Fatalf("Set() error: %v", err)
 	}
 	got := GetErrorDetail(testErr)
-	if got == "" {
-		t.Error("GetErrorDetail() in development returned empty string")
-	}
-	if got == "An internal error occurred. Please try again later." {
-		t.Error("GetErrorDetail() in development should not return the generic production message")
+	if got != "An internal error occurred. Please try again later." {
+		t.Errorf("GetErrorDetail() in development = %q, want generic message", got)
 	}
 }
 
@@ -276,8 +276,8 @@ func TestGetPanicRecoveryDetail(t *testing.T) {
 		t.Fatalf("Set(development): %v", err)
 	}
 	got := GetPanicRecoveryDetail("oops")
-	if got == "Internal Server Error" || got == "" {
-		t.Errorf("GetPanicRecoveryDetail() in dev = %q, want detailed panic output", got)
+	if got != "Internal Server Error" {
+		t.Errorf("GetPanicRecoveryDetail() in dev = %q, want generic message", got)
 	}
 }
 

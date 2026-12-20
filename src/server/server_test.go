@@ -1534,10 +1534,13 @@ func TestPWAActionsUseLocalizedAccessibleCopy(t *testing.T) {
 		}
 	}
 	app := doRequest(s, http.MethodGet, "/static/js/app.js", nil).Body.String()
-	for _, required := range []string{"navigator.onLine", "addEventListener('offline'", "beforeinstallprompt", "appinstalled", "showModal()", "aria-labelledby", "iosInstallStep3"} {
+	for _, required := range []string{"navigator.onLine", "addEventListener('offline'", "beforeinstallprompt", "appinstalled", "showModal()", "aria-labelledby", "iosInstallStep3", "updateViaCache: 'none'", "isInstalledApp()", "workerRequired", "removeServiceWorkers()", "registration.update()", "visibilitychange"} {
 		if !strings.Contains(app, required) {
 			t.Errorf("PWA frontend omitted %q", required)
 		}
+	}
+	if !strings.Contains(app, ".filter(name => name.startsWith(appCachePrefix)).map(name => caches.delete(name))") {
+		t.Error("PWA frontend must delete only this app's caches")
 	}
 }
 
@@ -1638,6 +1641,9 @@ func TestHandleServiceWorker(t *testing.T) {
 	rec := doRequest(s, http.MethodGet, "/sw.js", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if rec.Header().Get("Cache-Control") != "no-cache" || rec.Header().Get("ETag") != `"test-version-abc123"` || rec.Header().Get("Service-Worker-Allowed") != "/" {
+		t.Fatalf("service worker headers = %v", rec.Header())
 	}
 	body := rec.Body.String()
 	for _, required := range []string{

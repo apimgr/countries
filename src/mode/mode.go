@@ -4,20 +4,22 @@ package mode
 import (
 	"fmt"
 	"os"
-	"runtime/debug"
 	"sync"
 )
 
-// Mode represents the application mode
-type Mode string
+// AppMode represents the application mode.
+type AppMode string
+
+// Mode is retained for callers using the original public type name.
+type Mode = AppMode
 
 const (
 	// Production mode - optimized for production deployment
-	Production Mode = "production"
+	Production AppMode = "production"
 	// Development mode - optimized for development
-	Development Mode = "development"
+	Development AppMode = "development"
 	// Debug mode - maximum diagnostics with security checks retained.
-	Debug Mode = "debug"
+	Debug AppMode = "debug"
 )
 
 var (
@@ -27,10 +29,15 @@ var (
 )
 
 // Get returns the current application mode
-func Get() Mode {
+func Get() AppMode {
 	mu.RLock()
 	defer mu.RUnlock()
 	return currentMode
+}
+
+// GetAppMode returns the current application mode.
+func GetAppMode() AppMode {
+	return Get()
 }
 
 // Set sets the application mode
@@ -47,9 +54,14 @@ func Set(mode string) error {
 	return nil
 }
 
+// SetAppMode sets the current application mode.
+func SetAppMode(mode string) error {
+	return Set(mode)
+}
+
 // ParseMode parses a mode string and returns the corresponding Mode
 // Accepts production, development, debug, and their documented shortcuts.
-func ParseMode(s string) (Mode, error) {
+func ParseMode(s string) (AppMode, error) {
 	switch s {
 	case "dev", "devel", "development":
 		return Development, nil
@@ -64,7 +76,12 @@ func ParseMode(s string) (Mode, error) {
 
 // IsDevelopment returns true if the current mode is development
 func IsDevelopment() bool {
-	return Get() == Development
+	return IsAppModeDev()
+}
+
+// IsAppModeDev reports whether the current mode permits development behavior.
+func IsAppModeDev() bool {
+	return Get() == Development || Get() == Debug
 }
 
 // IsDebug returns true when the process is running in debug mode.
@@ -128,13 +145,7 @@ func GetErrorDetail(err error) string {
 		return ""
 	}
 
-	if IsDevelopment() || IsDebug() {
-		// Return detailed error with stack trace
-		stack := debug.Stack()
-		return fmt.Sprintf("Error: %v\n\nStack trace:\n%s", err, string(stack))
-	}
-
-	// Return generic error message in production
+	// Detailed errors and stack traces belong in logs, never in HTTP responses.
 	return "An internal error occurred. Please try again later."
 }
 
@@ -193,15 +204,20 @@ func ShouldEnableProfiling() bool {
 // Development: full stack trace
 // Production: generic error message
 func GetPanicRecoveryDetail(recovered interface{}) string {
-	if IsDevelopment() || IsDebug() {
-		stack := debug.Stack()
-		return fmt.Sprintf("Panic: %v\n\nStack trace:\n%s", recovered, string(stack))
-	}
-
+	_ = recovered
 	return "Internal Server Error"
 }
 
 // String returns the string representation of the mode
-func (m Mode) String() string {
+func (m AppMode) String() string {
 	return string(m)
+}
+
+// GetAppModeString returns the selected mode and its debug flag state.
+func GetAppModeString() string {
+	name := Get().String()
+	if DebugEnabled() {
+		return name + " [debugging]"
+	}
+	return name
 }

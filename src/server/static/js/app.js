@@ -3,6 +3,8 @@
 
 const offlineIndicator = document.getElementById('offline-indicator');
 const bootRecoveryKey = 'countries_recovered';
+const appCachePrefix = (offlineIndicator?.dataset.offlineCache || 'Countries API-offline-strings').replace(/offline-strings$/, '');
+const appWorkerScope = new URL('/', window.location.origin).href;
 window.OFFLINE_STRINGS = offlineIndicator ? {
     lang: document.documentElement.lang || 'en',
     title: offlineIndicator.dataset.offlineTitle || 'Offline',
@@ -18,6 +20,16 @@ if (window.OFFLINE_STRINGS && 'caches' in window) {
 }
 function clearBootRecoveryTimer() {
     window.requestAnimationFrame(() => window.clearTimeout(bootRecoveryTimer));
+}
+function isInstalledApp() {
+    return Boolean(window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true);
+}
+async function removeServiceWorkers() {
+    try {
+        const registrations = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(registrations.filter(registration => registration.scope === appWorkerScope).map(registration => registration.unregister()));
+        if ('caches' in window) await Promise.all((await caches.keys()).filter(name => name.startsWith(appCachePrefix)).map(name => caches.delete(name)));
+    } catch {}
 }
 function showBootRecoveryError(copy) {
     const body = document.body;
@@ -59,9 +71,7 @@ const bootRecoveryTimer = window.setTimeout(async () => {
     }
     try {
         window.sessionStorage.setItem(bootRecoveryKey, '1');
-        const registrations = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistrations() : [];
-        await Promise.all(registrations.map(registration => registration.unregister()));
-        if ('caches' in window) await Promise.all((await caches.keys()).map(name => caches.delete(name)));
+        if ('serviceWorker' in navigator) await removeServiceWorkers();
         window.location.reload();
     } catch {
         showBootRecoveryError(await readOfflineStrings());
@@ -82,29 +92,6 @@ updateOfflineIndicator();
 
 // Register service worker for PWA support
 if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-        const prefix = document.querySelector('meta[name="url-prefix"]')?.content || '';
-        navigator.serviceWorker.register(`${prefix}/sw.js`)
-            .then(registration => {
-                console.log('ServiceWorker registered:', registration.scope);
-                const checkWaiting = () => {
-                    if (registration.waiting && navigator.serviceWorker.controller) showUpdateNotification(registration.waiting);
-                };
-                registration.addEventListener('updatefound', () => {
-                    const worker = registration.installing;
-                    if (!worker) return;
-                    worker.addEventListener('statechange', () => {
-                        if (worker.state === 'installed') checkWaiting();
-                    });
-                });
-                checkWaiting();
-                window.setInterval(() => registration.update().catch(() => {}), 60 * 60 * 1000);
-            })
-            .catch(error => {
-                console.log('ServiceWorker registration failed:', error);
-            });
-    });
-
     let updateAccepted = false;
     let reloading = false;
     function reloadOnce() {
@@ -112,8 +99,46 @@ if ('serviceWorker' in navigator) {
         reloading = true;
         window.location.reload();
     }
+    function updateApp(worker) {
+        if (!worker || updateAccepted) return;
+        updateAccepted = true;
+        worker.postMessage({ type: 'SKIP_WAITING' });
+        window.setTimeout(reloadOnce, 5000);
+    }
     navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (updateAccepted) reloadOnce();
+    });
+
+    window.addEventListener('load', async () => {
+        const prefix = (document.querySelector('meta[name="url-prefix"]')?.content || '').replace(/\/+$/, '');
+        const workerRequired = document.querySelector('meta[name="service-worker"][content="required"]') !== null;
+        if (!isInstalledApp() && !workerRequired) {
+            await removeServiceWorkers();
+            return;
+        }
+        try {
+            const registration = await navigator.serviceWorker.register(`${prefix}/sw.js`, { scope: '/', updateViaCache: 'none' });
+            console.log('ServiceWorker registered:', registration.scope);
+            if (registration.waiting && navigator.serviceWorker.controller) updateApp(registration.waiting);
+            const checkForUpdate = () => registration.update().catch(() => {});
+            checkForUpdate();
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible') checkForUpdate();
+            });
+            window.addEventListener('online', checkForUpdate);
+            window.setInterval(checkForUpdate, 60 * 60 * 1000);
+            registration.addEventListener('updatefound', () => {
+                const worker = registration.installing;
+                if (!worker) return;
+                worker.addEventListener('statechange', () => {
+                    if (worker.state !== 'installed' || !navigator.serviceWorker.controller) return;
+                    if (isInstalledApp()) showUpdateNotification(worker);
+                    else updateApp(worker);
+                });
+            });
+        } catch (error) {
+            console.log('ServiceWorker registration failed:', error);
+        }
     });
 
     let deferredInstallPrompt = null;
@@ -123,7 +148,7 @@ if ('serviceWorker' in navigator) {
     installButton.hidden = true;
     installButton.textContent = document.getElementById('toast-container')?.dataset.installLabel || '';
     const footer = document.querySelector('.footer .footer-content');
-    const installed = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    const installed = isInstalledApp();
     if (footer && !installed) footer.appendChild(installButton);
 
     function showIOSInstallInstructions() {
@@ -199,9 +224,7 @@ if ('serviceWorker' in navigator) {
         updateButton.className = 'btn btn-primary btn-sm';
         updateButton.textContent = copy?.dataset.updateNow || '';
         updateButton.addEventListener('click', () => {
-            updateAccepted = true;
-            worker.postMessage({ type: 'SKIP_WAITING' });
-            window.setTimeout(reloadOnce, 5000);
+            updateApp(worker);
         });
         const laterButton = document.createElement('button');
         laterButton.type = 'button';

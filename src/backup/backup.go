@@ -852,7 +852,7 @@ func backupInputs(options Options) ([]inputRoot, error) {
 		return nil, err
 	}
 	inputs := []inputRoot{{source: filepath.Join(configRoot, "server.yml"), archive: "config/server.yml"}}
-	for _, name := range []string{"yaml.d", "secrets.yml", "assets", "template", "security"} {
+	for _, name := range []string{"server.d", "yaml.d", "secrets.yml", "assets", "template", "security"} {
 		inputs = append(inputs, inputRoot{source: filepath.Join(configRoot, name), archive: "config/" + name, optional: true})
 	}
 	if options.IncludeSSL {

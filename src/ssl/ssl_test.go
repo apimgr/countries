@@ -8,7 +8,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -47,6 +49,91 @@ func TestParseChallenge(t *testing.T) {
 		if got := ParseChallenge(c.in); got != c.want {
 			t.Errorf("ParseChallenge(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+func TestTLSListenerNegotiatesHybridAndClassicalGroups(t *testing.T) {
+	dir := testutil.TempDir(t)
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(2), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		DNSNames: []string{"localhost"}, KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &privateKey.PublicKey, privateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootCert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(rootCert)
+	certPath := filepath.Join(dir, "localhost.crt")
+	keyPath := filepath.Join(dir, "localhost.key")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(privateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	serverConfig, err := NewManager(Config{Enabled: true, CertPath: dir}).GetTLSConfig([]string{"localhost"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", serverConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+
+	for _, test := range []struct {
+		name  string
+		group tls.CurveID
+	}{
+		{name: "hybrid", group: tls.X25519MLKEM768},
+		{name: "classical", group: tls.X25519},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			serverDone := make(chan error, 1)
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					serverDone <- err
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				if secureConn, ok := conn.(*tls.Conn); ok {
+					serverDone <- secureConn.Handshake()
+					return
+				}
+				serverDone <- errors.New("listener accepted a non-TLS connection")
+			}()
+			client, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", listener.Addr().String(), &tls.Config{
+				ServerName: "localhost", RootCAs: roots,
+				MinVersion: tls.VersionTLS12, CurvePreferences: []tls.CurveID{test.group},
+			})
+			if err != nil {
+				t.Fatalf("TLS handshake: %v", err)
+			}
+			if got := client.ConnectionState().CurveID; got != test.group {
+				_ = client.Close()
+				t.Fatalf("negotiated group = %v, want %v", got, test.group)
+			}
+			_ = client.Close()
+			if err := <-serverDone; err != nil {
+				t.Fatalf("server handshake: %v", err)
+			}
+		})
 	}
 }
 

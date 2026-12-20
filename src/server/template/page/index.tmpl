@@ -1,129 +1,59 @@
 {{define "page"}}{{template "public.tmpl" .}}{{end}}
 {{define "title"}}{{t .Lang "server.page.home.document_title"}}{{end}}
 {{define "meta"}}<meta name="url-prefix" content="{{.URLPrefix}}">
-<meta name="description" content="{{t .Lang "server.page.home.meta_description"}}">
-    <meta name="theme-color" content="#6366f1">
-    <link rel="manifest" href="{{path .URLPrefix "/manifest.json"}}">{{end}}
+<meta name="description" content="{{.Homepage.Description}}">
+<meta name="theme-color" content="#6366f1">
+<link rel="manifest" href="{{path .URLPrefix "/manifest.json"}}">{{end}}
 {{define "content"}}
-<main id="main-content">
-        <!-- Hero Section -->
-        <section class="hero">
-            <div class="container">
-                <div class="hero-content">
-                    <div class="hero-badge">
-                        <span class="hero-badge-dot"></span>
-                        <span>{{t .Lang "server.page.home.api_live"}}</span>
-                    </div>
-                    <h1 class="hero-title">
-                        {{t .Lang "home.title"}}
-                    </h1>
-                    <p class="hero-description">
-                        {{t .Lang "home.description"}}
-                    </p>
-                    <div class="hero-actions">
-                        <a href="{{path .URLPrefix "/search"}}" class="btn btn-primary btn-lg">
-                            {{t .Lang "home.start_searching"}}
-                        </a>
-                        <a href="{{path .URLPrefix "/server/docs/swagger"}}" class="btn btn-secondary btn-lg">
-                            {{t .Lang "home.view_api"}}
-                        </a>
-                    </div>
-                    <div class="hero-stats">
-                        <div class="hero-stat">
-                            <div class="hero-stat-value">{{.TotalCountries}}</div>
-                            <div class="hero-stat-label">{{t .Lang "home.countries"}}</div>
-                        </div>
-
-                    </div>
-                </div>
-            </div>
-        </section>
-
-        <!-- Features Section -->
-        <section class="features">
-            <div class="container">
-                <div class="section-header">
-                    <h2 class="section-title">{{t .Lang "server.page.home.features_heading"}}</h2>
-                    <p class="section-description">{{t .Lang "server.page.home.features_intro"}}</p>
-                </div>
-                <div class="features-grid">
-                    <a href="{{path .URLPrefix "/search"}}" class="feature-card">
-                        <div class="feature-icon">🔍</div>
-                        <h3 class="feature-title">{{t .Lang "server.page.home.search_title"}}</h3>
-                        <p class="feature-description">{{t .Lang "server.page.home.search_description"}}</p>
-                    </a>
-                    <a href="{{path .URLPrefix "/coordinates"}}" class="feature-card">
-                        <div class="feature-icon">📍</div>
-                        <h3 class="feature-title">{{t .Lang "server.page.home.geolocation_title"}}</h3>
-                        <p class="feature-description">{{t .Lang "server.page.home.geolocation_description"}}</p>
-                    </a>
-                    <a href="{{path .URLPrefix "/server/docs/swagger"}}" class="feature-card">
-                        <div class="feature-icon">⚡</div>
-                        <h3 class="feature-title">{{t .Lang "server.page.home.rest_title"}}</h3>
-                        <p class="feature-description">{{t .Lang "server.page.home.rest_description"}}</p>
-                    </a>
-                </div>
-            </div>
-        </section>
-
-        <!-- API Preview Section -->
-        <section class="search-section">
-            <div class="container container-sm">
-                <div class="section-header">
-                    <h2 class="section-title">{{t .Lang "server.page.home.quick_start"}}</h2>
-                    <p class="section-description">{{t .Lang "server.page.home.quick_start_intro"}}</p>
-                </div>
-
-                <div class="code-block api-example">
-                    <div class="code-header">
-                        <span class="code-lang">{{t .Lang "server.page.home.example_get_all"}}</span>
-                    </div>
-                    <div class="code-content">
-                        <pre class="code-content"><code>curl -q -LSsf "{{.BaseURL}}{{.APIBasePath}}/countries"</code></pre>
-                    </div>
-                    <button class="copy-btn btn btn-secondary" type="button" data-copy="curl -q -LSsf {{.BaseURL}}{{.APIBasePath}}/countries" data-copied-label="{{t .Lang "tokens.copied"}}" aria-label="{{t .Lang "tokens.copy"}}"><span class="copy-icon" aria-hidden="true">📋</span><span class="copy-text" aria-live="polite">{{t .Lang "tokens.copy"}}</span></button>
-                </div>
-
-                <div class="code-block api-example">
-                    <div class="code-header">
-                        <span class="code-lang">{{t .Lang "server.page.home.example_search"}}</span>
-                    </div>
-                    <div class="code-content">
-                        <pre class="code-content"><code>curl -q -LSsf "{{.BaseURL}}{{.APIBasePath}}/countries/search?q=united"</code></pre>
-                    </div>
-                    <button class="copy-btn btn btn-secondary" type="button" data-copy="curl -q -LSsf {{.BaseURL}}{{.APIBasePath}}/countries/search?q=united" data-copied-label="{{t .Lang "tokens.copied"}}" aria-label="{{t .Lang "tokens.copy"}}"><span class="copy-icon" aria-hidden="true">📋</span><span class="copy-text" aria-live="polite">{{t .Lang "tokens.copy"}}</span></button>
-                </div>
-
-                <div class="code-block api-example">
-                    <div class="code-header">
-                        <span class="code-lang">{{t .Lang "server.page.home.example_get_by_code"}}</span>
-                    </div>
-                    <div class="code-content">
-                        <pre class="code-content"><code>curl -q -LSsf "{{.BaseURL}}{{.APIBasePath}}/countries/US"</code></pre>
-                    </div>
-                    <button class="copy-btn btn btn-secondary" type="button" data-copy="curl -q -LSsf {{.BaseURL}}{{.APIBasePath}}/countries/US" data-copied-label="{{t .Lang "tokens.copied"}}" aria-label="{{t .Lang "tokens.copy"}}"><span class="copy-icon" aria-hidden="true">📋</span><span class="copy-text" aria-live="polite">{{t .Lang "tokens.copy"}}</span></button>
-                </div>
-
-                <div class="code-block api-example">
-                    <div class="code-header">
-                        <span class="code-lang">{{t .Lang "server.page.home.example_nearest"}}</span>
-                    </div>
-                    <div class="code-content">
-                        <pre class="code-content"><code>curl -q -LSsf "{{.BaseURL}}{{.APIBasePath}}/coordinates?lat=40.71&amp;lon=-74.01"</code></pre>
-                    </div>
-                    <button class="copy-btn btn btn-secondary" type="button" data-copy="curl -q -LSsf {{.BaseURL}}{{.APIBasePath}}/coordinates?lat=40.71&amp;lon=-74.01" data-copied-label="{{t .Lang "tokens.copied"}}" aria-label="{{t .Lang "tokens.copy"}}"><span class="copy-icon" aria-hidden="true">📋</span><span class="copy-text" aria-live="polite">{{t .Lang "tokens.copy"}}</span></button>
-                </div>
-
-                <div class="code-block api-example">
-                    <div class="code-header">
-                        <span class="code-lang">{{t .Lang "server.page.home.example_list"}}</span>
-                    </div>
-                    <div class="code-content">
-                        <pre class="code-content"><code>curl -q -LSsf "{{.BaseURL}}{{.APIBasePath}}/countries"</code></pre>
-                    </div>
-                    <button class="copy-btn btn btn-secondary" type="button" data-copy="curl -q -LSsf {{.BaseURL}}{{.APIBasePath}}/countries" data-copied-label="{{t .Lang "tokens.copied"}}" aria-label="{{t .Lang "tokens.copy"}}"><span class="copy-icon" aria-hidden="true">📋</span><span class="copy-text" aria-live="polite">{{t .Lang "tokens.copy"}}</span></button>
-                </div>
-            </div>
-        </section>
-    </main>
+{{$home := .Homepage}}
+<main id="main-content" class="site-main page-home">
+  <div class="container stack">
+    <header class="page-header page-header--hero text-center stack">
+      {{if $home.Badge}}<p><span class="badge badge-{{$home.Badge.Status}}">{{$home.Badge.Label}}</span></p>{{end}}
+      <h1 class="page-title">{{$home.Title}}</h1>
+      <p class="page-lead">{{$home.Description}}</p>
+      {{if $home.LeadComponent}}
+      <form class="search-form search-form--lead" role="search" method="get" action="{{path .URLPrefix "/search"}}">
+        <div class="search-form-row">
+          <label class="visually-hidden" for="homepage-search-q">{{t .Lang "search.label"}}</label>
+          <input class="input input-lg" id="homepage-search-q" name="q" type="search" placeholder="{{t .Lang "search.placeholder"}}">
+          <button class="btn btn-primary btn-lg" type="submit">{{t .Lang "search.submit"}}</button>
+        </div>
+      </form>
+      {{end}}
+      {{if $home.Actions}}<div class="cluster">
+        {{range $home.Actions}}<a class="btn {{if .Primary}}btn-primary{{else}}btn-secondary{{end}} btn-lg" href="{{homepageURL $.URLPrefix .URL}}">{{.Label}}</a>{{end}}
+      </div>{{end}}
+    </header>
+    {{if $home.Stats}}<dl class="stats-grid grid">
+      {{range $home.Stats}}<div class="stat"><dt class="stat-label">{{.Label}}</dt><dd class="stat-value">{{.Value}}</dd></div>{{end}}
+    </dl>{{end}}
+    {{range $home.Sections}}
+      {{$section := .}}
+      {{if .Commands}}
+    <section class="stack" id="homepage-section-{{.ID}}" aria-labelledby="homepage-section-title-{{.ID}}">
+      <h2 class="text-center" id="homepage-section-title-{{.ID}}">{{.Title}}</h2>
+      <p class="text-muted text-center">{{.Description}}</p>
+        {{range .Commands}}<div class="code-block">
+          <pre class="code-content"><code class="language-{{.Lang}}">{{.Command}}</code></pre>
+          <button class="copy-btn btn btn-secondary" type="button" data-js-copy data-copy="{{.Command}}" data-copied-label="{{t $.Lang "tokens.copied"}}" aria-label="{{t $.Lang "tokens.copy"}}"><span class="copy-icon" aria-hidden="true">📋</span><span class="copy-text" aria-live="polite">{{t $.Lang "tokens.copy"}}</span></button>
+        </div>{{end}}
+    </section>
+      {{else if .Component}}
+    <div class="{{.Component}}" id="homepage-section-{{.ID}}"></div>
+      {{else}}
+    <section class="stack" id="homepage-section-{{.ID}}" aria-labelledby="homepage-section-title-{{.ID}}">
+      {{if .Title}}<h2 class="text-center" id="homepage-section-title-{{.ID}}">{{.Title}}</h2>{{end}}
+      {{if .Description}}<p class="text-muted text-center">{{.Description}}</p>{{end}}
+      {{if .Items}}<ul class="hub-list grid">
+        {{range .Items}}<li class="hub-item">
+          {{if .URL}}<a class="hub-link" id="homepage-item-{{$section.ID}}-{{.ID}}" href="{{homepageURL $.URLPrefix .URL}}"><span class="hub-title">{{.Label}}</span><span class="hub-desc">{{.Description}}</span></a>
+          {{else}}<div class="hub-link" id="homepage-item-{{$section.ID}}-{{.ID}}"><span class="hub-title">{{.Label}}</span><span class="hub-desc">{{.Description}}</span></div>{{end}}
+        </li>{{end}}
+      </ul>{{end}}
+    </section>
+      {{end}}
+    {{end}}
+  </div>
+</main>
 {{end}}

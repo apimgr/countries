@@ -1124,7 +1124,7 @@ func installWindows() error {
 		return cause
 	}
 	configDir, dataDir, logsDir := paths.GetDefaultDirs(appName)
-	serviceDirs := []string{configDir, filepath.Join(configDir, "yaml.d"), filepath.Join(configDir, "ssl"), filepath.Join(configDir, "template"), dataDir, filepath.Join(dataDir, "db"), paths.GetCacheDir(appName), logsDir, paths.GetBackupDir(appName)}
+	serviceDirs := []string{configDir, filepath.Join(configDir, "server.d"), filepath.Join(configDir, "ssl"), filepath.Join(configDir, "template"), dataDir, filepath.Join(dataDir, "db"), paths.GetCacheDir(appName), logsDir, paths.GetBackupDir(appName)}
 	for _, dir := range serviceDirs {
 		if strings.TrimSpace(dir) == "" {
 			return rollback(errors.New("windows service runtime directory is empty"))

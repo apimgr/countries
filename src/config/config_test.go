@@ -391,7 +391,7 @@ func TestLoadDNSCredentialsEncryptsAndMigratesToSecretsFile(t *testing.T) {
 	}
 }
 
-func TestFirstRunPlacesCLIConfigInMaintenanceArea(t *testing.T) {
+func TestFirstRunKeepsCLIConfigInServerConfig(t *testing.T) {
 	directory := testutil.TempDir(t)
 	path := filepath.Join(directory, "server.yml")
 	if _, err := LoadConfigFromFile(path); err != nil {
@@ -401,15 +401,11 @@ func TestFirstRunPlacesCLIConfigInMaintenanceArea(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(serverBytes), "cli:") {
-		t.Fatal("server.yml contains the top-level cli area setting")
+	if !strings.Contains(string(serverBytes), "cli:") || !strings.Contains(string(serverBytes), "{data_dir}/cli") {
+		t.Fatalf("server.yml does not contain default CLI download settings: %s", serverBytes)
 	}
-	maintenanceBytes, err := os.ReadFile(filepath.Join(directory, "yaml.d", "maintenance.yml"))
-	if err != nil {
-		t.Fatalf("read maintenance area: %v", err)
-	}
-	if !strings.Contains(string(maintenanceBytes), "cli:") || !strings.Contains(string(maintenanceBytes), "{data_dir}/cli") {
-		t.Fatalf("maintenance area does not contain default CLI download settings: %s", maintenanceBytes)
+	if _, err := os.Stat(filepath.Join(directory, "server.d", "maintenance.yml")); !os.IsNotExist(err) {
+		t.Fatalf("first run created a maintenance drop-in: %v", err)
 	}
 }
 
@@ -1032,7 +1028,7 @@ func TestLoadPrivacyConfiguration(t *testing.T) {
 
 func TestLoadBrandingDropIn(t *testing.T) {
 	directory := testutil.TempDir(t)
-	dropIn := filepath.Join(directory, "yaml.d")
+	dropIn := filepath.Join(directory, "server.d")
 	if err := os.Mkdir(dropIn, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1091,14 +1087,14 @@ web:
 		t.Fatal(err)
 	}
 	if directoryInfo.Mode().Perm() != 0o700 {
-		t.Errorf("yaml.d mode = %04o, want 0700", directoryInfo.Mode().Perm())
+		t.Errorf("server.d mode = %04o, want 0700", directoryInfo.Mode().Perm())
 	}
 	serverYML, err := os.ReadFile(filepath.Join(directory, "server.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(serverYML), "branding:") || strings.Contains(string(serverYML), "Countries Service") {
-		t.Errorf("branding settings were written to server.yml: %s", serverYML)
+	if !strings.Contains(string(serverYML), "branding:") || strings.Contains(string(serverYML), "Countries Service") {
+		t.Errorf("server.yml does not retain its default branding alongside the drop-in override: %s", serverYML)
 	}
 }
 
@@ -1246,17 +1242,19 @@ func TestSaveNodeConfigurationWritesOnlyNodeSettings(t *testing.T) {
 	}
 }
 
-func TestMigrateConfigLayoutSplitsAreasAndSecrets(t *testing.T) {
+func TestMigrateConfigLayoutKeepsSettingsInPlaceAndSeparatesSecrets(t *testing.T) {
 	_ = ConsumeLegacyApplicationSecrets()
 	dir := testutil.TempDir(t)
 	path := filepath.Join(dir, "server.yml")
-	if err := os.Mkdir(filepath.Join(dir, "yaml.d"), 0o700); err != nil {
-		t.Fatalf("create yaml.d: %v", err)
+	dropInDir := filepath.Join(dir, "server.d")
+	if err := os.Mkdir(dropInDir, 0o700); err != nil {
+		t.Fatalf("create server.d: %v", err)
 	}
 	if err := os.WriteFile(path, []byte("server:\n  port: \"64502\"\n  database:\n    driver: sqlite\n  token: from-server\n  security:\n    encryption_key: from-server-key\n    installation_secret: legacy-app-secret\n  branding:\n    title: Migrated title\n    description: Migrated description\n  notifications:\n    email:\n      smtp:\n        password: smtp-secret\n  pages:\n    help:\n      enabled: true\ncli:\n  binary_download:\n    dir: \"{data_dir}/release-cli\"\n    require_auth: true\nweb-ui:\n  theme: light\nweb:\n  api_contact: api@example.test\ndata:\n  cve:\n    api_key: cve-secret\ncustom:\n  enabled: true\n"), 0o600); err != nil {
 		t.Fatalf("write server.yml: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "yaml.d", "branding.yml"), []byte("server:\n  branding:\n    title: Existing title\n"), 0o600); err != nil {
+	brandingPath := filepath.Join(dropInDir, "branding.yml")
+	if err := os.WriteFile(brandingPath, []byte("server:\n  branding:\n    title: Existing title\n"), 0o600); err != nil {
 		t.Fatalf("write existing branding drop-in: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "secrets.yml"), []byte("server:\n  token: existing-token\n"), 0o600); err != nil {
@@ -1277,40 +1275,35 @@ func TestMigrateConfigLayoutSplitsAreasAndSecrets(t *testing.T) {
 		}
 		return document
 	}
-	server := read(path)["server"].(map[string]any)
-	if len(server) != 2 || server["port"] != "64502" || server["database"] == nil {
-		t.Errorf("remaining node settings = %#v", server)
+	serverDocument := read(path)
+	server := serverDocument["server"].(map[string]any)
+	if server["port"] != "64502" || server["database"] == nil || server["branding"].(map[string]any)["title"] != "Migrated title" || server["pages"] == nil {
+		t.Errorf("server.yml settings were moved or lost: %#v", server)
 	}
-	branding := read(filepath.Join(dir, "yaml.d", "branding.yml"))
-	serverArea := branding["server"].(map[string]any)
-	brand := serverArea["branding"].(map[string]any)
-	if brand["title"] != "Existing title" || brand["description"] != "Migrated description" {
-		t.Errorf("migrated branding = %#v", brand)
+	if serverDocument["cli"] == nil || serverDocument["web-ui"] == nil || serverDocument["web"] == nil || serverDocument["custom"] == nil {
+		t.Errorf("top-level settings were moved or lost: %#v", serverDocument)
 	}
-	if branding["web"].(map[string]any)["ui"].(map[string]any)["theme"] != "light" {
-		t.Errorf("migrated web UI = %#v", branding["web"])
+	branding := read(brandingPath)["server"].(map[string]any)["branding"].(map[string]any)
+	if len(branding) != 1 || branding["title"] != "Existing title" {
+		t.Errorf("existing drop-in was changed: %#v", branding)
 	}
-	maintenance := read(filepath.Join(dir, "yaml.d", "maintenance.yml"))
-	cli := maintenance["cli"].(map[string]any)
-	download := cli["binary_download"].(map[string]any)
-	if download["dir"] != "{data_dir}/release-cli" || download["require_auth"] != true {
-		t.Errorf("migrated CLI settings = %#v", cli)
+	if _, err := os.Stat(filepath.Join(dropInDir, "maintenance.yml")); !os.IsNotExist(err) {
+		t.Errorf("migration created maintenance.yml: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dropInDir, "app.yml")); !os.IsNotExist(err) {
+		t.Errorf("migration created app.yml: %v", err)
 	}
 	secrets := read(filepath.Join(dir, "secrets.yml"))["server"].(map[string]any)
 	if secrets["token"] != "existing-token" || secrets["security"].(map[string]any)["encryption_key"] != "from-server-key" || secrets["notifications"].(map[string]any)["email"].(map[string]any)["smtp"].(map[string]any)["password"] != "smtp-secret" {
 		t.Errorf("migrated secrets = %#v", secrets)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "yaml.d", "app.yml")); err != nil {
-		t.Errorf("app.yml missing: %v", err)
+	if got := ConsumeLegacyApplicationSecrets()["installation_secret"]; got != "legacy-app-secret" {
+		t.Errorf("legacy app secret handoff = %q, want source value", got)
 	}
 	if _, err := os.Stat(path + ".bak"); err != nil {
 		t.Errorf("server.yml.bak missing: %v", err)
 	}
-	if got := ConsumeLegacyApplicationSecrets()["installation_secret"]; got != "legacy-app-secret" {
-		t.Errorf("legacy app secret handoff = %q, want source value", got)
-	}
 }
-
 func TestSaveUsesRestrictivePermissions(t *testing.T) {
 	path := filepath.Join(testutil.TempDir(t), "server.yml")
 	if err := os.WriteFile(path, []byte("existing"), 0o644); err != nil {

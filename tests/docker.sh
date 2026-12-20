@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611280418-git
+##@Version           :  202612201022-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -12,7 +12,7 @@
 # @@Description       :  Validate the server and client binaries inside isolated Docker containers.
 # @@Changelog         :  Use an available explicit bridge subnet for isolated smoke tests.
 # @@TODO              :  None
-# @@Other             :  Requires Docker, Make, GNU timeout, and the configured Go build image.
+# @@Other             :  Requires Docker, GNU timeout, and the configured Go build image.
 # @@Resource          :  AI.md PARTS 26 and 28
 # @@Terminal App      :  no
 # @@sudo/root         :  no
@@ -25,7 +25,7 @@ set -eo pipefail
 
 APPNAME="${0##*/}"
 # shellcheck disable=SC2034
-VERSION="202611280418-git"
+VERSION="202612201022-git"
 # shellcheck disable=SC2034
 RUN_USER="${USER:-unknown}"
 # shellcheck disable=SC2034
@@ -399,10 +399,6 @@ if ! command -v docker >/dev/null 2>&1; then
   __say "Docker is required for binary validation." >&2
   exit 69
 fi
-if ! command -v make >/dev/null 2>&1; then
-  __say "Make is required to build the binaries through the project Makefile." >&2
-  exit 69
-fi
 if ! command -v timeout >/dev/null 2>&1; then
   __say "GNU timeout is required to bound container build and request commands." >&2
   exit 69
@@ -411,20 +407,25 @@ if ! timeout 15s docker info >/dev/null 2>&1; then
   __say "The Docker daemon is unavailable." >&2
   exit 69
 fi
-DOCKER_TEST_TEMP_ROOT="${TMPDIR:-/tmp}"
-mkdir -p "${DOCKER_TEST_TEMP_ROOT}/${DOCKER_TEST_PROJECT_ORG}"
-DOCKER_TEST_ARTIFACT_DIR="$(mktemp -d "${DOCKER_TEST_TEMP_ROOT}/${DOCKER_TEST_PROJECT_ORG}/${DOCKER_TEST_INTERNAL_NAME}-docker-XXXXXX")"
+DOCKER_TEST_TEMP_ROOT="${TMPDIR:-${HOME}/.local/tmp}/${DOCKER_TEST_PROJECT_ORG}/${DOCKER_TEST_INTERNAL_NAME}"
+DOCKER_TEST_RUNS_DIR="${DOCKER_TEST_TEMP_ROOT}/runs"
+DOCKER_TEST_GO_CACHE="${DOCKER_TEST_TEMP_ROOT}/go/mod"
+DOCKER_TEST_GO_BUILD="${DOCKER_TEST_TEMP_ROOT}/go/build"
+mkdir -p "${DOCKER_TEST_RUNS_DIR}" "${DOCKER_TEST_GO_CACHE}" "${DOCKER_TEST_GO_BUILD}"
+chmod 700 "${DOCKER_TEST_RUNS_DIR}"
+DOCKER_TEST_ARTIFACT_DIR="$(mktemp -d "${DOCKER_TEST_RUNS_DIR}/${DOCKER_TEST_INTERNAL_NAME}-docker-XXXXXX")"
 chmod 700 "${DOCKER_TEST_ARTIFACT_DIR}"
 DOCKER_TEST_CONTAINER_NAME="${DOCKER_TEST_PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-DOCKER_TEST_BUILD_DIR="${DOCKER_TEST_PROJECT_DIR}/binaries"
-DOCKER_TEST_RELEASE_DIR="${DOCKER_TEST_PROJECT_DIR}/releases"
+DOCKER_TEST_BUILD_DIR="${DOCKER_TEST_ARTIFACT_DIR}/bin"
+DOCKER_TEST_RUN_ID="${DOCKER_TEST_ARTIFACT_DIR##*/}"
+DOCKER_TEST_CONTAINER_BUILD_DIR="/project-tmp/runs/${DOCKER_TEST_RUN_ID}/bin"
 DOCKER_TEST_CONFIG_DIR="${DOCKER_TEST_ARTIFACT_DIR}/config"
 DOCKER_TEST_DATA_DIR="${DOCKER_TEST_ARTIFACT_DIR}/data"
 DOCKER_TEST_LOG_DIR="${DOCKER_TEST_ARTIFACT_DIR}/logs"
 mkdir -p "${DOCKER_TEST_CONFIG_DIR}" "${DOCKER_TEST_DATA_DIR}" "${DOCKER_TEST_LOG_DIR}"
 chmod 700 "${DOCKER_TEST_CONFIG_DIR}" "${DOCKER_TEST_DATA_DIR}" "${DOCKER_TEST_LOG_DIR}"
-mkdir -m 700 "${DOCKER_TEST_CONFIG_DIR}/yaml.d"
-cat >"${DOCKER_TEST_CONFIG_DIR}/yaml.d/security.yml" <<'EOF'
+mkdir -m 700 "${DOCKER_TEST_CONFIG_DIR}/server.d"
+cat >"${DOCKER_TEST_CONFIG_DIR}/server.d/security.yml" <<'EOF'
 server:
   rate_limit:
     read:
@@ -438,18 +439,39 @@ server:
       window: 60
     global_burst: 1000
 EOF
-chmod 600 "${DOCKER_TEST_CONFIG_DIR}/yaml.d/security.yml"
+chmod 600 "${DOCKER_TEST_CONFIG_DIR}/server.d/security.yml"
 
-__say "Building ${DOCKER_TEST_PROJECT_NAME} and its CLI in the required Go container..."
-if ! DOCKER_TEST_BUILD_OUTPUT="$(timeout 600s make -C "${DOCKER_TEST_PROJECT_DIR}" BINDIR="${DOCKER_TEST_BUILD_DIR}" RELDIR="${DOCKER_TEST_RELEASE_DIR}" PLATFORMS= build 2>&1)"; then
+__say "Building local-platform test binaries in the required Go container..."
+DOCKER_TEST_VERSION=""
+if [[ -s "${DOCKER_TEST_PROJECT_DIR}/release.txt" ]]; then
+  DOCKER_TEST_VERSION="$(tr -d '[:space:]' <"${DOCKER_TEST_PROJECT_DIR}/release.txt")"
+else
+  DOCKER_TEST_VERSION="$(git -C "${DOCKER_TEST_PROJECT_DIR}" rev-parse --short=7 HEAD)"
+fi
+DOCKER_TEST_COMMIT_ID="$(git -C "${DOCKER_TEST_PROJECT_DIR}" rev-parse --short=7 HEAD)"
+DOCKER_TEST_BUILD_EPOCH="$(date -u +%s)"
+DOCKER_TEST_OFFICIAL_SITE=""
+if [[ -s "${DOCKER_TEST_PROJECT_DIR}/site.txt" ]]; then
+  DOCKER_TEST_OFFICIAL_SITE="$(cat "${DOCKER_TEST_PROJECT_DIR}/site.txt")"
+fi
+DOCKER_TEST_BUILD_LDFLAGS="-X 'main.Version=${DOCKER_TEST_VERSION}' -X 'main.CommitID=${DOCKER_TEST_COMMIT_ID}' -X 'main.BuildEpoch=${DOCKER_TEST_BUILD_EPOCH}' -X 'main.OfficialSite=${DOCKER_TEST_OFFICIAL_SITE}'"
+if ! DOCKER_TEST_BUILD_OUTPUT="$(timeout 600s docker run --rm --name "${DOCKER_TEST_PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+  --memory=8g --cpus=2 --cpu-shares=256 --tmpfs /tmp:rw,size=4g \
+  -v "${DOCKER_TEST_PROJECT_DIR}:/app" -v "${DOCKER_TEST_TEMP_ROOT}:/project-tmp" \
+  -v "${DOCKER_TEST_GO_CACHE}:/usr/local/share/go/pkg/mod" -v "${DOCKER_TEST_GO_BUILD}:/usr/local/share/go/cache" \
+  -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
+  -e "BUILD_DIR=${DOCKER_TEST_CONTAINER_BUILD_DIR}" -e "PROJECT_NAME=${DOCKER_TEST_PROJECT_NAME}" \
+  -e "BUILD_LDFLAGS=${DOCKER_TEST_BUILD_LDFLAGS}" -e 'BUILD_GCFLAGS=all=-N -l' \
+  casjaysdev/go:latest sh -c 'set -eu; mkdir -p "$BUILD_DIR"; go mod download; go build -buildvcs=false -gcflags "$BUILD_GCFLAGS" -ldflags "$BUILD_LDFLAGS" -o "$BUILD_DIR/$PROJECT_NAME" ./src; if [ -d src/client ]; then go build -buildvcs=false -gcflags "$BUILD_GCFLAGS" -ldflags "$BUILD_LDFLAGS" -o "$BUILD_DIR/$PROJECT_NAME-cli" ./src/client; fi' \
+  2>&1)"; then
   __say "${DOCKER_TEST_BUILD_OUTPUT}" >&2
   DOCKER_TEST_KEEP_ARTIFACTS=1
-  __fail "The Makefile debug build failed."
+  __fail "The local-platform debug build failed."
 fi
 __say "${DOCKER_TEST_BUILD_OUTPUT}"
 if [[ ! -x "${DOCKER_TEST_BUILD_DIR}/${DOCKER_TEST_PROJECT_NAME}" || ! -x "${DOCKER_TEST_BUILD_DIR}/${DOCKER_TEST_PROJECT_NAME}-cli" ]]; then
   DOCKER_TEST_KEEP_ARTIFACTS=1
-  __fail "The Makefile build did not produce both server and CLI binaries."
+  __fail "The test build did not produce both server and CLI binaries."
 fi
 
 DOCKER_TEST_NETWORK_NAME="${DOCKER_TEST_PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
@@ -581,6 +603,7 @@ __assert_http_status "contact API rejects malformed JSON" 400 --header 'Content-
 __assert_http_status "report API rejects unsupported content type" 415 --header 'Content-Type: application/json' --data '{}' "${DOCKER_TEST_BASE_URL}/api/v1/server/reports/csp"
 __assert_http_status "report API rejects unknown report type" 404 --header 'Content-Type: application/csp-report' --data '{}' "${DOCKER_TEST_BASE_URL}/api/v1/server/reports/unknown"
 __assert_contains "versioned API root" "/api/v1" "countries"
+__assert_contains "homepage data API" "/api/v1/homepage" "country-count"
 __assert_contains "Swagger JSON API" "/api/v1/server/swagger" "openapi"
 __assert_contains "well-known security.txt" "/.well-known/security.txt" "Policy:"
 __assert_contains "llms.txt discovery" "/llms.txt" "Countries"

@@ -29,12 +29,12 @@ type ConfigWatcher struct {
 	onReject   func(error)
 }
 
-// NewConfigWatcher creates a watcher for server.yml, yaml.d, secrets.yml and assets.
+// NewConfigWatcher creates a watcher for server.yml, server.d, secrets.yml and assets.
 func NewConfigWatcher(configPath string, current *Config, onReload func(previous, next *Config, restartSettings []string), onReject ...func(error)) *ConfigWatcher {
 	configDir := filepath.Dir(configPath)
 	paths := []string{
 		configPath,
-		filepath.Join(configDir, "yaml.d"),
+		filepath.Join(configDir, "server.d"),
 		filepath.Join(configDir, "secrets.yml"),
 		filepath.Join(configDir, "assets"),
 	}

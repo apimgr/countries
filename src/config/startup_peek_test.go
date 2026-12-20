@@ -8,7 +8,7 @@ import (
 
 func TestPeekStartupSettingsUsesOrderedDropInsAndSkipsInvalidFiles(t *testing.T) {
 	directory := t.TempDir()
-	dropInDirectory := filepath.Join(directory, "yaml.d")
+	dropInDirectory := filepath.Join(directory, "server.d")
 	if err := os.Mkdir(dropInDirectory, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestPeekStartupSettingsDoesNotCreateOrChangeFiles(t *testing.T) {
 		t.Fatalf("PeekStartupSettings created the config directory: stat error = %v", err)
 	}
 
-	if err := os.MkdirAll(filepath.Join(directory, "yaml.d"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(directory, "server.d"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(configPath, []byte("server:\n  port: '8123'\n"), 0o644); err != nil {

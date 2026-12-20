@@ -621,13 +621,13 @@ func maintenanceComplianceCommand(ctx context.Context, db *sql.DB, cfg *config.C
 func readAuditLogRetention(configPath string) (string, error) {
 	retention := "none"
 	paths := []string{configPath}
-	entries, err := os.ReadDir(filepath.Join(filepath.Dir(configPath), "yaml.d"))
+	entries, err := os.ReadDir(filepath.Join(filepath.Dir(configPath), "server.d"))
 	if err != nil && !os.IsNotExist(err) {
 		return "", err
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() && (strings.HasSuffix(entry.Name(), ".yml") || strings.HasSuffix(entry.Name(), ".yaml")) {
-			paths = append(paths, filepath.Join(filepath.Dir(configPath), "yaml.d", entry.Name()))
+			paths = append(paths, filepath.Join(filepath.Dir(configPath), "server.d", entry.Name()))
 		}
 	}
 	for _, path := range paths {
@@ -669,7 +669,7 @@ func readComplianceStandards(configPath string) (map[string]bool, error) {
 		result[name] = false
 	}
 	paths := []string{configPath}
-	entries, err := os.ReadDir(filepath.Join(filepath.Dir(configPath), "yaml.d"))
+	entries, err := os.ReadDir(filepath.Join(filepath.Dir(configPath), "server.d"))
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
@@ -677,7 +677,7 @@ func readComplianceStandards(configPath string) (map[string]bool, error) {
 		if entry.IsDir() || (!strings.HasSuffix(entry.Name(), ".yml") && !strings.HasSuffix(entry.Name(), ".yaml")) {
 			continue
 		}
-		paths = append(paths, filepath.Join(filepath.Dir(configPath), "yaml.d", entry.Name()))
+		paths = append(paths, filepath.Join(filepath.Dir(configPath), "server.d", entry.Name()))
 	}
 	for _, path := range paths {
 		data, err := os.ReadFile(path)

@@ -280,7 +280,7 @@ func TestReadAuditLogRetentionDropInsAndMalformedYAML(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte("server:\n  logs:\n    defaults:\n      keep: 2y\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dropins := filepath.Join(root, "yaml.d")
+	dropins := filepath.Join(root, "server.d")
 	if err := os.Mkdir(dropins, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +405,7 @@ func TestMaintenanceSchedulerCommands(t *testing.T) {
 	if err := maintenanceSchedulerCommand(context.Background(), db, cfg, []string{"disable", "backup_hourly"}, configPath, logsDir); err != nil {
 		t.Fatalf("scheduler disable: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(configPath), "yaml.d", "maintenance.yml")); err != nil {
+	if _, err := os.Stat(filepath.Join(filepath.Dir(configPath), "server.d", "maintenance.yml")); err != nil {
 		t.Fatalf("scheduler setting drop-in was not written: %v", err)
 	}
 }

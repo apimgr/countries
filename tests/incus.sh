@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611271529-git
+##@Version           :  202612200926-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -12,7 +12,7 @@
 # @@Description       :  Validate countries service behavior in isolated Debian and Alpine Incus instances.
 # @@Changelog         :  Bound init probes and expose AI.md resource and timeout controls.
 # @@TODO              :  None
-# @@Other             :  Requires Incus, Make, and GNU timeout.
+# @@Other             :  Requires Docker, Incus, and GNU timeout.
 # @@Resource          :  AI.md PARTS 0, 23, 24, 26, 28, and 31
 # @@Terminal App      :  no
 # @@sudo/root         :  no
@@ -25,7 +25,7 @@ set -eo pipefail
 
 APPNAME="${0##*/}"
 # shellcheck disable=SC2034
-VERSION="202611271529-git"
+VERSION="202612200926-git"
 # shellcheck disable=SC2034
 RUN_USER="${USER:-unknown}"
 # shellcheck disable=SC2034
@@ -71,8 +71,8 @@ __cleanup() {
   done
   if [[ -n "${INCUS_TEMP_DIR}" ]]; then
     if [[ "${status}" -eq 0 ]]; then
-      if [[ "${INCUS_TEMP_DIR}" == "${TMPDIR:-/tmp}/${INCUS_PROJECT_ORG}/${INCUS_INTERNAL_NAME}-"* ]]; then
-        rm -rf -- "${INCUS_TEMP_DIR}" || status=1
+      if [[ "${INCUS_TEMP_DIR}" == "${TMPDIR:-${HOME}/.local/tmp}/${INCUS_PROJECT_ORG}/${INCUS_INTERNAL_NAME}/runs/${INCUS_INTERNAL_NAME}-incus-"* ]]; then
+        rm -r -- "${INCUS_TEMP_DIR}" || status=1
       else
         printf 'Refusing to remove unexpected artifact path %s\n' "${INCUS_TEMP_DIR}" >&2
         status=1
@@ -196,8 +196,8 @@ command -v incus >/dev/null 2>&1 || {
   printf 'Incus is required.\n' >&2
   exit 69
 }
-command -v make >/dev/null 2>&1 || {
-  printf 'Make is required.\n' >&2
+command -v docker >/dev/null 2>&1 || {
+  printf 'Docker is required to build the test binaries.\n' >&2
   exit 69
 }
 command -v timeout >/dev/null 2>&1 || {
@@ -209,20 +209,45 @@ __incus info >/dev/null 2>&1 || {
   exit 69
 }
 
-INCUS_TEMP_ROOT="${TMPDIR:-/tmp}/${INCUS_PROJECT_ORG}"
-mkdir -p "${INCUS_TEMP_ROOT}"
-INCUS_TEMP_DIR="$(mktemp -d "${INCUS_TEMP_ROOT}/${INCUS_INTERNAL_NAME}-XXXXXX")"
+INCUS_PROJECT_TMP_DIR="${TMPDIR:-${HOME}/.local/tmp}/${INCUS_PROJECT_ORG}/${INCUS_INTERNAL_NAME}"
+INCUS_RUNS_DIR="${INCUS_PROJECT_TMP_DIR}/runs"
+INCUS_GO_CACHE="${INCUS_PROJECT_TMP_DIR}/go/mod"
+INCUS_GO_BUILD="${INCUS_PROJECT_TMP_DIR}/go/build"
+mkdir -p "${INCUS_RUNS_DIR}" "${INCUS_GO_CACHE}" "${INCUS_GO_BUILD}"
+chmod 0700 "${INCUS_RUNS_DIR}"
+INCUS_TEMP_DIR="$(mktemp -d "${INCUS_RUNS_DIR}/${INCUS_INTERNAL_NAME}-incus-XXXXXX")"
 chmod 0700 "${INCUS_TEMP_DIR}"
 mkdir -p "${INCUS_TEMP_DIR}/artifacts"
 cd "${INCUS_PROJECT_DIR}"
-printf '=== Building through Makefile ===\n'
-INCUS_BUILD_DIR="${INCUS_TEMP_DIR}/binaries"
-INCUS_RELEASE_DIR="${INCUS_TEMP_DIR}/releases"
-mkdir -p "${INCUS_BUILD_DIR}" "${INCUS_RELEASE_DIR}"
-if ! timeout "${INCUS_BUILD_TIMEOUT}s" make build BINDIR="${INCUS_BUILD_DIR}" RELDIR="${INCUS_RELEASE_DIR}" PLATFORMS= >"${INCUS_TEMP_DIR}/artifacts/build.log" 2>&1; then
-  __fail "make build failed; see ${INCUS_TEMP_DIR}/artifacts/build.log"
+printf '=== Building local-platform test binaries in the Go toolchain container ===\n'
+INCUS_BUILD_DIR="${INCUS_TEMP_DIR}/bin"
+INCUS_RUN_ID="${INCUS_TEMP_DIR##*/}"
+INCUS_CONTAINER_BUILD_DIR="/project-tmp/runs/${INCUS_RUN_ID}/bin"
+INCUS_VERSION=""
+if [[ -s "${INCUS_PROJECT_DIR}/release.txt" ]]; then
+  INCUS_VERSION="$(tr -d '[:space:]' <"${INCUS_PROJECT_DIR}/release.txt")"
+else
+  INCUS_VERSION="$(git -C "${INCUS_PROJECT_DIR}" rev-parse --short=7 HEAD)"
 fi
-[[ -x "${INCUS_BUILD_DIR}/${INCUS_PROJECT_NAME}" ]] || __fail "Expected server binary missing from Makefile build output."
+INCUS_COMMIT_ID="$(git -C "${INCUS_PROJECT_DIR}" rev-parse --short=7 HEAD)"
+INCUS_BUILD_EPOCH="$(date -u +%s)"
+INCUS_OFFICIAL_SITE=""
+if [[ -s "${INCUS_PROJECT_DIR}/site.txt" ]]; then
+  INCUS_OFFICIAL_SITE="$(cat "${INCUS_PROJECT_DIR}/site.txt")"
+fi
+INCUS_BUILD_LDFLAGS="-X 'main.Version=${INCUS_VERSION}' -X 'main.CommitID=${INCUS_COMMIT_ID}' -X 'main.BuildEpoch=${INCUS_BUILD_EPOCH}' -X 'main.OfficialSite=${INCUS_OFFICIAL_SITE}'"
+if ! timeout "${INCUS_BUILD_TIMEOUT}s" docker run --rm --name "${INCUS_PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \\n')" \
+  --memory=8g --cpus=2 --cpu-shares=256 --tmpfs /tmp:rw,size=4g \
+  -v "${INCUS_PROJECT_DIR}:/app" -v "${INCUS_PROJECT_TMP_DIR}:/project-tmp" \
+  -v "${INCUS_GO_CACHE}:/usr/local/share/go/pkg/mod" -v "${INCUS_GO_BUILD}:/usr/local/share/go/cache" \
+  -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
+  -e "BUILD_DIR=${INCUS_CONTAINER_BUILD_DIR}" -e "PROJECT_NAME=${INCUS_PROJECT_NAME}" \
+  -e "BUILD_LDFLAGS=${INCUS_BUILD_LDFLAGS}" -e 'BUILD_GCFLAGS=all=-N -l' \
+  casjaysdev/go:latest sh -c 'set -eu; mkdir -p "$BUILD_DIR"; go mod download; go build -buildvcs=false -gcflags "$BUILD_GCFLAGS" -ldflags "$BUILD_LDFLAGS" -o "$BUILD_DIR/$PROJECT_NAME" ./src; if [ -d src/client ]; then go build -buildvcs=false -gcflags "$BUILD_GCFLAGS" -ldflags "$BUILD_LDFLAGS" -o "$BUILD_DIR/$PROJECT_NAME-cli" ./src/client; fi' \
+  >"${INCUS_TEMP_DIR}/artifacts/build.log" 2>&1; then
+  __fail "Toolchain-container debug build failed; see ${INCUS_TEMP_DIR}/artifacts/build.log"
+fi
+[[ -x "${INCUS_BUILD_DIR}/${INCUS_PROJECT_NAME}" ]] || __fail "Expected server binary missing from the test build output."
 
 INCUS_REMOTE_LIB=$(
   cat <<'REMOTE_LIB'
@@ -397,10 +422,10 @@ else
 fi
 check "health response contains no filesystem path" sh -c "! healthz | grep -Eq '/(etc|var|home|config|data)/'"
 check "I2P default is off outside Docker" test "$(overlay i2p enabled)" = false
-mkdir -p "$CONF_ROOT/yaml.d"
-printf 'server:\n  i2p:\n    enabled: true\n' > "$CONF_ROOT/yaml.d/zz-i2p.yml"
-chown "$INTERNAL_NAME:$INTERNAL_NAME" "$CONF_ROOT/yaml.d" "$CONF_ROOT/yaml.d/zz-i2p.yml"
-chmod 0700 "$CONF_ROOT/yaml.d"; chmod 0600 "$CONF_ROOT/yaml.d/zz-i2p.yml"
+mkdir -p "$CONF_ROOT/server.d"
+printf 'server:\n  i2p:\n    enabled: true\n' > "$CONF_ROOT/server.d/zz-i2p.yml"
+chown "$INTERNAL_NAME:$INTERNAL_NAME" "$CONF_ROOT/server.d" "$CONF_ROOT/server.d/zz-i2p.yml"
+chmod 0700 "$CONF_ROOT/server.d"; chmod 0600 "$CONF_ROOT/server.d/zz-i2p.yml"
 "/usr/local/bin/${PROJECT_NAME}" --service restart
 check_health "health after enabling I2P" 60
 check "i2pd binary installed" command -v i2pd
@@ -415,7 +440,7 @@ if [ "$(overlay i2p status)" = healthy ]; then
 else
  fail "I2P did not become healthy within ${I2P_WAIT}s"
 fi
-rm -f "$CONF_ROOT/yaml.d/zz-i2p.yml"
+rm -f "$CONF_ROOT/server.d/zz-i2p.yml"
 "/usr/local/bin/${PROJECT_NAME}" --service restart
 check_health "health after I2P opt-out" 60
 check "I2P disabled after opt-out" test "$(overlay i2p enabled)" = false

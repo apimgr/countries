@@ -1,6 +1,6 @@
 module github.com/apimgr/countries
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/ProtonMail/go-crypto v1.5.2
@@ -27,8 +27,8 @@ require (
 	github.com/tdewolff/parse/v2 v2.25.0
 	github.com/tursodatabase/libsql-client-go v0.0.0-20260528064733-9d5d30a29a60
 	github.com/yuin/goldmark v1.8.7
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.63.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0
 	golang.org/x/text v0.44.0

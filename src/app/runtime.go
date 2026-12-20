@@ -225,11 +225,7 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 	if envCache := os.Getenv("CACHE_DIR"); envCache != "" && *cacheDirFlag == "" {
 		cacheDir = envCache
 	}
-	envLogs := os.Getenv("LOG_DIR")
-	if envLogs == "" {
-		envLogs = os.Getenv("LOGS_DIR")
-	}
-	if envLogs != "" && *logsDirFlag == "" {
+	if envLogs := os.Getenv("LOG_DIR"); envLogs != "" && *logsDirFlag == "" {
 		logsDir = envLogs
 	}
 	if envBackup := os.Getenv("BACKUP_DIR"); envBackup != "" && *backupDirFlag == "" {
@@ -246,7 +242,7 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 	configPath := filepath.Join(configDir, "server.yml")
 	if *serviceCmd == "--install" && startedElevated && runtime.GOOS != "windows" {
 		databaseDir := paths.GetDatabaseDir(dataDir)
-		if err := paths.EnsureDirs(configDir, dataDir, logsDir, cacheDir, backupDirResolved, databaseDir, filepath.Join(configDir, "yaml.d"), filepath.Join(configDir, "ssl")); err != nil {
+		if err := paths.EnsureDirs(configDir, dataDir, logsDir, cacheDir, backupDirResolved, databaseDir, filepath.Join(configDir, "ssl")); err != nil {
 			fmt.Fprintf(os.Stderr, "Failed to prepare service directories: %v\n", err)
 			os.Exit(1)
 		}
@@ -374,7 +370,7 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 		serviceIdentity = &identity
 	}
 	databaseDir := paths.GetDatabaseDir(dataDir)
-	yamlDirectory := filepath.Join(configDir, "yaml.d")
+	yamlDirectory := filepath.Join(configDir, "server.d")
 	sslDirectory := filepath.Join(configDir, "ssl")
 	if err := service.EnforcePrivateACL(startedElevated || service.IsWindowsService(), configDir, dataDir); err != nil {
 		log.Fatalf("Failed to secure private configuration and data paths: %v", err)
@@ -1661,7 +1657,7 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 		smtpAddress = net.JoinHostPort(smtp.Host, strconv.Itoa(smtp.Port))
 	}
 	banner.PrintServerStartupBanner(banner.ServerBannerInfo{
-		AppName: projectName, Version: Version, AppMode: string(appmode.Get()),
+		AppName: projectName, Version: Version, AppMode: appmode.GetAppModeString(),
 		StartupDatetime: time.Now().In(serverTimezone()).Format("January 02, 2006 at 15:04:05 MST"),
 		URLs:            startupURLs, OnionAddress: torOnion, I2PAddress: i2pAddress, SMTPAddress: smtpAddress,
 		SetupToken: setupToken, ForceColor: forceColor, Lang: cfg.Lang,
@@ -2958,7 +2954,7 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 			os.Exit(1)
 		}
 	case "mode":
-		fmt.Printf("Current mode: %s\n", appmode.Get())
+		fmt.Printf("Current mode: %s\n", appmode.GetAppModeString())
 	case "setup":
 		fmt.Println("Countries API Initial Setup")
 		fmt.Println("===========================")

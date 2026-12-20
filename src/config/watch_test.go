@@ -15,7 +15,7 @@ func TestConfigWatcherAppliesDropInAndReportsRestartSettings(t *testing.T) {
 	if err := Save(configPath, initial); err != nil {
 		t.Fatalf("Save() error = %v", err)
 	}
-	dropInDir := filepath.Join(configDir, "yaml.d")
+	dropInDir := filepath.Join(configDir, "server.d")
 	if err := os.MkdirAll(dropInDir, 0o700); err != nil {
 		t.Fatalf("MkdirAll() error = %v", err)
 	}

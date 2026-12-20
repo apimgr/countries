@@ -691,6 +691,13 @@ func decryptOwnerToken(encodedKey, encoded string) (string, error) {
 }
 
 func ensureTokenScope(ctx context.Context, db *sql.DB) error {
+	if err := ensureTokenScopeColumn(ctx, db); err != nil {
+		return err
+	}
+	return migratePrimaryTokenScopes(ctx, db)
+}
+
+func ensureTokenScopeColumn(ctx context.Context, db *sql.DB) error {
 	present, err := hasColumn(ctx, db, "api_tokens", "scope")
 	if err != nil {
 		return err
@@ -704,7 +711,11 @@ func ensureTokenScope(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("migrate API token scopes with statement %q: %w", statement, err)
 		}
 	}
-	statement = `UPDATE api_tokens SET scope = 'global' WHERE kind = 'primary'`
+	return nil
+}
+
+func migratePrimaryTokenScopes(ctx context.Context, db *sql.DB) error {
+	statement := `UPDATE api_tokens SET scope = 'global' WHERE kind = 'primary'`
 	if err := Write(ctx, db, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, statement)
 		return err

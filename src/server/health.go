@@ -508,8 +508,8 @@ func (s *Server) buildHealthResponse() HealthResponse {
 		dbType = "libsql"
 		dbLocality = "remote"
 	}
-	modeName := string(mode.Get())
-	if modeName != "production" && modeName != "development" && modeName != "debug" {
+	modeName := mode.GetAppModeString()
+	if modeName != "production" && modeName != "development" && modeName != "debug" && modeName != "production [debugging]" && modeName != "development [debugging]" && modeName != "debug [debugging]" {
 		modeName = "production"
 	}
 	pendingRestart := s.pendingRestart.Load()

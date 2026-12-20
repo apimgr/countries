@@ -14,7 +14,7 @@ import (
 func TestReadYAMLConfigSourcesOrderFilterAndPermissions(t *testing.T) {
 	directory := testutil.TempDir(t)
 	configPath := filepath.Join(directory, "server.yml")
-	dropInDirectory := filepath.Join(directory, "yaml.d")
+	dropInDirectory := filepath.Join(directory, "server.d")
 	if err := os.Mkdir(dropInDirectory, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestReadYAMLConfigSourcesOrderFilterAndPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if directoryInfo.Mode().Perm() != 0o700 {
-		t.Errorf("yaml.d mode = %04o, want 0700", directoryInfo.Mode().Perm())
+		t.Errorf("server.d mode = %04o, want 0700", directoryInfo.Mode().Perm())
 	}
 	for _, path := range want {
 		info, err := os.Stat(path)
@@ -83,7 +83,7 @@ func TestReadYAMLConfigSourcesOrderFilterAndPermissions(t *testing.T) {
 func TestReadYAMLConfigSourcesSymlinkBoundary(t *testing.T) {
 	directory := testutil.TempDir(t)
 	configPath := filepath.Join(directory, "server.yml")
-	dropInDirectory := filepath.Join(directory, "yaml.d")
+	dropInDirectory := filepath.Join(directory, "server.d")
 	if err := os.Mkdir(dropInDirectory, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestReadYAMLConfigSourcesSymlinkBoundary(t *testing.T) {
 	if len(sources) != 1 || sources[0].Path != insideLink {
 		t.Fatalf("drop-in sources = %+v, want only in-directory symlink %s", sources, insideLink)
 	}
-	if len(issues) != 1 || !strings.Contains(issues[0].Error(), "outside yaml.d") {
+	if len(issues) != 1 || !strings.Contains(issues[0].Error(), "outside server.d") {
 		t.Fatalf("symlink issues = %v, want outside-target rejection", issues)
 	}
 }

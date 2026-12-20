@@ -40,35 +40,65 @@ func readYAMLConfigSources(serverConfigPath string) ([]yamlConfigSource, []yamlC
 	issues := make([]yamlConfigIssue, 0)
 	appendYAMLConfigSource(&sources, serverConfigPath, serverConfigPath)
 
-	dropInDirectory := filepath.Join(configDirectory, "yaml.d")
-	if err := ensurePrivateYAMLDirectory(dropInDirectory); err != nil {
-		issues = append(issues, yamlConfigIssue{Path: dropInDirectory, Reason: err.Error()})
-	} else {
-		entries, err := os.ReadDir(dropInDirectory)
-		if err != nil {
+	dropInDirectory, hasDropIns := resolveConfigDropInDirectory(configDirectory, &issues)
+	if hasDropIns {
+		if err := ensurePrivateYAMLDirectory(dropInDirectory); err != nil {
 			issues = append(issues, yamlConfigIssue{Path: dropInDirectory, Reason: err.Error()})
 		} else {
-			sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-			for _, entry := range entries {
-				if !isYAMLConfigDropInName(entry.Name()) {
-					continue
+			entries, err := os.ReadDir(dropInDirectory)
+			if err != nil {
+				issues = append(issues, yamlConfigIssue{Path: dropInDirectory, Reason: err.Error()})
+			} else {
+				sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+				for _, entry := range entries {
+					if !isYAMLConfigDropInName(entry.Name()) {
+						continue
+					}
+					path := filepath.Join(dropInDirectory, entry.Name())
+					resolvedPath, eligible, err := resolveYAMLConfigDropIn(dropInDirectory, path)
+					if err != nil {
+						issues = append(issues, yamlConfigIssue{Path: path, Reason: err.Error()})
+						continue
+					}
+					if !eligible {
+						continue
+					}
+					appendYAMLConfigSource(&sources, path, resolvedPath)
 				}
-				path := filepath.Join(dropInDirectory, entry.Name())
-				resolvedPath, eligible, err := resolveYAMLConfigDropIn(dropInDirectory, path)
-				if err != nil {
-					issues = append(issues, yamlConfigIssue{Path: path, Reason: err.Error()})
-					continue
-				}
-				if !eligible {
-					continue
-				}
-				appendYAMLConfigSource(&sources, path, resolvedPath)
 			}
 		}
 	}
 	secretsPath := filepath.Join(configDirectory, "secrets.yml")
 	appendYAMLConfigSource(&sources, secretsPath, secretsPath)
 	return sources, issues
+}
+
+func resolveConfigDropInDirectory(configDirectory string, issues *[]yamlConfigIssue) (string, bool) {
+	current := filepath.Join(configDirectory, "server.d")
+	legacy := filepath.Join(configDirectory, "yaml.d")
+	_, currentErr := os.Lstat(current)
+	_, legacyErr := os.Lstat(legacy)
+	if currentErr == nil {
+		if legacyErr == nil {
+			*issues = append(*issues, yamlConfigIssue{Path: legacy, Reason: "ignored because server.d exists"})
+		}
+		return current, true
+	}
+	if !os.IsNotExist(currentErr) {
+		*issues = append(*issues, yamlConfigIssue{Path: current, Reason: currentErr.Error()})
+		return current, false
+	}
+	if legacyErr == nil {
+		if err := os.Rename(legacy, current); err == nil {
+			return current, true
+		}
+		*issues = append(*issues, yamlConfigIssue{Path: legacy, Reason: "using legacy drop-ins because server.d could not be created"})
+		return legacy, true
+	}
+	if !os.IsNotExist(legacyErr) {
+		*issues = append(*issues, yamlConfigIssue{Path: legacy, Reason: legacyErr.Error()})
+	}
+	return current, false
 }
 
 func appendYAMLConfigSource(sources *[]yamlConfigSource, sourcePath, filePath string) {
@@ -84,9 +114,11 @@ func appendYAMLConfigSource(sources *[]yamlConfigSource, sourcePath, filePath st
 		*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: fmt.Errorf("configuration source is not a regular file")})
 		return
 	}
-	if err := os.Chmod(filePath, 0o600); err != nil {
-		*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: fmt.Errorf("secure configuration source: %w", err)})
-		return
+	if info.Mode().Perm() != 0o600 {
+		if err := os.Chmod(filePath, 0o600); err != nil {
+			*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: fmt.Errorf("secure configuration source: %w", err)})
+			return
+		}
 	}
 	data, err := os.ReadFile(filePath)
 	if err != nil {
@@ -108,24 +140,39 @@ func appendYAMLConfigSource(sources *[]yamlConfigSource, sourcePath, filePath st
 func ensurePrivateYAMLDirectory(directory string) error {
 	info, err := os.Lstat(directory)
 	if err == nil {
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("yaml.d must be a directory")
+		if info.Mode()&os.ModeSymlink != 0 {
+			resolved, resolveErr := filepath.EvalSymlinks(directory)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			directory = resolved
+			info, err = os.Stat(directory)
+			if err != nil {
+				return err
+			}
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("server.d must be a directory")
 		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		return err
+	if os.IsNotExist(err) {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			return err
+		}
 	}
 	info, err = os.Lstat(directory)
 	if err != nil {
 		return err
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("yaml.d must be a directory")
+		return fmt.Errorf("server.d must be a directory")
 	}
-	if err := os.Chmod(directory, 0o700); err != nil {
-		return fmt.Errorf("secure yaml.d directory: %w", err)
+	if info.Mode().Perm() != 0o700 {
+		if err := os.Chmod(directory, 0o700); err != nil {
+			return fmt.Errorf("secure server.d directory: %w", err)
+		}
 	}
 	return nil
 }
@@ -148,9 +195,13 @@ func resolveYAMLConfigDropIn(directory, path string) (string, bool, error) {
 		if err != nil {
 			return "", false, err
 		}
-		relativePath, err := filepath.Rel(directory, resolvedPath)
+		resolvedDirectory, directoryErr := filepath.EvalSymlinks(directory)
+		if directoryErr != nil {
+			return "", false, directoryErr
+		}
+		relativePath, err := filepath.Rel(resolvedDirectory, resolvedPath)
 		if err != nil || relativePath == ".." || strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) {
-			return "", false, fmt.Errorf("drop-in symlink target is outside yaml.d")
+			return "", false, fmt.Errorf("drop-in symlink target is outside server.d")
 		}
 	} else if !linkInfo.Mode().IsRegular() {
 		return "", false, nil

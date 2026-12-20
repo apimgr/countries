@@ -18,6 +18,9 @@ func TestOpenCreatesSecureSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
+	if _, err := db.Exec(`INSERT INTO rate_limits(key, count) VALUES ('ip:legacy', 1)`); err != nil {
+		t.Fatalf("insert existing rate-limit row: %v", err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
@@ -44,8 +47,8 @@ func TestOpenCreatesSecureSchema(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rate_limits`).Scan(&rateLimitCount); err != nil {
 		t.Fatalf("count initial rate limits: %v", err)
 	}
-	if rateLimitCount != 0 {
-		t.Fatalf("initial rate limit rows = %d, want 0", rateLimitCount)
+	if rateLimitCount != 1 {
+		t.Fatalf("existing rate limit rows after reopen = %d, want 1", rateLimitCount)
 	}
 
 	var triggerCount int

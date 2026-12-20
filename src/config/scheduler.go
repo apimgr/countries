@@ -11,7 +11,7 @@ import (
 
 var schedulerTaskIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
-// SaveSchedulerTaskEnabled persists a task switch in yaml.d/maintenance.yml.
+// SaveSchedulerTaskEnabled persists a task switch in server.d/maintenance.yml.
 func SaveSchedulerTaskEnabled(serverConfigPath, taskID string, enabled bool) error {
 	if !schedulerTaskIDPattern.MatchString(taskID) {
 		return fmt.Errorf("invalid scheduler task id %q", taskID)
@@ -19,7 +19,7 @@ func SaveSchedulerTaskEnabled(serverConfigPath, taskID string, enabled bool) err
 	if !enabled && !schedulerTaskMayBeDisabled(taskID) {
 		return fmt.Errorf("scheduler task %q cannot be disabled", taskID)
 	}
-	directory := filepath.Join(filepath.Dir(serverConfigPath), "yaml.d")
+	directory := filepath.Join(filepath.Dir(serverConfigPath), "server.d")
 	if err := ensurePrivateYAMLDirectory(directory); err != nil {
 		return err
 	}

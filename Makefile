@@ -19,13 +19,15 @@ BUILD_DATE := $(shell date -u -d @$(BUILD_EPOCH) +%Y-%m-%dT%H:%M:%SZ)
 COMMIT_ID := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo N/A)
 OFFICIAL_SITE := $(shell if [ -s site.txt ]; then cat site.txt; else printf '%s' "$(OFFICIAL_SITE)"; fi)
 
-BINDIR ?= binaries
-RELDIR ?= releases
-PLATFORMS ?= linux/amd64,linux/arm64,darwin/amd64,darwin/arm64,windows/amd64,windows/arm64,freebsd/amd64,freebsd/arm64
+TMP_ROOT ?= $(if $(TMPDIR),$(TMPDIR),$(HOME)/.local/tmp)
+PROJECT_TMP_DIR ?= $(TMP_ROOT)/$(PROJECT_ORG)/$(INTERNAL_NAME)
+BINDIR ?= $(PROJECT_TMP_DIR)/go/bin
+RELDIR ?= $(PROJECT_TMP_DIR)/go/release
+PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 freebsd/amd64 freebsd/arm64
 REGISTRY ?= ghcr.io/$(PROJECT_ORG)/$(PROJECT_NAME)
-GO_CACHE ?= $(HOME)/go/pkg/mod
-GO_BUILD ?= $(HOME)/.cache/go-build/$(PROJECT_NAME)
-DOCKER_MEM ?= 4g
+GO_CACHE ?= $(PROJECT_TMP_DIR)/go/mod
+GO_BUILD ?= $(PROJECT_TMP_DIR)/go/build
+DOCKER_MEM ?= 8g
 DOCKER_CPUS ?= 2
 DOCKER_CPU_SHARES ?= 256
 DOCKER_TIMEOUT ?= 3600
@@ -33,13 +35,14 @@ DOCKER_TIMEOUT ?= 3600
 LDFLAGS := -s -w -X 'main.Version=$(VERSION)' -X 'main.CommitID=$(COMMIT_ID)' -X 'main.BuildEpoch=$(BUILD_EPOCH)' -X 'main.OfficialSite=$(OFFICIAL_SITE)'
 DEBUG_LDFLAGS := -X 'main.Version=$(VERSION)' -X 'main.CommitID=$(COMMIT_ID)' -X 'main.BuildEpoch=$(BUILD_EPOCH)' -X 'main.OfficialSite=$(OFFICIAL_SITE)'
 DEBUG_GCFLAGS := all=-N -l
-BUILD_OUTPUT_MOUNTS = $(if $(filter /%,$(BINDIR)),-v $(BINDIR):$(BINDIR)) $(if $(filter /%,$(RELDIR)),-v $(RELDIR):$(RELDIR))
+BUILD_OUTPUT_MOUNTS = $(if $(and $(filter /%,$(BINDIR)),$(filter-out $(PROJECT_TMP_DIR)/%,$(BINDIR))),-v $(BINDIR):$(BINDIR)) $(if $(and $(filter /%,$(RELDIR)),$(filter-out $(PROJECT_TMP_DIR)/%,$(RELDIR))),-v $(RELDIR):$(RELDIR))
+PROJECT_TMP_MOUNT = -v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR)
 
 GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	--tmpfs /tmp:rw,size=4g \
-	-v $(PWD):/app $(BUILD_OUTPUT_MOUNTS) \
+	-v $(PWD):/app $(PROJECT_TMP_MOUNT) $(BUILD_OUTPUT_MOUNTS) \
 	-v $(GO_CACHE):/usr/local/share/go/pkg/mod \
 	-v $(GO_BUILD):/usr/local/share/go/cache \
 	-w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false
@@ -53,8 +56,8 @@ build: clean
 	@mkdir -p $(BINDIR) $(GO_CACHE) $(GO_BUILD)
 	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(DEBUG_LDFLAGS)" -e BUILD_GCFLAGS="$(DEBUG_GCFLAGS)" casjaysdev/go:latest sh -c '\
 	set -e; \
-	platform_cache_base=$${TMPDIR:-/tmp}/$(PROJECT_ORG); mkdir -p "$$platform_cache_base"; \
-	platform_cache_root=$$(mktemp -d "$$platform_cache_base/$(INTERNAL_NAME)-platform-cache-XXXXXX"); \
+	platform_cache_base=$(PROJECT_TMP_DIR)/runs; mkdir -p "$$platform_cache_base"; \
+	platform_cache_root=$$(mktemp -d "$$platform_cache_base/$(INTERNAL_NAME)-XXXXXX"); \
 	trap '\''rm -rf "$$platform_cache_root"'\'' EXIT; \
 	go mod tidy; \
 	go mod download; \
@@ -70,11 +73,11 @@ build: clean
 
 # Run analysis, vulnerability checks, Go tests and the basic binary tier.
 test:
-	@mkdir -p $(GO_CACHE) $(GO_BUILD) "$${TMPDIR:-/tmp}/$(PROJECT_ORG)"
+	@mkdir -p $(PROJECT_TMP_DIR)/runs $(GO_CACHE) $(GO_BUILD)
 	TEST_SOURCE="" COVERAGE_DIR="" TEST_NETWORK="" && \
 	trap 'if [ -n "$$TEST_NETWORK" ]; then docker network rm "$$TEST_NETWORK" >/dev/null 2>&1 || true; fi; if [ -n "$$TEST_SOURCE" ]; then rm -rf "$$TEST_SOURCE"; fi; if [ -n "$$COVERAGE_DIR" ]; then rm -rf "$$COVERAGE_DIR"; fi' EXIT && \
-	TEST_SOURCE=$$(mktemp -d "$${TMPDIR:-/tmp}/$(PROJECT_ORG)/$(INTERNAL_NAME)-XXXXXX") && \
-	COVERAGE_DIR=$$(mktemp -d "$${TMPDIR:-/tmp}/$(PROJECT_ORG)/$(INTERNAL_NAME)-XXXXXX") && \
+	TEST_SOURCE=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX") && \
+	COVERAGE_DIR=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX") && \
 	TEST_NETWORK="$(PROJECT_NAME)-$$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" && \
 	docker network create --driver bridge "$$TEST_NETWORK" >/dev/null && \
 	tar --exclude=.git --exclude=binaries --exclude=releases -cf - . | tar -xf - -C "$$TEST_SOURCE" && \
@@ -82,10 +85,11 @@ test:
 	--name $(PROJECT_NAME)-$$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n') \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	--tmpfs /tmp:rw,size=4g \
+	-v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR) \
 	-v "$$TEST_SOURCE:/app:ro" -v "$$COVERAGE_DIR:/coverage" \
 	-v $(GO_CACHE):/usr/local/share/go/pkg/mod -v $(GO_BUILD):/usr/local/share/go/cache \
 	-w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false casjaysdev/go:latest \
-	sh -c 'go mod download && go vet ./... && GOTOOLCHAIN=go1.26.4 staticcheck -checks=all ./... && govulncheck ./... && if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi && mkdir -p /coverage/data && TMPDIR=/coverage go test -v -cover ./... -args -test.gocoverdir=/coverage/data && go tool covdata textfmt -i=/coverage/data -o=/coverage/coverage.out && go tool cover -func=/coverage/coverage.out && coverage=$$(go tool cover -func=/coverage/coverage.out | awk "/^total:/ {print \$$3}") && awk -v coverage="$$coverage" "BEGIN { if (coverage+0 < 60) exit 1 }"' && \
+	sh -c 'go mod download && go vet ./... && staticcheck -checks=all ./... && govulncheck ./... && if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi && mkdir -p /coverage/data && TMPDIR=/coverage go test -v -cover ./... -args -test.gocoverdir=/coverage/data && go tool covdata textfmt -i=/coverage/data -o=/coverage/coverage.out && go tool cover -func=/coverage/coverage.out && coverage=$$(go tool cover -func=/coverage/coverage.out | awk "/^total:/ {print \$$3}") && awk -v coverage="$$coverage" "BEGIN { if (coverage+0 < 60) exit 1 }"' && \
 	echo "Running the binary checks (start, --help, --version, CLI)..." && \
 	./tests/run_tests.sh
 
@@ -104,7 +108,7 @@ release:
 	@cd $(RELDIR) && sha256sum $(PROJECT_NAME)-* version.txt > sha256.txt && sha512sum $(PROJECT_NAME)-* version.txt > sha512.txt
 	@echo "Release build complete: $(RELDIR)/"
 
-# Build and verify one host-platform image locally; publishing is CI/CD's job.
+# Build and verify one image for the local platform; publishing is CI/CD's job.
 docker:
 	@echo "Building Docker image $(VERSION)..."
 	@docker buildx version >/dev/null 2>&1 || { echo "docker buildx required" >&2; exit 1; }
@@ -126,6 +130,6 @@ help:
 	@echo "  build    Debug binaries for all platforms to $(BINDIR)/"
 	@echo "  test     Lint, vulnerability scan, unit tests, then the basic binary checks"
 	@echo "  release  Production binaries, source archive and checksums to $(RELDIR)/"
-	@echo "  docker   Container image for the host platform (no push)"
+	@echo "  docker   Container image for the local platform (no push)"
 	@echo "  clean    Remove $(BINDIR)/ and $(RELDIR)/"
 	@echo "  help     This list"

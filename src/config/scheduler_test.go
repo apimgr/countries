@@ -15,7 +15,7 @@ func TestSaveSchedulerTaskEnabledWritesMaintenanceDropIn(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte("server:\n  port: 8080\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	maintenancePath := filepath.Join(configDir, "yaml.d", "maintenance.yml")
+	maintenancePath := filepath.Join(configDir, "server.d", "maintenance.yml")
 	if err := os.MkdirAll(filepath.Dir(maintenancePath), 0o700); err != nil {
 		t.Fatal(err)
 	}

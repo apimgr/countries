@@ -19,7 +19,7 @@ type StartupSettings struct {
 }
 
 // PeekStartupSettings reads only the startup settings from server.yml and the
-// ordered yaml.d drop-ins. Invalid files are skipped; the full load reports
+// ordered server.d drop-ins. Invalid files are skipped; the full load reports
 // their errors later.
 func PeekStartupSettings(serverConfigPath string) StartupSettings {
 	settings := StartupSettings{PIDFile: true}
@@ -33,7 +33,7 @@ func PeekStartupSettings(serverConfigPath string) StartupSettings {
 	}
 	appendStartupYAMLConfigSource(&sources, startupConfigPath, startupConfigPath)
 
-	dropInDirectory := filepath.Join(filepath.Dir(serverConfigPath), "yaml.d")
+	dropInDirectory := filepath.Join(filepath.Dir(serverConfigPath), "server.d")
 	if info, err := os.Lstat(dropInDirectory); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
 		entries, err := os.ReadDir(dropInDirectory)
 		if err == nil {
@@ -83,9 +83,12 @@ func PeekStartupSettings(serverConfigPath string) StartupSettings {
 
 // PrepareStartupConfig secures the files read during the startup settings peek.
 func PrepareStartupConfig(serverConfigPath string) error {
-	dropInDirectory := filepath.Join(filepath.Dir(serverConfigPath), "yaml.d")
-	if err := ensurePrivateYAMLDirectory(dropInDirectory); err != nil {
-		return err
+	var issues []yamlConfigIssue
+	dropInDirectory, hasDropIns := resolveConfigDropInDirectory(filepath.Dir(serverConfigPath), &issues)
+	if hasDropIns {
+		if err := ensurePrivateYAMLDirectory(dropInDirectory); err != nil {
+			return err
+		}
 	}
 	startupConfigPath := serverConfigPath
 	if _, err := os.Stat(startupConfigPath); os.IsNotExist(err) && filepath.Ext(startupConfigPath) == ".yml" {
@@ -95,19 +98,21 @@ func PrepareStartupConfig(serverConfigPath string) error {
 		}
 	}
 	paths := []string{startupConfigPath}
-	entries, err := os.ReadDir(dropInDirectory)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if isYAMLConfigDropInName(entry.Name()) {
-			path := filepath.Join(dropInDirectory, entry.Name())
-			resolved, eligible, err := resolveYAMLConfigDropIn(dropInDirectory, path)
-			if err != nil {
-				continue
-			}
-			if eligible {
-				paths = append(paths, resolved)
+	if hasDropIns {
+		entries, err := os.ReadDir(dropInDirectory)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if isYAMLConfigDropInName(entry.Name()) {
+				path := filepath.Join(dropInDirectory, entry.Name())
+				resolved, eligible, err := resolveYAMLConfigDropIn(dropInDirectory, path)
+				if err != nil {
+					continue
+				}
+				if eligible {
+					paths = append(paths, resolved)
+				}
 			}
 		}
 	}
@@ -122,8 +127,10 @@ func PrepareStartupConfig(serverConfigPath string) error {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			continue
 		}
-		if err := os.Chmod(path, 0o600); err != nil {
-			return err
+		if info.Mode().Perm() != 0o600 {
+			if err := os.Chmod(path, 0o600); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

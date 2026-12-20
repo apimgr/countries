@@ -258,6 +258,12 @@ func New(countriesService *countries.Service, cfg *config.Config, address, port,
 		"path": func(prefix, path string) string {
 			return strings.TrimSuffix(prefix, "/") + "/" + strings.TrimPrefix(path, "/")
 		},
+		"homepageURL": func(prefix, target string) string {
+			if strings.HasPrefix(target, "https://") {
+				return target
+			}
+			return strings.TrimSuffix(prefix, "/") + "/" + strings.TrimPrefix(target, "/")
+		},
 		"asset": func(prefix, path string) string {
 			return strings.TrimSuffix(prefix, "/") + "/" + strings.TrimPrefix(path, "/") + "?v=" + s.assetStamp()
 		},
@@ -976,6 +982,7 @@ func (s *Server) requireDebugOperator(next http.Handler) http.Handler {
 
 func (s *Server) registerAPIRoutes(r chi.Router) {
 	r.Get("/", s.handleAutodiscover)
+	r.Get("/homepage", s.handleHomepageAPI)
 	r.Get("/cli/binaries/{filename}", s.handleCLIBinary)
 	r.Get("/server/preferences", s.handlePreferencesAPI)
 	r.Get("/server/preferences/sync/import", s.handlePreferencesImport)
@@ -1743,7 +1750,14 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := s.pageContext(w, r, "/")
-	data["TotalCountries"] = s.countriesService.Count()
+	lang, _ := data["Lang"].(string)
+	homepage := s.homepageForRequest(r, lang)
+	if err := validateHomepageData(homepage); err != nil {
+		log.Printf("validate homepage data: %v", err)
+		renderFallbackError(w, r, http.StatusInternalServerError)
+		return
+	}
+	data["Homepage"] = homepage
 	data["Version"] = s.version
 	data["BaseURL"] = s.reportOrigin(r)
 
@@ -1838,12 +1852,14 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleServiceWorker(w http.ResponseWriter, r *http.Request) {
 	s.setDynamicAssetCacheHeaders(w)
+	w.Header().Set("Service-Worker-Allowed", "/")
 	prefix := s.requestURLPrefix(r)
 	stamp := s.assetStamp()
 	base := strings.TrimSuffix(prefix, "/")
 	offlineStringsCache, _ := json.Marshal(s.appName() + "-offline-strings")
+	appCachePrefix, _ := json.Marshal(s.appName() + "-cache-")
 	sw := `const CACHE_VERSION = '` + stamp + `';
-const CACHE_PREFIX = 'Countries API-cache-';
+const CACHE_PREFIX = ` + string(appCachePrefix) + `;
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
 const STRINGS_CACHE = ` + string(offlineStringsCache) + `;
 const APP_BASE = '` + base + `';

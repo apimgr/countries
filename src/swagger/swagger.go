@@ -54,6 +54,7 @@ func Spec(version string, router chi.Routes) (map[string]interface{}, error) {
 	basePath := api.APIBasePath()
 	annotations := map[string]interface{}{
 		basePath: map[string]interface{}{"get": map[string]interface{}{"summary": "Discover API and CLI versions", "responses": map[string]interface{}{"200": jsonResponse("API and CLI discovery metadata")}}},
+		basePath + "/homepage": map[string]interface{}{"get": map[string]interface{}{"summary": "Read localized homepage content", "parameters": []interface{}{map[string]interface{}{"name": "lang", "in": "query", "schema": map[string]interface{}{"type": "string"}}}, "responses": map[string]interface{}{"200": jsonResponse("Localized homepage content")}}},
 		basePath + "/countries": map[string]interface{}{"get": map[string]interface{}{"summary": "List and filter countries", "parameters": []interface{}{
 			map[string]interface{}{"name": "page", "in": "query", "schema": map[string]interface{}{"type": "integer", "minimum": 1, "default": 1}},
 			map[string]interface{}{"name": "limit", "in": "query", "schema": map[string]interface{}{"type": "integer", "minimum": 1, "maximum": 1000, "default": 250}},

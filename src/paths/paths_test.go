@@ -51,18 +51,18 @@ func TestGetDataDir_EnvOverride(t *testing.T) {
 }
 
 func TestGetLogsDir_EnvOverride(t *testing.T) {
-	t.Setenv("LOG_DIR", "")
-	t.Setenv("LOGS_DIR", "/custom/logs")
+	t.Setenv("LOG_DIR", "/custom/logs")
 	if got := GetLogsDir("app"); got != "/custom/logs" {
 		t.Errorf("GetLogsDir() = %q, want %q", got, "/custom/logs")
 	}
 }
 
-func TestGetLogsDirPrefersCanonicalEnvOverride(t *testing.T) {
+func TestGetLogsDirIgnoresUndocumentedEnvOverride(t *testing.T) {
+	t.Setenv("LOG_DIR", "")
 	t.Setenv("LOGS_DIR", "/legacy/logs")
-	t.Setenv("LOG_DIR", "/custom/logs")
-	if got := GetLogsDir("app"); got != "/custom/logs" {
-		t.Errorf("GetLogsDir() = %q, want canonical LOG_DIR", got)
+	got := GetLogsDir("app")
+	if got == "/legacy/logs" {
+		t.Errorf("GetLogsDir() unexpectedly honors LOGS_DIR: %q", got)
 	}
 }
 
@@ -177,7 +177,6 @@ func TestGetDataDir_ContainsAppName(t *testing.T) {
 // Container and native defaults are scoped to the application name.
 func TestGetLogsDir_ContainsAppName(t *testing.T) {
 	t.Setenv("LOG_DIR", "")
-	t.Setenv("LOGS_DIR", "")
 	got := GetLogsDir("myapp")
 	if isContainer() {
 		if got != "/data/log/myapp" {
@@ -194,11 +193,10 @@ func TestGetDefaultDirs(t *testing.T) {
 	t.Setenv("CONFIG_DIR", "/cfg")
 	t.Setenv("DATA_DIR", "/data")
 	t.Setenv("LOG_DIR", "")
-	t.Setenv("LOGS_DIR", "/logs")
 
 	cfg, data, logs := GetDefaultDirs("app")
-	if cfg != "/cfg" || data != "/data" || logs != "/logs" {
-		t.Errorf("GetDefaultDirs() = (%q, %q, %q), want (/cfg, /data, /logs)", cfg, data, logs)
+	if cfg != "/cfg" || data != "/data" || strings.Contains(logs, "/logs") {
+		t.Errorf("GetDefaultDirs() = (%q, %q, %q), want (/cfg, /data, platform log dir)", cfg, data, logs)
 	}
 }
 
