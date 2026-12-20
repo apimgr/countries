@@ -13,6 +13,10 @@ Jenkinsfile
 # Runtime volume data (NEVER include in image)
 volumes/
 
+# Runtime credentials (NEVER include in image build context)
+secrets.yml
+src/secrets.yml
+
 # Build output (container builds from source)
 binaries/
 releases/

@@ -6518,6 +6518,10 @@ Jenkinsfile
 # Runtime volume data (NEVER include in image)
 volumes/
 
+# Runtime credentials (NEVER include in image build context)
+secrets.yml
+src/secrets.yml
+
 # Build output (container builds from source)
 binaries/
 releases/
@@ -6557,6 +6561,7 @@ Makefile
 | **Git** | `.git/`, `.gitignore`, `.gitattributes` | Not needed, adds size |
 | **CI/CD** | `.github/`, `.gitea/`, `.forgejo/`, `.gitlab-ci.yml`, `Jenkinsfile` | CI files not needed in container |
 | **Runtime** | `volumes/` | Runtime volumes, not build-time |
+| **Runtime secrets** | `secrets.yml`, `src/secrets.yml` | Credentials are created and used at runtime, never sent in an image build context |
 | **Build output** | `$PROJECT_TMP_DIR/go/bin/`, `$PROJECT_TMP_DIR/go/release/` | Container builds from source; no output in checkout |
 | **Tests** | `tests/` | Test scripts not needed in production |
 | **Docs** | `docs/`, `*.md`, then re-include `!README.md` | Documentation is not needed in the container, but the root README stays: builds and embedded tests may read it |
