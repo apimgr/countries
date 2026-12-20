@@ -67,7 +67,7 @@ Docker and the `casjaysdev/go:latest` image are required. The project Makefile r
 make build
 ```
 
-The command builds debug server and CLI binaries for the local platform and all eight supported OS/architecture targets under `binaries/`. Run the server binary from that directory. On first start, a native server selects and saves an available port in the `64000`–`64999` range.
+The command builds debug server and CLI binaries for the local platform and all eight supported OS/architecture targets under `${TMPDIR:-$HOME/.local/tmp}/apimgr/countries/go/bin/`. Run the server binary from that directory. On first start, a native server selects and saves an available port in the `64000`–`64999` range.
 
 ## System service
 

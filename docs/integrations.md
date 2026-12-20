@@ -27,7 +27,7 @@ SERVER_URL="${COUNTRIES_SERVER_PRIMARY:?Set this to your deployment URL}"
 curl -q -LSsf "$SERVER_URL/api/v1/cli/binaries/countries-cli-linux-amd64" -o countries-cli
 ```
 
-The download route streams only a verified static CLI binary and returns 404 when that file is unavailable. Downloads are public by default. To restrict them, set this in `yaml.d/maintenance.yml`:
+The download route streams only a verified static CLI binary and returns 404 when that file is unavailable. Downloads are public by default. To restrict them, set this in `server.d/maintenance.yml`:
 
 ```yaml
 cli:

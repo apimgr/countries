@@ -1,6 +1,6 @@
 # Configuration
 
-The server loads `server.yml`, ordered `yaml.d/*.yml` and `yaml.d/*.yaml` area files, and `secrets.yml` into one validated configuration. Area files merge by dotted key; later files replace earlier scalar and list values. `server.yml` holds node-specific settings; the area file table below identifies the canonical home for each other section. Files are restricted to owner access. Use `--config DIR`, `--data DIR`, `--cache DIR`, `--log DIR`, `--backup DIR`, and `--pid FILE` to override paths. The matching environment overrides are `CONFIG_DIR`, `DATA_DIR`, `CACHE_DIR`, `LOG_DIR`, and `BACKUP_DIR`; `DATABASE_DIR` selects the SQLite directory.
+The server loads `server.yml`, ordered `server.d/*.yml` and `server.d/*.yaml` drop-ins, and `secrets.yml` into one validated configuration. Drop-ins merge by dotted key; later files replace earlier scalar and list values. Older installations with `yaml.d/` are migrated by renaming the directory to `server.d/`; if both directories exist, `server.d/` takes precedence. Every setting may be placed in `server.yml` or any drop-in; filenames shown below are examples. Files are restricted to owner access. Use `--config DIR`, `--data DIR`, `--cache DIR`, `--log DIR`, `--backup DIR`, and `--pid FILE` to override paths. The matching environment overrides are `CONFIG_DIR`, `DATA_DIR`, `CACHE_DIR`, `LOG_DIR`, and `BACKUP_DIR`; `DATABASE_DIR` selects the SQLite directory.
 
 ## Server settings
 
@@ -128,7 +128,7 @@ The `server.yml` node-specific keys include `server.debug.*` diagnostic settings
 
 ## Overlay network settings
 
-Tor settings live in `yaml.d/tor.yml`. The managed Tor hidden service starts automatically when a Tor binary is found; there is no enable switch.
+Tor settings live in `server.d/tor.yml`. The managed Tor hidden service starts automatically when a Tor binary is found; there is no enable switch.
 
 | YAML key | Default | Purpose |
 |---|---|---|
@@ -164,33 +164,33 @@ Tor data/configuration and I2P config/data directories are derived from the stan
 
 ### Configuration file layout
 
-| File | Configuration sections |
+| Example file | Commonly grouped settings |
 |---|---|
-| `server.yml` | Node identity/listener settings, database, cache, SSL, and trusted proxies. |
-| `yaml.d/branding.yml` | `server.branding`, `server.seo`, `web.ui.theme`, and `web.ui.accent`. |
-| `yaml.d/web.yml` | `web.*` except `web.ui`, plus `server.cors`, `server.csrf`, `server.url_detection`, `server.compression`, `server.healthz`, and `server.i18n`. |
-| `yaml.d/pages.yml` | `server.pages`. |
-| `yaml.d/contact.yml` | `server.contact`. |
-| `yaml.d/privacy.yml` | `server.privacy`, `server.compliance`, and `server.tracking`. |
-| `yaml.d/security.yml` | `server.security`, `server.rate_limit`, `server.geoip`, `server.limits`, `server.tokens`, and `data.*`. |
-| `yaml.d/logs.yml` | `server.logs`. |
-| `yaml.d/metrics.yml` | `server.metrics`. |
-| `yaml.d/notifications.yml` | `server.notifications`. |
-| `yaml.d/tor.yml` | `server.tor` and top-level `tor`. |
-| `yaml.d/i2p.yml` | `server.i2p`. |
-| `yaml.d/maintenance.yml` | `server.maintenance`, `server.scheduler`, `server.update`, `server.auto_update`, `server.backup`, and `server.restore`. |
-| `yaml.d/app.yml` | Other project-defined sections. |
+| `server.yml` | Base configuration; any supported setting may be placed here. |
+| `server.d/branding.yml` | `server.branding`, `server.seo`, `web.ui.theme`, and `web.ui.accent`. |
+| `server.d/web.yml` | `web.*` except `web.ui`, plus `server.cors`, `server.csrf`, `server.url_detection`, `server.compression`, `server.healthz`, and `server.i18n`. |
+| `server.d/pages.yml` | `server.pages`. |
+| `server.d/contact.yml` | `server.contact`. |
+| `server.d/privacy.yml` | `server.privacy`, `server.compliance`, and `server.tracking`. |
+| `server.d/security.yml` | `server.security`, `server.rate_limit`, `server.geoip`, `server.limits`, `server.tokens`, and `data.*`. |
+| `server.d/logs.yml` | `server.logs`. |
+| `server.d/metrics.yml` | `server.metrics`. |
+| `server.d/notifications.yml` | `server.notifications`. |
+| `server.d/tor.yml` | `server.tor` and top-level `tor`. |
+| `server.d/i2p.yml` | `server.i2p`. |
+| `server.d/maintenance.yml` | `server.maintenance`, `server.scheduler`, `server.update`, `server.auto_update`, `server.backup`, and `server.restore`. |
+| `server.d/app.yml` | Example filename for project-specific settings. |
 | `secrets.yml` | Credentials and generated secrets only. |
 
-Both a legacy `server.yml` containing area settings and the drop-in layout are accepted; migration moves the area settings automatically. Drop-ins merge in filename byte order after `server.yml`; `secrets.yml` merges last. Maps merge recursively, while a later scalar or list replaces the earlier value. Configuration files are mode `0600`, and `yaml.d/` is mode `0700`.
+The server does not move settings between `server.yml` and drop-ins. Drop-ins merge in filename byte order after `server.yml`; `secrets.yml` merges last. Maps merge recursively, while a later scalar or list replaces the earlier value. Configuration files are mode `0600`, and `server.d/` is mode `0700`.
 
 ## Web pages and discovery
 
 ### Help and contact pages
 
-The help page uses built-in, localized Countries guidance when `server.pages.help.content` is empty or a language map has no exact or `default` entry. Set it to a Markdown string to replace that content in every language, or provide a language-to-Markdown map. Map lookup uses the resolved request language, then `default`, then built-in guidance; it never selects an arbitrary map entry. The API returns the selected Markdown source. `server.pages.help.mcp` adds project-specific Markdown after the generated MCP connection and tool documentation. Both settings belong in `yaml.d/pages.yml`.
+The help page uses built-in, localized Countries guidance when `server.pages.help.content` is empty or a language map has no exact or `default` entry. Set it to a Markdown string to replace that content in every language, or provide a language-to-Markdown map. Map lookup uses the resolved request language, then `default`, then built-in guidance; it never selects an arbitrary map entry. The API returns the selected Markdown source. `server.pages.help.mcp` adds project-specific Markdown after the generated MCP connection and tool documentation. Both settings belong in `server.d/pages.yml`.
 
-The contact form is enabled by default. It is reached from the security-reporting page and is not linked from the site's general navigation. `server.pages.contact.enabled: false` disables both the form and its form entry in `security.txt`. Contact page settings belong in `yaml.d/pages.yml`:
+The contact form is enabled by default. It is reached from the security-reporting page and is not linked from the site's general navigation. `server.pages.contact.enabled: false` disables both the form and its form entry in `security.txt`. Contact page settings belong in `server.d/pages.yml`:
 
 | YAML key | Default | Purpose |
 |---|---|---|
@@ -206,7 +206,7 @@ The simple CAPTCHA works without JavaScript and does not contact a third party. 
 
 ### Announcements
 
-Announcements are configured under `web.announcements` in `yaml.d/web.yml`. Active notices render as server-side banners in configuration order. Visitors can dismiss a dismissible notice without JavaScript; dismissal is kept in the `dismissed_announcements` cookie and is keyed by the announcement ID.
+Announcements are configured under `web.announcements` in `server.d/web.yml`. Active notices render as server-side banners in configuration order. Visitors can dismiss a dismissible notice without JavaScript; dismissal is kept in the `dismissed_announcements` cookie and is keyed by the announcement ID.
 
 ```yaml
 web:
@@ -226,7 +226,7 @@ Each message requires a unique `id`, non-empty `title` and `message`, and uses `
 
 ### AI discovery (`llms.txt`)
 
-The generated plain-text AI discovery index is always served at `/llms.txt` and `/.well-known/llms.txt`; there is no enable/disable switch. It is generated for each request so absolute URLs match the request origin. Configure these settings in `yaml.d/web.yml`:
+The generated plain-text AI discovery index is always served at `/llms.txt` and `/.well-known/llms.txt`; there is no enable/disable switch. It is generated for each request so absolute URLs match the request origin. Configure these settings in `server.d/web.yml`:
 
 | YAML key | Default | Purpose |
 |---|---|---|
@@ -335,7 +335,7 @@ Branding content entries accept a `format` (`md` by default, `html`, or `txt`) a
 | `web.security.keyservers` | `[]` | OpenPGP keyserver addresses for key publication. |
 | `web.security.publish_pgp_key` | `true` | Publish the configured PGP public key in security.txt. |
 
-`server.cors`, `server.csrf`, and other `server.*` web controls belong in `yaml.d/web.yml`; the `web.*` settings also belong there, except `web.ui.*`, which belongs in `yaml.d/branding.yml`.
+`server.cors`, `server.csrf`, and other `server.*` web controls belong in `server.d/web.yml`; the `web.*` settings also belong there, except `web.ui.*`, which belongs in `server.d/branding.yml`.
 
 The server generates `server.security.encryption_key` into `secrets.yml` for researcher contact details and as the AES-256-GCM fallback for security report bodies when no valid OpenPGP public key exists at `config/security/pgp.pub.asc`. When that key exists, report bodies and maintainer notifications use OpenPGP. Secret values are not written to `server.yml` or returned by APIs.
 
@@ -511,8 +511,8 @@ Each task accepts `enabled` and `schedule`; `retry_on_fail` and `retry_delay` ap
 | `server.logs.access.format` | `apache` | Access-log format (`apache`, `nginx`, `json`, or `custom`). |
 | `server.logs.level` | mode-derived | Application log level; an explicit value overrides the mode default. |
 | `server.cors.allowed_origins` | inferred trusted origins, then `*` | Explicit CORS origin allow-list; credentials are sent only for explicitly listed origins, never with `*`. |
-| `web.ui.theme` | `dark` | Default page theme, configured in `yaml.d/branding.yml`. |
-| `web.ui.accent` | built-in accent | Accent color, configured in `yaml.d/branding.yml`; must be a six-digit hex value. |
+| `web.ui.theme` | `dark` | Default page theme, configured in `server.d/branding.yml`. |
+| `web.ui.accent` | built-in accent | Accent color, configured in `server.d/branding.yml`; must be a six-digit hex value. |
 | `web.headers.clear_site_data.on_token_revocation` | `true` | Send `Clear-Site-Data` when a linked owner token is revoked. |
 | `web.headers.clear_site_data.on_consent_withdrawal` | `true` | Send `Clear-Site-Data` when a visitor withdraws stored preferences or analytics consent. |
 | `web.headers.clear_site_data.execution_contexts` | `false` | Also reload browser execution contexts when a token is revoked. |
@@ -539,7 +539,7 @@ Use `server.tracking.url` for Matomo, Piwik, Open Web Analytics, and Umami. It i
 
 The client reads `cli.yml` under the operating system's user config directory at `apimgr/countries/cli.yml`. It supports `server.primary`, `auth.token`, `defaults.output` (`table`, `plain`, or `json`), `lang`, `display.mode`, `tui.theme`, and `update.auto`/`update.channel`. Config files are restricted to owner access. `--server` and `COUNTRIES_SERVER_PRIMARY` take precedence over the file. The first-run setup can save to a file selected by `--config`; “Set as default server” also saves to the default file.
 
-The server's companion CLI release files are provisioned under `{data_dir}/cli/`. Configure the directory and optional download authentication in `yaml.d/maintenance.yml` (the server never downloads or builds these files):
+The server's companion CLI release files are provisioned under `{data_dir}/cli/`. Configure the directory and optional download authentication in `server.d/maintenance.yml` (the server never downloads or builds these files):
 
 ```yaml
 cli:

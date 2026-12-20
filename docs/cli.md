@@ -110,7 +110,7 @@ countries --maintenance scheduler history TASK_ID
 
 When `BACKUP_FILE` is omitted, `backup test` selects the newest full backup by UTC date in its filename, breaking same-date ties by modification time, and also verifies each present daily and hourly incremental with its base. `restore` selects the newest full backup using the same date and tie-breaking rules. Restore requires typed confirmation before proceeding.
 
-Scheduler commands require the operator token or root. `list`, `show`, and `history` are read-only. `run` executes the task in the maintenance process while taking its shared database lock; `enable` and `disable` write the task's enabled setting to `yaml.d/maintenance.yml` for the running server to apply on its next configuration reload. Runs and task-state changes are audited.
+Scheduler commands require the operator token or root. `list`, `show`, and `history` are read-only. `run` executes the task in the maintenance process while taking its shared database lock; `enable` and `disable` write the task's enabled setting to `server.d/maintenance.yml` for the running server to apply on its next configuration reload. Runs and task-state changes are audited.
 
 `mode` prints the current application mode. `setup` loads the selected server configuration and prints its setup summary.
 
