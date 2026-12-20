@@ -22,7 +22,8 @@ RUN go generate ./src/graphql && mkdir -p /app/binary && CGO_ENABLED=0 GOOS=linu
 # Runtime Stage - Minimal Alpine image.
 FROM alpine:latest
 
-RUN apk add --no-cache \
+RUN apk upgrade --no-cache \
+    && apk add --no-cache \
     git \
     curl \
     bash \
