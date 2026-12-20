@@ -206,3 +206,15 @@ Country-data and public information routes below require no authentication. Owne
 | GraphQL form | `.graphql-query`, `.graphql-result` | none | `[aria-live]`, `:focus-visible` |
 | Preference sharing | `.preference-export` | none | `[aria-invalid]`, `:disabled` |
 | Responsive controls | `.pwa-*`, `.cookie-*`, `.theme-*`, `.theme-form`, `.language-form`, `.theme-preview` | none | `[open]`, `[aria-expanded]`, `:focus-visible` |
+
+### Homepage
+
+- Title: `World Countries Database`.
+- Description: `Browse country data, search by name, and compare representative coordinates.`
+- Badge: label `API is live`, status `ok` while the server is responding.
+- Actions: `search` (`Start Searching`) → `/search` (primary); `api-docs` (`View API Docs`) → `/server/docs/swagger`.
+- Stats: `country-count` (`Countries`), with the live country dataset count as its value.
+- Sections, in order:
+  - `features` (`Explore country data`; `Search, locate, and integrate country information.`): `search` (`Country search`; `Search countries by name, code, region, or capital.`) → `/search`, `coordinates` (`Find by coordinates`; `Find the country nearest to any coordinates.`) → `/coordinates`, and `rest-api` (`REST API`; `Browse and try the REST API.`) → `/server/docs/swagger`.
+  - `quick-start` (`Quick start`; `Use these examples to get started with the Countries API.`): code examples for listing countries, searching countries, and looking up `US`; command URLs use the request's resolved origin and API base path.
+- Each action, stat, section, and item ID is stable and lower-case kebab-case. All visible labels and descriptions use the `homepage.*` locale keys defined by AI.md PART 14.

@@ -8,7 +8,7 @@
 - Never let invalid configuration crash startup or disable security checks.
 
 ## CRITICAL - ALWAYS DO
-- Use `server.yml` as the canonical configuration file and follow the documented `yaml.d/` and `secrets.yml` split.
+- Use `server.yml` as the canonical configuration file and follow the documented `server.d/` and `secrets.yml` split.
 - Normalize and validate paths before use, including containment checks for user-supplied paths.
 - Preserve middleware ordering and the original TCP peer when resolving trusted proxy addresses.
 - Warn and use the documented default for invalid settings.

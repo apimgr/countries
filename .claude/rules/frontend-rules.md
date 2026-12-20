@@ -12,6 +12,7 @@
 - Make every feature usable without JavaScript; JavaScript may enhance the experience.
 - Keep page data and behavior consistent with its public API endpoint.
 - Follow the documented CORS, accessibility, localization, layout, and asset-loading contracts.
+- Register and update the service worker only for installed apps or pages that require it; ordinary browser tabs must remove the app-scoped registration and caches safely.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

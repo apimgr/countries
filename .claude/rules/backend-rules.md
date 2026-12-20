@@ -4,14 +4,15 @@
 
 ## CRITICAL - NEVER DO
 - Never expose secrets, credentials, private paths, stack traces, or internal diagnostics on public surfaces.
-- Never make schema migrations destructive, non-idempotent, or dependent on an operator command.
+- Never make schema changes destructive, non-idempotent, or dependent on an operator command.
 - Never use GeoIP as the sole access-control signal.
 - Never silently weaken authentication or security behavior in debug mode.
 
 ## CRITICAL - ALWAYS DO
 - Return the canonical error contract and log actionable internal context without exposing it to clients.
-- Make migrations additive, idempotent, and automatic at startup.
+- Run database startup changes in order: create tables, add missing columns, migrate data, then create indexes, views, and triggers. Keep each phase idempotent and automatic at startup.
 - Keep public output limited to public-safe operational data; gate detailed diagnostics as specified.
+- Leave Go TLS hybrid `X25519MLKEM768` enabled by default on listeners and outbound clients; never set `CurvePreferences` or `GODEBUG=tlsmlkem=0`.
 - Implement required Tor support and follow the distinct runtime defaults for optional I2P support.
 
 ## KEY DECISIONS

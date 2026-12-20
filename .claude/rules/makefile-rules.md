@@ -9,6 +9,7 @@
 
 ## CRITICAL - ALWAYS DO
 - Keep build, test, and Docker compilation inside the specified containers.
+- Put local build and release outputs under the project-scoped temporary root outside the checkout.
 - Make `make test` run the required analysis, script checks, vulnerability scan, unit tests with coverage, and the basic binary checks through `./tests/run_tests.sh`.
 - Keep local development and CI/CD responsibilities separate.
 
@@ -24,7 +25,7 @@
 | Local target | A Makefile command for developer use, not invoked from CI/CD |
 
 ## QUICK REFERENCE
-Preserve target names, container limits, `binaries/` and `releases/` output paths, and cleanup behavior.
+Preserve target names, container limits, project-scoped temporary output paths, and cleanup behavior.
 
 ---
 For complete details, see AI.md PART 25.
