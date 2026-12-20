@@ -110,6 +110,7 @@ Country-data and public information routes below require no authentication. Owne
 
 | Method | Path | Auth | Purpose and request/response summary |
 |---|---|---|
+| GET | `/api/{api_version}/homepage` | Public | Return the localized homepage data envelope used by `/`; IDEA.md currently leaves homepage sections empty. |
 | GET | `/api/{api_version}/countries` | Public | List countries with pagination and optional search, code, region, currency, and language filters; returns country records and pagination metadata. |
 | GET | `/api/{api_version}/countries/{code}` | Public | Read a country by alpha-2, alpha-3, or numeric code; returns one record or not found. |
 | GET | `/api/{api_version}/countries/search` | Public | Search country names and fields using `q` and optional code, region, currency, or language filters; returns matching records. |
