@@ -3,10 +3,12 @@ package server
 import (
 	"bufio"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -25,6 +27,7 @@ func TestAPIRouteContractMatchesSpecAndRouter(t *testing.T) {
 	templateRoutes := readContractRoutes(t, filepath.Join("..", "..", "AI.md"), false)
 	if !server.config.Server.Healthz.Root.Enabled {
 		delete(templateRoutes, "GET /healthz")
+		delete(templateRoutes, "HEAD /healthz")
 	}
 	projectRoutes := readContractRoutes(t, filepath.Join("..", "..", "IDEA.md"), true)
 	if len(projectRoutes) == 0 {
@@ -50,6 +53,61 @@ func TestAPIRouteContractMatchesSpecAndRouter(t *testing.T) {
 	assertRouteSetsMatch(t, "AI.md + IDEA.md inventory", contract, "router", routerRoutes)
 	assertRouteSetsMatch(t, "router", routerRoutes, "OpenAPI", specRoutes)
 	assertRouteSetsMatch(t, "AI.md + IDEA.md inventory", contract, "OpenAPI", specRoutes)
+}
+
+func TestGETAPIContractRoutesSupportHEAD(t *testing.T) {
+	server := newTestServer(t)
+	routes := readContractRoutes(t, filepath.Join("..", "..", "AI.md"), false)
+	for route := range readContractRoutes(t, filepath.Join("..", "..", "IDEA.md"), true) {
+		routes[route] = struct{}{}
+	}
+	if !server.config.Server.Healthz.Root.Enabled {
+		delete(routes, "GET /healthz")
+		delete(routes, "HEAD /healthz")
+	}
+	paths := make([]string, 0, len(routes))
+	for route := range routes {
+		if strings.HasPrefix(route, "GET ") {
+			path := strings.TrimPrefix(route, "GET ")
+			path = strings.NewReplacer(
+				"{code}", "US",
+				"{filename}", "not-found",
+				"{id}", "00000000-0000-7000-8000-000000000000",
+				"{name}", "csp",
+				"{tracking_id}", "not-found",
+			).Replace(path)
+			paths = append(paths, path)
+		}
+	}
+	sort.Strings(paths)
+	for index, path := range paths {
+		getRequest := httptest.NewRequest(http.MethodGet, path, nil)
+		headRequest := httptest.NewRequest(http.MethodHead, path, nil)
+		getRequest.Header.Set("Accept", "application/json")
+		headRequest.Header.Set("Accept", "application/json")
+		port := index%65535 + 1
+		getRequest.RemoteAddr = "192.0.2." + strconv.Itoa(index%254+1) + ":" + strconv.Itoa(port)
+		headRequest.RemoteAddr = getRequest.RemoteAddr
+
+		getResponse := httptest.NewRecorder()
+		headResponse := httptest.NewRecorder()
+		server.router.ServeHTTP(getResponse, getRequest)
+		server.router.ServeHTTP(headResponse, headRequest)
+		if headResponse.Code != getResponse.Code {
+			t.Errorf("HEAD %s status = %d, GET status = %d", path, headResponse.Code, getResponse.Code)
+		}
+		if headResponse.Body.Len() != 0 {
+			t.Errorf("HEAD %s returned %d body bytes", path, headResponse.Body.Len())
+		}
+		for _, name := range []string{"Allow", "Cache-Control", "Content-Type", "ETag", "Location", "Retry-After", "WWW-Authenticate"} {
+			if got, want := headResponse.Header().Get(name), getResponse.Header().Get(name); got != want {
+				t.Errorf("HEAD %s %s = %q, GET value = %q", path, name, got, want)
+			}
+		}
+		if headResponse.Header().Get("Set-Cookie") != "" {
+			t.Errorf("HEAD %s set a cookie", path)
+		}
+	}
 }
 
 func readContractRoutes(t *testing.T, path string, ideaInventory bool) map[string]struct{} {
@@ -126,6 +184,9 @@ func readContractRoutes(t *testing.T, path string, ideaInventory bool) map[strin
 				for _, routePath := range pathsToAdd {
 					if strings.HasPrefix(routePath, "/api/") || routePath == "/mcp" {
 						routes[method+" "+routePath] = struct{}{}
+						if method == http.MethodGet {
+							routes[http.MethodHead+" "+routePath] = struct{}{}
+						}
 					}
 				}
 			}
@@ -154,6 +215,9 @@ func collectRegisteredRoutes(routes chi.Routes, result map[string]struct{}) erro
 		for _, child := range route.SubRoutes.Routes() {
 			if child.Pattern == "/" && child.Handlers[http.MethodGet] != nil {
 				result[http.MethodGet+" "+api.APIBasePath()] = struct{}{}
+				if child.Handlers[http.MethodHead] != nil {
+					result[http.MethodHead+" "+api.APIBasePath()] = struct{}{}
+				}
 			}
 		}
 	}
@@ -172,6 +236,9 @@ func openAPIRoutes(spec map[string]interface{}) map[string]struct{} {
 			upper := strings.ToUpper(method)
 			if contractMethodRE.MatchString(upper) {
 				result[upper+" "+path] = struct{}{}
+				if upper == http.MethodGet {
+					result[http.MethodHead+" "+path] = struct{}{}
+				}
 			}
 		}
 	}

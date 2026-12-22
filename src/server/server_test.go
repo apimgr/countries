@@ -2306,7 +2306,7 @@ func TestCorsMiddleware(t *testing.T) {
 	if rec.Header().Get("Access-Control-Allow-Origin") != "*" {
 		t.Errorf("Access-Control-Allow-Origin = %q, want *", rec.Header().Get("Access-Control-Allow-Origin"))
 	}
-	if rec.Header().Get("Access-Control-Allow-Methods") != "GET, POST, PUT, PATCH, DELETE, OPTIONS" {
+	if rec.Header().Get("Access-Control-Allow-Methods") != "GET, HEAD, OPTIONS" {
 		t.Errorf("Access-Control-Allow-Methods = %q", rec.Header().Get("Access-Control-Allow-Methods"))
 	}
 	if rec.Header().Get("Access-Control-Max-Age") != "86400" {
@@ -2319,6 +2319,36 @@ func TestCorsMiddleware(t *testing.T) {
 	recGet := doRequest(s, http.MethodGet, "/api/healthz", nil)
 	if recGet.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Errorf("GET without Origin has Access-Control-Allow-Origin = %q, want empty", recGet.Header().Get("Access-Control-Allow-Origin"))
+	}
+}
+
+func TestCORSPreflightUsesMatchedRouteMethodsAndRejectsUnknownPaths(t *testing.T) {
+	server := newTestServer(t)
+
+	request := httptest.NewRequest(http.MethodOptions, "/api/v1/server/reports/csp", nil)
+	request.Header.Set("Origin", "https://client.example")
+	request.Header.Set("Access-Control-Request-Method", http.MethodPost)
+	response := httptest.NewRecorder()
+	server.router.ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("known-route preflight status = %d, want %d", response.Code, http.StatusNoContent)
+	}
+	if got, want := response.Header().Get("Access-Control-Allow-Methods"), "POST, OPTIONS"; got != want {
+		t.Fatalf("known-route preflight methods = %q, want %q", got, want)
+	}
+
+	request = httptest.NewRequest(http.MethodOptions, "/unknown-cors-route", nil)
+	request.Header.Set("Origin", "https://client.example")
+	request.Header.Set("Access-Control-Request-Method", http.MethodGet)
+	response = httptest.NewRecorder()
+	server.router.ServeHTTP(response, request)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("unknown-route preflight status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+	for name := range response.Header() {
+		if strings.HasPrefix(name, "Access-Control-") {
+			t.Errorf("unknown-route preflight set %s = %q", name, response.Header().Get(name))
+		}
 	}
 }
 

@@ -42,10 +42,12 @@ func (s *Server) setHTMLResponseHeaders(w http.ResponseWriter, r *http.Request, 
 			w.Header().Set("Clear-Site-Data", `"cache", "storage"`)
 		}
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name: buildCookieName, Value: stamp, Path: "/", MaxAge: 31536000,
-		Secure: true, SameSite: http.SameSiteLaxMode,
-	})
+	if r.Method != http.MethodHead {
+		http.SetCookie(w, &http.Cookie{
+			Name: buildCookieName, Value: stamp, Path: "/", MaxAge: 31536000,
+			Secure: true, SameSite: http.SameSiteLaxMode,
+		})
+	}
 }
 
 func isTopLevelDocumentNavigation(r *http.Request) bool {

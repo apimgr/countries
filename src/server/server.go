@@ -603,11 +603,13 @@ func renderFallbackError(w http.ResponseWriter, r *http.Request, status int) {
 }
 
 func (s *Server) setupRoutes() {
-	r := s.router
+	r := withHeadRoutes(s.router)
+	r.Use(requestIDMiddleware)
+	r.Use(requestLogMiddleware(s))
+	r.Use(headResponseMiddleware)
 	r.Use(s.recoverMiddleware)
 	r.Use(s.startupMaintenanceMiddleware)
 	r.Use(URLNormalizeMiddleware)
-	r.Use(requestIDMiddleware)
 	r.Use(s.PathSecurityMiddleware)
 	r.Use(s.securityHeadersMiddleware)
 	r.Use(s.serverTimingMiddleware)
@@ -624,7 +626,6 @@ func (s *Server) setupRoutes() {
 	// Middleware
 	r.Use(s.trustedProxyMiddleware)
 	r.Use(s.debugMiddleware)
-	r.Use(requestLogMiddleware(s))
 	r.Use(s.corsMiddleware)
 	r.Use(s.allowlistMiddleware)
 	r.Use(s.blocklistMiddleware)
@@ -696,7 +697,7 @@ func (s *Server) setupRoutes() {
 			"css/swagger-theme.css": swagger.CSSVariables,
 			"css/graphql-theme.css": graphqlapi.CSSVariables,
 		}
-		r.Handle("/static/*", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Get("/static/*", func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, "/static/css/notifications.css") {
 				webui := s.config.Server.Notifications.WebUI
 				w.Header().Set("Content-Type", "text/css; charset=utf-8")
@@ -729,7 +730,7 @@ func (s *Server) setupRoutes() {
 				return
 			}
 			fileServer.ServeHTTP(w, r)
-		}))
+		})
 	}
 
 	// Web UI
@@ -743,16 +744,17 @@ func (s *Server) setupRoutes() {
 	r.Get("/sw.js", s.handleServiceWorker)
 	r.Get("/robots.txt", s.handleRobots)
 	r.Get("/sitemap.xml", s.handleSitemap)
-	r.Handle("/.well-known/security.txt", http.HandlerFunc(s.handleSecurity))
-	r.Handle("/.well-known/pgp-key.asc", http.HandlerFunc(s.handlePGPPublicKey))
+	r.Get("/.well-known/security.txt", s.handleSecurity)
+	r.Get("/.well-known/pgp-key.asc", s.handlePGPPublicKey)
 	r.Get("/llms.txt", s.handleLLMS)
 	r.Get("/.well-known/llms.txt", s.handleLLMS)
 	r.Get("/server/tracking.js", s.handleTrackingScript)
 
 	// API handlers are mounted on both the public router and a private in-process router.
 	s.apiHandlers = chi.NewRouter()
+	s.apiHandlers.Use(headResponseMiddleware)
 	r.Route(api.APIBasePath(), s.registerAPIRoutes)
-	s.apiHandlers.Route(api.APIBasePath(), s.registerAPIRoutes)
+	withHeadRoutes(s.apiHandlers).Route(api.APIBasePath(), s.registerAPIRoutes)
 
 	// Stable discovery aliases serve the same handlers directly.
 	r.Get("/api/healthz", s.handleHealthAPI)
@@ -913,7 +915,8 @@ func (s *Server) cacheHealthStatus() string {
 }
 
 func (s *Server) registerDebugRoutes(router chi.Router, prefix string) {
-	debugRouter := chi.NewRouter()
+	router = withHeadRoutes(router)
+	debugRouter := withHeadRoutes(chi.NewRouter())
 	debugProtected := debugRouter.With(s.requireDebugOperator)
 	if s.config.Server.Debug.Pprof {
 		debugProtected.Handle("/pprof", http.HandlerFunc(pprof.Index))
@@ -981,6 +984,7 @@ func (s *Server) requireDebugOperator(next http.Handler) http.Handler {
 }
 
 func (s *Server) registerAPIRoutes(r chi.Router) {
+	r = withHeadRoutes(r)
 	r.Get("/", s.handleAutodiscover)
 	r.Get("/homepage", s.handleHomepageAPI)
 	r.Get("/cli/binaries/{filename}", s.handleCLIBinary)
@@ -1515,6 +1519,16 @@ func (s *Server) RecordScheduledTaskEnd(task string, duration time.Duration, err
 
 func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		methods := s.registeredRouteMethods(r.URL.Path)
+		preflight := r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != ""
+		if len(methods) == 0 {
+			if preflight {
+				http.NotFound(w, r)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
 		origins, wildcard, disabled := s.resolveCORSOrigins(r)
 		origin := normalizeCORSOrigin(r.Header.Get("Origin"))
 		matched := !disabled && origin != "" && (wildcard || containsOrigin(origins, origin))
@@ -1525,13 +1539,12 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Add("Vary", "Origin")
 			}
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", strings.Join(methods, ", "))
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Accept, X-Requested-With, Authorization, X-CSRF-Token, X-XSRF-Token, MCP-Protocol-Version, Mcp-Method, Mcp-Name")
 			if !wildcard && s.config.Server.CORS.AllowCredentials {
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
 			}
 		}
-		preflight := r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != ""
 		if preflight {
 			if matched && s.config.Server.CORS.MaxAge > 0 {
 				w.Header().Set("Access-Control-Max-Age", strconv.Itoa(s.config.Server.CORS.MaxAge))
@@ -1541,6 +1554,21 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) registeredRouteMethods(path string) []string {
+	methods := []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
+	registered := make([]string, 0, len(methods)+1)
+	for _, method := range methods {
+		context := chi.NewRouteContext()
+		if s.router.Match(context, method, path) {
+			registered = append(registered, method)
+		}
+	}
+	if len(registered) == 0 {
+		return nil
+	}
+	return append(registered, http.MethodOptions)
 }
 
 func (s *Server) resolveCORSOrigins(r *http.Request) (map[string]struct{}, bool, bool) {

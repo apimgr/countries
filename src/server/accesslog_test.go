@@ -269,3 +269,28 @@ func TestSuccessfulHealthRequestIsSuppressedFromLogFiles(t *testing.T) {
 		t.Fatalf("successful health request console output = %q, want empty", console.String())
 	}
 }
+
+func TestCanonicalRedirectIncludesRequestIDAndAccessLog(t *testing.T) {
+	directory := testutil.TempDir(t)
+	server := newTestServer(t)
+	server.SetAuditLogDir(directory)
+	var console bytes.Buffer
+	previousOutput := log.Writer()
+	log.SetOutput(&console)
+	t.Cleanup(func() { log.SetOutput(previousOutput) })
+
+	request := httptest.NewRequest(http.MethodGet, "/server/about/", nil)
+	request.RemoteAddr = "192.0.2.11:1234"
+	response := httptest.NewRecorder()
+	server.router.ServeHTTP(response, request)
+
+	if response.Code != http.StatusMovedPermanently {
+		t.Fatalf("canonical redirect status = %d, want %d", response.Code, http.StatusMovedPermanently)
+	}
+	if !validUUIDv4(response.Header().Get("X-Request-ID")) {
+		t.Fatalf("canonical redirect X-Request-ID = %q, want a UUIDv4", response.Header().Get("X-Request-ID"))
+	}
+	if _, err := os.Stat(filepath.Join(directory, "access.log")); err != nil {
+		t.Fatalf("canonical redirect access log: %v", err)
+	}
+}

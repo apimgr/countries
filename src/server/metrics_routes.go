@@ -30,8 +30,12 @@ func RegisterMetricsRoutes(router chi.Router, cfg config.MetricsConfig, collecto
 	}))
 
 	mount := func(prefix string) {
-		router.Method(http.MethodGet, prefix, prometheusHandler)
-		router.Method(http.MethodGet, prefix+"/{service}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		registerReadRoute := func(path string, handler http.Handler) {
+			router.Method(http.MethodGet, path, handler)
+			router.Method(http.MethodHead, path, handler)
+		}
+		registerReadRoute(prefix, prometheusHandler)
+		registerReadRoute(prefix+"/{service}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch chi.URLParam(r, "service") {
 			case "prometheus":
 				prometheusHandler.ServeHTTP(w, r)
@@ -43,9 +47,9 @@ func RegisterMetricsRoutes(router chi.Router, cfg config.MetricsConfig, collecto
 				http.NotFound(w, r)
 			}
 		}))
-		router.Method(http.MethodGet, prefix+"/prometheus", prometheusHandler)
-		router.Method(http.MethodGet, prefix+"/grafana", grafanaHandler)
-		router.Method(http.MethodGet, prefix+"/loki", lokiHandler)
+		registerReadRoute(prefix+"/prometheus", prometheusHandler)
+		registerReadRoute(prefix+"/grafana", grafanaHandler)
+		registerReadRoute(prefix+"/loki", lokiHandler)
 	}
 	mount("/server/metrics")
 	mount(api.APIPath("server/metrics"))

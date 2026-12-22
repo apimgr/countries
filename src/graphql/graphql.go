@@ -47,13 +47,13 @@ func (h *Handler) SetAPIReader(reader APIReader) {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost && r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet+", "+http.MethodPost)
+	if r.Method != http.MethodPost && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead+", "+http.MethodPost)
 		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed")
 		return
 	}
 	var input request
-	if r.Method == http.MethodGet {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		query := r.URL.Query()
 		input.Query = query.Get("query")
 		input.OperationName = query.Get("operationName")
@@ -90,7 +90,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if strings.TrimSpace(input.Query) == "" {
-		if r.Method == http.MethodGet {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
 			if _, err := io.WriteString(w, "GraphQL usage: provide a read-only query with the query parameter.\n"); err != nil {
@@ -105,7 +105,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "GraphQL query exceeds the request limit")
 		return
 	}
-	if r.Method == http.MethodGet && len(r.URL.RawQuery) > maxRequestBytes {
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && len(r.URL.RawQuery) > maxRequestBytes {
 		writeError(w, http.StatusRequestURITooLong, "REQUEST_TOO_LARGE", "GraphQL query exceeds the request limit")
 		return
 	}

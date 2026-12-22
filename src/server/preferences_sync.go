@@ -113,7 +113,9 @@ func (s *Server) applyPreferenceImport(w http.ResponseWriter, r *http.Request, v
 				ignored = append(ignored, key)
 				continue
 			}
-			http.SetCookie(w, &http.Cookie{Name: "theme", Value: value, Path: "/", MaxAge: 31536000, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode})
+			if r.Method != http.MethodHead {
+				http.SetCookie(w, &http.Cookie{Name: "theme", Value: value, Path: "/", MaxAge: 31536000, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode})
+			}
 			applied = append(applied, key)
 		case "lang":
 			var valid bool
@@ -126,7 +128,9 @@ func (s *Server) applyPreferenceImport(w http.ResponseWriter, r *http.Request, v
 				ignored = append(ignored, key)
 				continue
 			}
-			http.SetCookie(w, &http.Cookie{Name: "lang", Value: value, Path: "/", MaxAge: 31536000, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode})
+			if r.Method != http.MethodHead {
+				http.SetCookie(w, &http.Cookie{Name: "lang", Value: value, Path: "/", MaxAge: 31536000, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode})
+			}
 			applied = append(applied, key)
 		default:
 			ignored = append(ignored, key)

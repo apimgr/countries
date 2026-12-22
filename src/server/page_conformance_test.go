@@ -157,7 +157,7 @@ func assertPreferenceAndHelpRoutesAreRegisteredOrActions(t *testing.T, server *S
 		if !strings.HasPrefix(route, "/server/preferences/") && !strings.HasPrefix(route, "/server/help/") {
 			return nil
 		}
-		if registered[route] || method == http.MethodPost || route == "/server/preferences/sync/import" && method == http.MethodGet {
+		if registered[route] || method == http.MethodPost || route == "/server/preferences/sync/import" && (method == http.MethodGet || method == http.MethodHead) {
 			return nil
 		}
 		t.Errorf("unregistered preferences/help route %s %s is not a POST action", method, route)

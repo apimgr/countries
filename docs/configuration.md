@@ -335,6 +335,8 @@ Branding content entries accept a `format` (`md` by default, `html`, or `txt`) a
 | `web.security.keyservers` | `[]` | OpenPGP keyserver addresses for key publication. |
 | `web.security.publish_pgp_key` | `true` | Publish the configured PGP public key in security.txt. |
 
+CORS preflights advertise only the methods registered for the requested route, plus `OPTIONS`. A preflight to an unknown path returns `404` without CORS headers.
+
 `server.cors`, `server.csrf`, and other `server.*` web controls belong in `server.d/web.yml`; the `web.*` settings also belong there, except `web.ui.*`, which belongs in `server.d/branding.yml`.
 
 The server generates `server.security.encryption_key` into `secrets.yml` for researcher contact details and as the AES-256-GCM fallback for security report bodies when no valid OpenPGP public key exists at `config/security/pgp.pub.asc`. When that key exists, report bodies and maintainer notifications use OpenPGP. Secret values are not written to `server.yml` or returned by APIs.

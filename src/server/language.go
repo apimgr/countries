@@ -86,7 +86,9 @@ func csrfToken(w http.ResponseWriter, r *http.Request, secure bool) string {
 		return ""
 	}
 	token := base64.RawURLEncoding.EncodeToString(value)
-	http.SetCookie(w, &http.Cookie{Name: "csrf_token", Value: token, Path: "/", SameSite: http.SameSiteStrictMode, Secure: secure, HttpOnly: false})
+	if r.Method != http.MethodHead {
+		http.SetCookie(w, &http.Cookie{Name: "csrf_token", Value: token, Path: "/", SameSite: http.SameSiteStrictMode, Secure: secure, HttpOnly: false})
+	}
 	return token
 }
 
@@ -113,7 +115,7 @@ func (s *Server) languageForRequest(w http.ResponseWriter, r *http.Request) stri
 		if !i18n.IsSupported(lang) {
 			return "en"
 		}
-		if s.preferencesConsentAccepted(r) && requestPrivacySignal(r) == "" {
+		if r.Method != http.MethodHead && s.preferencesConsentAccepted(r) && requestPrivacySignal(r) == "" {
 			http.SetCookie(w, &http.Cookie{
 				Name: "lang", Value: lang, Path: "/", MaxAge: 365 * 24 * 60 * 60,
 				Secure: r.TLS != nil || (s.isTrustedPeer(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")), SameSite: http.SameSiteLaxMode,
