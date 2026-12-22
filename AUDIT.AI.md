@@ -26,3 +26,4 @@ Started: 2026-12-22
 ## Completed
 - Backup manifest now writes and verifies only the canonical `sha256` index digest.
 - SMTP runtime auto-detection stays in memory and SMTP init-only variables seed only first-run configuration.
+- Security-data storage is fixed to `{data_dir}/security`; the non-spec `data.security_dir` setting was removed.

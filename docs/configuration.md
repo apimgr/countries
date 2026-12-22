@@ -21,10 +21,8 @@ The server loads `server.yml`, ordered `server.d/*.yml` and `server.d/*.yaml` dr
 | `db.driver` | `sqlite` | Database driver (`sqlite` or remote `libsql`/Turso). |
 | `db.url` | `{data_dir}/db/server.db` | SQLite database file path or remote libsql URL. `DATABASE_DIR` overrides the default SQLite directory. |
 | `db.pool.{max_open,max_idle,max_lifetime,max_idle_time}` | `25`, `5`, `5m`, `1m` | Connection-pool limits and connection lifetimes for the active database driver. |
-| `db.cache.enabled` | `false` | Enable the separate SQLite read replica when using remote libSQL/Turso. |
 | `db.cache.path` | `{data_dir}/db/cache.db` | SQLite replica path. It contains derived data and is never included in backups. |
 | `db.cache.sync_interval` | `30s` | Interval between background replica synchronizations. |
-| `db.cache.offline_mode` | `true` | Permit eligible reads from a fresh cache while the remote database is unavailable; writes still fail. |
 | `db.cache.max_age` | `1h` | Maximum cache age for serving offline reads. |
 | `token.max_linked` | `25` | Maximum active linked tokens per owner. |
 | `token.cookie_max_age` | `1y` | Sliding lifetime of the primary owner token cookie. |
@@ -34,13 +32,13 @@ The server loads `server.yml`, ordered `server.d/*.yml` and `server.d/*.yaml` dr
 | `update.defer_days` | `0` | Scheduled stable/beta update notices ignore releases newer than this many days; devel ignores the setting. Manual update commands are never deferred. |
 | `update.cli_min_version` | empty | Minimum companion CLI version. The server returns this value through autodiscovery; a CLI below it refuses further API requests and prints the update command. |
 | `proxy.additional` | `[]` | Additional trusted proxy IPs, CIDRs, or domain names. |
-| `server.contact.dpo.name` | empty | Optional public name shown on `/server/dpo`. |
-| `server.contact.dpo.email` | empty | Optional DPO email shown on `/server/dpo`; falls back to `server.contact.general.email`. |
-| `server.contact.general.email` | empty | General public contact email used as the DPO fallback. |
-| `server.contact.abuse.email` | empty | Public recipient for abuse and DMCA reports; falls back to general, then admin. |
-| `server.contact.admin.email` | empty | Private fallback recipient for report delivery. It is never shown on the report chooser. |
-| `server.contact.security.email` | empty | Private recipient for deployment security reports. |
-| `server.contact.{admin,security,abuse,general}.webhooks.{transport}` | empty | Role-specific HTTPS webhook destinations for operational events and report summaries. Supported transports are Telegram, Discord, Slack, Mattermost, Pushover, Gotify, and generic JSON. Empty role transports fall back through the same role chain as email. Each configured destination has a generated signing secret in `secrets.yml`; webhook messages never contain report bodies or sender contact details. Failed deliveries retry at 1m, 5m, 15m, 1h, 6h, and 24h, then are dropped and rate-limited in logs. |
+| `contact.dpo.name` | empty | Optional public name shown on `/server/dpo`. |
+| `contact.dpo.email` | empty | Optional DPO email shown on `/server/dpo`; falls back to `contact.general.email`. |
+| `contact.general.email` | empty | General public contact email used as the DPO fallback. |
+| `contact.abuse.email` | empty | Public recipient for abuse and DMCA reports; falls back to general, then admin. |
+| `contact.admin.email` | empty | Private fallback recipient for report delivery. It is never shown on the report chooser. |
+| `contact.security.email` | empty | Private recipient for deployment security reports. |
+| `contact.{admin,security,abuse,general}.webhooks_{transport}` | empty | Role-specific HTTPS webhook destinations for operational events and report summaries. Supported transports are Telegram, Discord, Slack, Mattermost, Pushover, Gotify, and generic JSON. Empty role transports fall back through the same role chain as email. Each configured destination has a generated signing secret in `secrets.yml`; webhook messages never contain report bodies or sender contact details. Failed deliveries retry at 1m, 5m, 15m, 1h, 6h, and 24h, then are dropped and rate-limited in logs. |
 | `notify.database_error.enabled` | `true` | Enable email alerts for sustained database probe failures; the connection check still runs when alerts are disabled. |
 | `notify.database_error.failures` | `3` | Consecutive failed probes before the first alert. |
 | `notify.database_error.check_interval` | `1m` | Database connection probe interval. |
@@ -69,12 +67,12 @@ The server loads `server.yml`, ordered `server.d/*.yml` and `server.d/*.yaml` dr
 | `page.contact.antispam.review_max_seconds` | `900` | Review token lifetime. |
 | `page.contact.antispam.duplicate_window_hours` | `24` | Window for dropping duplicate messages from the same email. |
 | `notify.email.smtp_host` | autodetected | SMTP host; when empty, each startup probes for a relay and keeps the detected address in memory only. `SMTP_HOST` seeds the initial configuration. |
-| `notify.email.smtp_port` | `587` | SMTP port; `SMTP_PORT` overrides it. |
-| `notify.email.smtp_username` | empty | SMTP authentication username; `SMTP_USERNAME` overrides it. |
-| `notify.email.smtp_password` | empty | SMTP authentication password; `SMTP_PASSWORD` overrides it and the value is stored only in `secrets.yml`. |
-| `notify.email.smtp_tls` | `auto` | SMTP TLS mode: `auto`, `starttls`, `tls`, or `none`; `SMTP_TLS` overrides it. |
-| `notify.email.from_name` | app title | Sender display name; `SMTP_FROM_NAME` overrides it. |
-| `notify.email.from_email` | `no-reply@{fqdn}` | Sender address; `SMTP_FROM_EMAIL` overrides it. |
+| `notify.email.smtp_port` | `587` | SMTP port; `SMTP_PORT` seeds first-run configuration only. |
+| `notify.email.smtp_username` | empty | SMTP authentication username; `SMTP_USERNAME` seeds first-run configuration only. |
+| `notify.email.smtp_password` | empty | SMTP authentication password; `SMTP_PASSWORD` seeds first-run configuration only and the value is stored only in `secrets.yml`. |
+| `notify.email.smtp_tls` | `auto` | SMTP TLS mode: `auto`, `starttls`, `tls`, or `none`; `SMTP_TLS` seeds first-run configuration only. |
+| `notify.email.from_name` | app title | Sender display name; `SMTP_FROM_NAME` seeds first-run configuration only. |
+| `notify.email.from_email` | `no-reply@{fqdn}` | Sender address; `SMTP_FROM_EMAIL` seeds first-run configuration only. |
 
 ### Node, TLS, cache, and request settings
 
@@ -83,7 +81,7 @@ The server loads `server.yml`, ordered `server.d/*.yml` and `server.d/*.yaml` dr
 | `server.api_version` | `v1` | API version path segment. |
 | `server.baseurl` | `/` | URL path prefix for all routes; trusted proxy prefix headers take precedence. |
 | `server.daemonize` | `false` | Detach from the terminal at startup. |
-| `server.pidfile` | `true` | Write the server PID file; `--pid FILE` selects its path. Native system mode defaults to `/var/run/apimgr/countries/countries.pid`, user mode to `{data_dir}/countries.pid`, and application containers and Windows skip it. Incus/LXC system containers running systemd or OpenRC use native system mode. Stale or corrupt files are removed at startup, and the PID file is removed at shutdown. |
+| `server.pid` | `true` | Write the server PID file; `--pid FILE` selects its path. Native system mode defaults to `/var/run/apimgr/countries/countries.pid`, user mode to `{data_dir}/countries.pid`, and application containers and Windows skip it. Incus/LXC system containers running systemd or OpenRC use native system mode. Stale or corrupt files are removed at startup, and the PID file is removed at shutdown. |
 | `ssl.enabled` | `false` | Enable TLS for the configured listener. |
 | `ssl.cert` | empty | Optional manual certificate path; otherwise use certificate auto-detection. |
 | `ssl.key` | empty | Optional manual private-key path; otherwise use certificate auto-detection. |
@@ -94,33 +92,33 @@ The server loads `server.yml`, ordered `server.d/*.yml` and `server.d/*.yaml` dr
 | `ssl.letsencrypt.staging` | `false` | Use the ACME staging service. |
 | `ssl.letsencrypt.dns_provider` | empty | lego DNS provider name when using DNS-01. |
 | `ssl.letsencrypt.dns_credentials` | `{}` | Flat map of lego provider environment-variable names to secret values; stored encrypted in `secrets.yml`. |
-| `server.cache.type` | `memory` | Cache backend: `none`, `memory`, `valkey`, or `redis`. |
-| `server.cache.url` | empty | Full Valkey/Redis connection URL; takes precedence over separate connection fields. |
-| `server.cache.host` | Loopback address | Cache host when no URL is configured. |
-| `server.cache.port` | `6379` | Cache port when no URL is configured. |
-| `server.cache.username` | empty | Optional Redis ACL username. |
-| `server.cache.password` | empty | Cache password; secret values belong in `secrets.yml`. |
-| `server.cache.db` | `0` | Cache database number. |
-| `server.cache.tls` | `false` | Request TLS for field-based cache connections. |
-| `server.cache.tls_skip_verify` | `true` | Skip certificate verification when TLS is enabled. |
-| `server.cache.tls_ca` | empty | Private CA filename under `{config_dir}/ssl/`. |
-| `server.cache.tls_cert` | empty | Client certificate filename under `{config_dir}/ssl/`. |
-| `server.cache.tls_key` | empty | Client private-key filename under `{config_dir}/ssl/`. |
-| `server.cache.pool_size` | `10` | Connection-pool size. |
-| `server.cache.min_idle` | `2` | Minimum idle cache connections. |
-| `server.cache.timeout` | `5s` | Cache operation timeout. |
-| `server.cache.prefix` | `{project_name}:` | Prefix for cache keys. |
-| `server.cache.ttl` | `1h` | Default cache entry lifetime. |
-| `server.limits.max_body_size` | `10MB` | Maximum HTTP request body size. |
-| `server.limits.read_timeout` | `30s` | HTTP read timeout. |
-| `server.limits.write_timeout` | `30s` | HTTP write timeout. |
-| `server.limits.idle_timeout` | `120s` | HTTP idle-connection timeout. |
-| `server.compression.enabled` | `true` | Enable compressed responses. |
-| `server.compression.level` | `5` | Compression level, from 1 through 9. |
-| `server.compression.types` | HTML, CSS, JavaScript, JSON, XML | MIME types eligible for compression. |
+| `cache.type` | `memory` | Cache backend: `none`, `memory`, `valkey`, or `redis`. |
+| `cache.url` | empty | Full Valkey/Redis connection URL; takes precedence over separate connection fields. |
+| `cache.host` | Loopback address | Cache host when no URL is configured. |
+| `cache.port` | `6379` | Cache port when no URL is configured. |
+| `cache.username` | empty | Optional Redis ACL username. |
+| `cache.password` | empty | Cache password; secret values belong in `secrets.yml`. |
+| `cache.db` | `0` | Cache database number. |
+| `cache.tls` | `false` | Request TLS for field-based cache connections. |
+| `cache.tls_skip_verify` | `true` | Skip certificate verification when TLS is enabled. |
+| `cache.tls_ca` | empty | Private CA filename under `{config_dir}/ssl/`. |
+| `cache.tls_cert` | empty | Client certificate filename under `{config_dir}/ssl/`. |
+| `cache.tls_key` | empty | Client private-key filename under `{config_dir}/ssl/`. |
+| `cache.pool_size` | `10` | Connection-pool size. |
+| `cache.min_idle` | `2` | Minimum idle cache connections. |
+| `cache.timeout` | `5s` | Cache operation timeout. |
+| `cache.prefix` | `{project_name}:` | Prefix for cache keys. |
+| `cache.ttl` | `1h` | Default cache entry lifetime. |
+| `limit.max_body_size` | `10MB` | Maximum HTTP request body size. |
+| `limit.read_timeout` | `30s` | HTTP read timeout. |
+| `limit.write_timeout` | `30s` | HTTP write timeout. |
+| `limit.idle_timeout` | `120s` | HTTP idle-connection timeout. |
+| `compression.enabled` | `true` | Enable compressed responses. |
+| `compression.level` | `5` | Compression level, from 1 through 9. |
+| `compression.types` | HTML, CSS, JavaScript, JSON, XML | MIME types eligible for compression. |
 | `proxy.additional` | `[]` | Additional trusted proxy IPs, CIDRs, or DNS names. Private and loopback ranges are trusted by default. |
 | `proxy.client_ip_header` | `auto` | Select automatic or pinned client-IP header detection. |
-| `server.healthz.root.enabled` | `false` | Add `/healthz` as an alias to `/server/healthz`. |
+| `healthz.root.enabled` | `false` | Add `/healthz` as an alias to `/server/healthz`. |
 | `i18n.default_language` | `en` | Language used where no request language applies. |
 | `i18n.available_languages` | All embedded locales (`en`, `es`, `fr`, `de`, `it`, `ar`, `zh`, `ja`) | Languages available for server-rendered pages and notifications; operators may narrow the list but cannot remove any of the six required minimum languages. |
 
@@ -168,17 +166,17 @@ Tor data/configuration and I2P config/data directories are derived from the stan
 |---|---|
 | `server.yml` | Base configuration; any supported setting may be placed here. |
 | `server.d/branding.yml` | `branding`, `seo`, `web.ui.theme`, and `web.ui.accent`. |
-| `server.d/web.yml` | `web.*` except `web.ui`, plus `web.cors`, `web.csrf`, `server.url_detection`, `server.compression`, `server.healthz`, and `i18n`. |
+| `server.d/web.yml` | `web.*` except `web.ui`, plus `web.cors`, `web.csrf`, `url_detection`, `compression`, `healthz`, and `i18n`. |
 | `server.d/pages.yml` | `page`. |
-| `server.d/contact.yml` | `server.contact`. |
+| `server.d/contact.yml` | `contact`. |
 | `server.d/privacy.yml` | `privacy`, `compliance`, and `tracking`. |
-| `server.d/security.yml` | `security`, `limit`, `geoip`, `server.limits`, `token`, and `data.*`. |
+| `server.d/security.yml` | `security`, `limit`, `geoip`, `token`, and `data.*`. |
 | `server.d/logs.yml` | `log`. |
 | `server.d/metrics.yml` | `metrics`. |
 | `server.d/notifications.yml` | `notify`. |
-| `server.d/tor.yml` | `tor` and top-level `tor`. |
+| `server.d/tor.yml` | `tor`. |
 | `server.d/i2p.yml` | `i2p`. |
-| `server.d/maintenance.yml` | `maintenance`, `scheduler`, `update`, `server.auto_update`, `backup`, and `restore`. |
+| `server.d/maintenance.yml` | `maintenance`, `scheduler`, `update`, `backup`, and `restore`. |
 | `server.d/app.yml` | Example filename for project-specific settings. |
 | `secrets.yml` | Credentials and generated secrets only. |
 
@@ -337,17 +335,16 @@ Branding content entries accept a `format` (`md` by default, `html`, or `txt`) a
 
 CORS preflights advertise only the methods registered for the requested route, plus `OPTIONS`. A preflight to an unknown path returns `404` without CORS headers.
 
-`web.cors`, `web.csrf`, and other `server.*` web controls belong in `server.d/web.yml`; the `web.*` settings also belong there, except `web.ui.*`, which belongs in `server.d/branding.yml`.
+`web.cors`, `web.csrf`, and the other top-level web controls belong in `server.d/web.yml`; `web.ui.*` belongs in `server.d/branding.yml`.
 
 The server generates `security.encryption_key` into `secrets.yml` for researcher contact details and as the AES-256-GCM fallback for security report bodies when no valid OpenPGP public key exists at `config/security/pgp.pub.asc`. When that key exists, report bodies and maintainer notifications use OpenPGP. Secret values are not written to `server.yml` or returned by APIs.
 
 ## External security data
 
-The server stores downloaded blocklists and vulnerability data under `data.security_dir`, which defaults to `{data_dir}/security`. Downloads that fail leave the last valid copy in place and do not prevent startup.
+The server stores downloaded blocklists and vulnerability data under `{data_dir}/security`. This path is fixed by the specification and has no configuration key. Downloads that fail leave the last valid copy in place and do not prevent startup.
 
 | YAML key | Default | Purpose |
 |---|---|---|
-| `data.security_dir` | `{data_dir}/security` | Root directory for blocklists, NVD, and optional Trivy data. |
 | `data.cve.source` | NVD 2.0 API | HTTPS NVD endpoint. |
 | `data.cve.filter_by_cpe` | `false` | Kept unfiltered because this project has no verified dependency-to-CPE mapping. |
 | `data.trivy.enabled` | `false` | Enable the Trivy OCI database pull as part of `cve_update`. |
@@ -355,7 +352,6 @@ The server stores downloaded blocklists and vulnerability data under `data.secur
 | `security.blocklists.enabled` | `true` | Enables configured extra sources. The built-in FireHOL IP list remains active. |
 | `security.blocklists.extra_sources[]` | `[]` | Additional HTTPS IP or domain lists with a unique lowercase ID. |
 | `security.reports.retention_days` | `365` | Days after closure before a security report is removed by `security_cleanup`; open reports are retained. |
-| `geoip.enabled` | `true` | Enable GeoIP lookups; missing data fails open and does not block requests. |
 | `geoip.deny_countries` | `[]` | ISO 3166-1 alpha-2 country codes to block. |
 | `geoip.allow_countries` | `[]` | ISO 3166-1 alpha-2 country codes to allow exclusively; takes precedence if both lists are set. |
 | `geoip.presets` | `{}` | Named operator-authored country lists for reuse. |
@@ -384,7 +380,7 @@ Scheduled full and incremental backups run daily at 02:00; hourly incrementals a
 
 ## Scheduler settings
 
-The built-in scheduler is always running and has no global enable/disable setting. Each task below is configured under `scheduler.tasks`; the scheduler timezone and catch-up window are configured under `scheduler`.
+The built-in scheduler is always running and has no global enable/disable setting. Each task is configured directly under `scheduler.{id}`; the scheduler timezone and catch-up window are configured under `scheduler`.
 
 | YAML key | Default | Purpose |
 |---|---|---|
@@ -425,7 +421,7 @@ The built-in scheduler is always running and has no global enable/disable settin
 | `scheduler.i2p_health.schedule` | `@every 10m` | Check the I2P provider when I2P is enabled. |
 | `scheduler.i2p_health.enabled` | `true` | Registered only when I2P is enabled; otherwise it does not run. |
 
-Each task accepts `enabled` and `schedule`; `retry_on_fail` and `retry_delay` apply to tasks that support retries. The scheduler forces required tasks to remain enabled. GeoIP, blocklist, CVE, update-check, daily/hourly backup, and disk-check tasks can be disabled. Tor and I2P checks are registered only when their respective features are active. Backup retention is configured under `backup.retention.*`, documented in [Backup and restore](#backup-and-restore).
+Each task accepts `enabled`, `schedule`, `retry_on_fail`, `retry_delay`, and `timeout` (default `1h`). The scheduler forces required tasks to remain enabled. GeoIP, blocklist, CVE, update-check, daily/hourly backup, and disk-check tasks can be disabled. Tor and I2P checks are registered only when their respective features are active. Backup retention is configured under `backup.retention.*`, documented in [Backup and restore](#backup-and-restore).
 
 ## Privacy, tracking, and web settings
 
@@ -434,16 +430,18 @@ Each task accepts `enabled` and `schedule`; `retry_on_fail` and `retry_delay` ap
 | `privacy.data.sold` | `false` | Controls sold/not-sold privacy text and availability of the CCPA opt-out control. |
 | `privacy.data.stored_on_server` | configured default | States whether user data is stored on the deployment. |
 | `privacy.data.sharing[]` | project defaults | Conditions, purposes, and data categories for sharing. |
+| `privacy.consent.show_until_acknowledged` | `true` | Keep the banner visible until the visitor acts. |
 | `privacy.consent.message` | configured default | Consent banner message when data is not sold. |
 | `privacy.consent.message_if_sold` | configured default | Consent banner message when data is sold. |
-| `privacy.consent.policy.url` | configured default | Privacy-policy link URL. |
-| `privacy.consent.policy.text` | configured default | Privacy-policy link label. |
-| `privacy.consent.buttons.decline` | configured default | Decline button label. |
-| `privacy.consent.buttons.accept` | configured default | Accept button label. |
+| `privacy.consent.policy_url` | configured default | Privacy-policy link URL. |
+| `privacy.consent.policy_text` | configured default | Privacy-policy link label. |
+| `privacy.consent.policy_version` | `1` | Version recorded with each consent event. |
+| `privacy.consent.buttons_decline` | configured default | Decline button label. |
+| `privacy.consent.buttons_accept` | configured default | Accept button label. |
+| `privacy.consent.show_preferences` | `true` | Show the Manage Preferences link. |
 | `privacy.consent.preferences_text` | configured default | Preferences control label. |
-| `privacy.cookies.essential` | configured default | Essential-cookie description and enabled state. |
-| `privacy.cookies.preferences` | configured default | Preferences-cookie description and whether its consent control is offered. When disabled, the control is hidden, submitted choices are ignored, existing stored consent is retained, and preference cookies are treated as off. |
-| `privacy.cookies.analytics` | configured default | Analytics-cookie description and whether its consent control is offered. When disabled, the control is hidden, submitted choices are ignored, existing stored consent is retained, and analytics cookies are treated as off. |
+| `privacy.cookies.preferences_enabled` | `true` | Whether its consent control is offered. When disabled, the control is hidden, submitted choices are ignored, existing stored consent is retained, and preference cookies are treated as off. |
+| `privacy.cookies.analytics_enabled` | `true` | Whether its consent control is offered. When disabled, the control is hidden, submitted choices are ignored, existing stored consent is retained, and analytics cookies are treated as off. |
 | `privacy.retention.period` | configured default | Data-retention period description. |
 | `privacy.retention.export_available` | configured default | Whether data export is available. |
 | `privacy.retention.deletion_available` | configured default | Whether data deletion is available. |
@@ -451,35 +449,46 @@ Each task accepts `enabled` and `schedule`; `retry_on_fail` and `retry_delay` ap
 | `tracking.type` | empty | Optional analytics provider: `google`, `matomo`, `piwik`, `owa`, `fathom`, `plausible`, `umami`, `simple`, or `cloudflare`; empty or `none` disables tracking. |
 | `tracking.id` | empty | Provider-specific tracking/site identifier. |
 | `tracking.url` | empty | Self-managed provider URL where required; optional for self-managed Fathom and Plausible. |
-| `metrics.enabled` | `false` | Enable metrics endpoints. |
+| `metrics.enabled` | `true` | Enable metrics endpoints. |
 | `metrics.root.enabled` | `true` | Mount root `/metrics[/{service}]` aliases. |
-| `metrics.auth.allow_unauthenticated` | `false` | Skip metrics bearer-token checks; use only behind a firewall. |
-| `metrics.auth.tokens.prometheus` | generated secret | Prometheus bearer token. |
-| `metrics.auth.tokens.grafana` | generated secret | Grafana dashboard bearer token. |
-| `metrics.auth.tokens.loki` | generated secret | Loki log-stream bearer token. |
+| `metrics.allow_unauthenticated` | `false` | Skip metrics bearer-token checks; use only behind a firewall. |
+| `metrics.prometheus.token` | generated secret | Prometheus bearer token. |
+| `metrics.grafana.token` | generated secret | Grafana dashboard bearer token. |
+| `metrics.loki.token.pull` | generated secret | Loki log-stream bearer token. |
 | `metrics.include_system` | `true` | Include CPU, memory, and disk metrics. |
 | `metrics.include_runtime` | `true` | Include Go runtime statistics. |
+| `metrics.duration_buckets` | `[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]` | Histogram buckets for request duration in seconds. |
+| `metrics.size_buckets` | `[100, 1000, 10000, 100000, 1000000, 10000000]` | Histogram buckets for request size in bytes. |
+| `metrics.loki.url` | empty | Full Loki push URL; it must end in `/loki/api/v1/push`. |
+| `metrics.loki.enabled` | `false` | Forward logs to Loki when a valid URL is set. |
+| `metrics.loki.debug` | `false` | Forward the debug stream to Loki when enabled. |
+| `metrics.loki.token.push` | empty | Bearer token sent to Loki; operator supplied and stored in `secrets.yml`. |
+| `metrics.loki.token.pull` | generated secret | Token protecting the Loki delivery-status endpoint; generated into `secrets.yml` when unset. |
+| `metrics.loki.tenant` | empty | Loki tenant ID sent as `X-Scope-OrgID`. |
+| `metrics.loki.username` | empty | Loki Basic authentication username, stored in `secrets.yml`. |
+| `metrics.loki.password` | empty | Loki Basic authentication password, stored in `secrets.yml`. |
+| `metrics.loki.environment` | empty | Value of the Loki `environment` label. |
 | `metrics.loki.max_entries` | `1000` | Maximum recent log entries served. |
 | `metrics.loki.max_age` | `1h` | Maximum age of log entries served. |
 | `log.level` | empty (mode-derived) | Global log level: `debug`, `info`, `warn`, or `error`. |
-| `log.defaults.custom` | empty | Custom format string used by log kinds configured with `format: custom`. |
-| `log.defaults.rotate` | `weekly,50MB` | Default rotation policy inherited by each log kind. |
-| `log.defaults.keep` | `none` | Default retention policy; `none`, a count, or a duration-based policy. |
-| `log.access.format` | `apache` | Access log format: `apache`, `nginx`, `json`, or `custom`. |
-| `log.access.filename` | `access.log` | Access log file name within the log directory. |
+| `log.custom` | empty | Custom format string used by log kinds configured with `format: custom`. |
+| `log.rotate` | `weekly,50MB` | Default rotation policy inherited by each log kind. |
+| `log.keep` | `none` | Default retention policy; `none`, a count, or a duration-based policy. |
+| `log.access.type` | `apache` | Access log format: `apache`, `nginx`, `json`, or `custom`. |
+| `log.access.file` | `access.log` | Access log file name within the log directory. |
 | `log.access.rotate` | `monthly` | Access log rotation policy. |
 | `log.access.keep` | `none` | Number or age policy for rotated access logs. |
-| `log.server.format` | `text` | Server log format: `text` or `json`. |
-| `log.server.filename` | `server.log` | Application event log file name within the log directory. |
-| `log.server.rotate` | inherited | Server log rotation policy; inherits `log.defaults.rotate`. |
-| `log.server.keep` | inherited | Server log retention policy; inherits `log.defaults.keep`. |
-| `log.error.format` | `text` | Error log format: `text` or `json`. |
-| `log.error.filename` | `error.log` | Error log file name within the log directory. |
-| `log.error.rotate` | inherited | Error log rotation policy; inherits `log.defaults.rotate`. |
-| `log.error.keep` | inherited | Error log retention policy; inherits `log.defaults.keep`. |
+| `log.server.type` | `text` | Server log format: `text` or `json`. |
+| `log.server.file` | `server.log` | Application event log file name within the log directory. |
+| `log.server.rotate` | inherited | Server log rotation policy; inherits `log.rotate`. |
+| `log.server.keep` | inherited | Server log retention policy; inherits `log.keep`. |
+| `log.error.type` | `text` | Error log format: `text` or `json`. |
+| `log.error.file` | `error.log` | Error log file name within the log directory. |
+| `log.error.rotate` | inherited | Error log rotation policy; inherits `log.rotate`. |
+| `log.error.keep` | inherited | Error log retention policy; inherits `log.keep`. |
 | `log.audit.enabled` | `true` | Enable the append-only audit log. |
-| `log.audit.filename` | `audit.log` | Audit file name within the log directory. |
-| `log.audit.format` | `json` | Audit log format; JSON is required. |
+| `log.audit.file` | `audit.log` | Audit file name within the log directory. |
+| `log.audit.type` | `json` | Audit log format; JSON is required. |
 | `log.audit.rotate` | `daily` | Audit log rotation policy. |
 | `log.audit.keep` | `none` | Retention policy for rotated audit logs. |
 | `log.audit.compress` | `false` | Compress retained audit logs. |
@@ -490,15 +499,15 @@ Each task accepts `enabled` and `schedule`; `retry_on_fail` and `retry_delay` ap
 | `log.audit.events.backup` | `true` | Include backup and restore audit events. |
 | `log.audit.events.server` | `true` | Include server lifecycle and maintenance audit events. |
 | `log.audit.include_user_agent` | `true` | Include a sanitized user agent in network audit events. |
-| `log.security.format` | `fail2ban` | Security log format: `fail2ban`, `syslog`, `cef`, `json`, or `text`. |
-| `log.security.filename` | `security.log` | Security event log file name within the log directory. |
-| `log.security.rotate` | inherited | Security log rotation policy; inherits `log.defaults.rotate`. |
-| `log.security.keep` | inherited | Security log retention policy; inherits `log.defaults.keep`. |
+| `log.security.type` | `fail2ban` | Security log format: `fail2ban`, `syslog`, `cef`, `json`, or `text`. |
+| `log.security.file` | `security.log` | Security event log file name within the log directory. |
+| `log.security.rotate` | inherited | Security log rotation policy; inherits `log.rotate`. |
+| `log.security.keep` | inherited | Security log retention policy; inherits `log.keep`. |
 | `log.debug.enabled` | `false` | Enable the troubleshooting debug log. |
-| `log.debug.format` | `text` | Debug log format: `text` or `json`. |
-| `log.debug.filename` | `debug.log` | Debug log file name within the log directory. |
-| `log.debug.rotate` | inherited | Debug log rotation policy; inherits `log.defaults.rotate`. |
-| `log.debug.keep` | inherited | Debug log retention policy; inherits `log.defaults.keep`. |
+| `log.debug.type` | `text` | Debug log format: `text` or `json`. |
+| `log.debug.file` | `debug.log` | Debug log file name within the log directory. |
+| `log.debug.rotate` | inherited | Debug log rotation policy; inherits `log.rotate`. |
+| `log.debug.keep` | inherited | Debug log retention policy; inherits `log.keep`. |
 | `limit.read.requests` | `120` | Read requests per client in the configured window. |
 | `limit.read.window` | `60` | Read-request window in seconds. |
 | `limit.write.requests` | `10` | Non-read requests per client in the configured window. |
@@ -510,7 +519,7 @@ Each task accepts `enabled` and `schedule`; `retry_on_fail` and `retry_delay` ap
 | `limit.auth_failures.requests` | `5` | Failed authentication attempts per IP before lockout. |
 | `limit.auth_failures.window` | `900` | Failed-authentication window in seconds. |
 | `limit.global_burst` | `240` | Total requests per client per minute across classes. |
-| `log.access.format` | `apache` | Access-log format (`apache`, `nginx`, `json`, or `custom`). |
+| `log.access.type` | `apache` | Access-log format (`apache`, `nginx`, `json`, or `custom`). |
 | `log.level` | mode-derived | Application log level; an explicit value overrides the mode default. |
 | `web.cors.allowed_origins` | inferred trusted origins, then `*` | Explicit CORS origin allow-list; credentials are sent only for explicitly listed origins, never with `*`. |
 | `web.ui.theme` | `dark` | Default page theme, configured in `server.d/branding.yml`. |
@@ -528,11 +537,10 @@ Runtime mode precedence is `--mode`, then `MODE`, then `server.mode`, then `prod
 Tracking scripts load only when a provider is configured, the visitor has consented to analytics cookies, and the request is not served through Tor or I2P. Provider tags and generated script are omitted otherwise; `/server/tracking.js` returns 404 when tracking is disabled, consent is missing, or the request uses an onion or I2P address. Tracking scripts are served from the same origin where possible, and the configured provider domains are added to the Content Security Policy. Analytics consent can be withdrawn from the preferences page.
 
 ```yaml
-server:
-  tracking:
-    type: plausible
-    id: your-site-domain
-    url: "" # Optional self-managed endpoint; empty uses plausible.io
+tracking:
+  type: plausible
+  id: your-site-domain
+  url: "" # Optional self-managed endpoint; empty uses plausible.io
 ```
 
 Use `tracking.url` for Matomo, Piwik, Open Web Analytics, and Umami. It is optional for Fathom and Plausible when self-managed. Google, Simple Analytics, and Cloudflare use their provider endpoints and do not use this URL field. IDs are validated for the selected provider. Analytics is included in the privacy page and third-party service details when configured.
