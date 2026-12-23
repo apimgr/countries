@@ -124,6 +124,15 @@ The server loads `server.yml`, ordered `server.d/*.yml` and `server.d/*.yaml` dr
 
 The `server.yml` node-specific keys include `debug.*` diagnostic settings, but the runtime debug flag itself has no configuration key. Debug diagnostics require `--debug`, a truthy `DEBUG` value, or `MODE=debug` with `DEBUG` unset; the nested settings only control which diagnostics run after that explicit opt-in.
 
+## Security IP settings
+
+| YAML key | Default | Purpose |
+|---|---|---|
+| `security.allowlist` | `[]` | IPs and CIDRs that bypass blocklists, rate limits, GeoIP country blocking, and automatic IP blocking. Each item uses `cidr` plus optional `description`; bare addresses are normalized to `/32` or `/128`. Invalid and overly broad entries are skipped with one warning. |
+| `security.blocked_ips` | `[]` | Permanent IP/CIDR blocks. Each item uses `cidr` plus optional `description`; allowlist matches take precedence. Invalid entries are skipped with one warning. |
+
+Automatic request-flood blocks are stored in the database for one hour and removed by the built-in `ip_block_cleanup` scheduler task. Adding a blocked IP to the allowlist releases its automatic block.
+
 ## Overlay network settings
 
 Tor settings live in `server.d/tor.yml`. The managed Tor hidden service starts automatically when a Tor binary is found; there is no enable switch.
@@ -146,7 +155,7 @@ Tor settings live in `server.d/tor.yml`. The managed Tor hidden service starts a
 | `tor.max_monthly_bandwidth` | `100 GB` | Monthly bandwidth budget and warning thresholds. |
 | `tor.num_intro_points` | `3` | Number of hidden-service introduction points. |
 | `tor.virtual_port` | `80` | Virtual port exposed by the hidden service. |
-| `i2p.enabled` | `true` in containers; `false` elsewhere | Opt in to the I2P eepsite; the setting is also controllable with `I2P_ENABLED` or `--i2p`. |
+| `i2p.enabled` | `true` in containers; `false` elsewhere | The only switch for the I2P eepsite. |
 | `i2p.expose` | `false` | Advertise the I2P address in API autodiscovery. |
 | `i2p.binary` | auto-detected | Optional `i2pd` executable; if absent, use the configured external SAM bridge. |
 | `i2p.sam_address` | `127.0.0.1:7656` | External I2P SAMv3 bridge address. |
@@ -368,11 +377,10 @@ Set the optional NVD API key in `secrets.yml` as `data.cve.api_key`. Blocklist u
 | `backup.retention.keep_monthly` | `0` | First-of-month full backups to retain. |
 | `backup.retention.keep_yearly` | `0` | January 1 full backups to retain. |
 | `backup.retention.max_total_size` | `10%` | Maximum backup volume usage, as a percentage or byte size; zero disables the cap. |
-| `restore.max_archive_size` | `1G` | Maximum compressed archive size accepted. |
-| `restore.max_expanded_size` | `4G` | Maximum expanded archive size. |
-| `restore.max_files` | `10000` | Maximum files accepted from an archive. |
-| `restore.max_file_size` | `512M` | Maximum size of one restored file. |
-| `restore.max_ratio` | `100` | Maximum expanded-to-compressed ratio. |
+| `restore.max_archive_size` | `20GB` | Maximum compressed archive size accepted. |
+| `restore.max_expanded_size` | `50GB` | Maximum total expanded archive size. |
+| `restore.max_files` | `1000000` | Maximum entries accepted from an archive. |
+| `restore.max_path_length` | `4096` | Maximum path length in bytes for an archive entry. |
 
 Set the unattended backup password in `secrets.yml` as `backup.encryption.password`. Compliance mode blocks backup creation until this secret is set. The password is not stored in `server.yml`, the database, the archive manifest, or logs. Restore prompts for the password when the selected archive is encrypted.
 
