@@ -2,7 +2,53 @@
 
 The server loads `server.yml`, ordered `server.d/*.yml` and `server.d/*.yaml` drop-ins, and `secrets.yml` into one validated configuration. Drop-ins merge by dotted key; later files replace earlier scalar and list values. Older installations with `yaml.d/` are migrated by renaming the directory to `server.d/`; if both directories exist, `server.d/` takes precedence. Every setting may be placed in `server.yml` or any drop-in; filenames shown below are examples. Files are restricted to owner access. Use `--config DIR`, `--data DIR`, `--cache DIR`, `--log DIR`, `--backup DIR`, and `--pid FILE` to override paths. The matching environment overrides are `CONFIG_DIR`, `DATA_DIR`, `CACHE_DIR`, `LOG_DIR`, and `BACKUP_DIR`; `DATABASE_DIR` selects the SQLite directory.
 
-At startup, listed legacy keys are migrated in the file where they occur. Before a changed file is rewritten, a byte-for-byte `.bak` is saved beside it. Canonical values win conflicts; the DNS credential flat-key migration preserves existing map entries and warns when one wins. Unknown keys inside defined sections are retained with a warning. See the legacy-key table in [AI.md](../AI.md) for the complete migration mapping.
+At every startup, the server migrates the legacy keys below in place in the file where each key is found. It never moves a setting between `server.yml` and a `server.d/` drop-in. Before changing a file, it saves a byte-for-byte `.bak` beside it (`0600`, replaced by the next change, and never loaded). It then atomically rewrites only affected keys and keeps the file's remaining content and comments. If a directory cannot be written, that source file is left unchanged; the legacy value is read as its canonical setting for that run, with one warning. Canonical values win unless a row says otherwise. Differing legacy DNS provider aliases with no canonical provider are preserved in each source and backup, skipped, and reported as degraded configuration. Unlisted keys inside defined sections are retained with one warning.
+
+| Legacy key | Migration |
+|---|---|
+| `ssl.letsencrypt.dns_credentials_{NAME}` | Merges into `ssl.letsencrypt.dns_credentials.{NAME}`. An existing map entry wins; the flat key is removed with a warning naming it. |
+| `server.{section}.…` | Drops the `server.` prefix except process identity keys, which remain under `server.*`; renames `logs` to `log`, `database` to `db`, `rate_limit` and `limits` to `limit`, `notifications` to `notify`, `users` to `user`, `orgs` to `org`, `pages` to `page`, `tokens` to `token`, and `trusted_proxies` to `proxy`. More specific rows below take precedence. Under `log`, `{kind}.filename` becomes `{kind}.file` and `{kind}.format` becomes `{kind}.type`. For a key deeper than four levels after section renaming, the first three levels are kept and the remaining levels are joined with `_` as level four. Language tags under `branding.content.{name}.body`, `branding.tagline`, and `branding.description` are preserved as map keys. |
+| `server.logs.loki.*` | `metrics.loki.*`; `push_url` becomes `url`, `tenant_id` becomes `tenant`, and `auth_bearer_token` becomes `token.push`. |
+| `metrics.auth.tokens.{service}` | `metrics.{service}.token`, except `loki` becomes `metrics.loki.token.pull`. |
+| `server.pidfile` | `server.pid`. |
+| `server.cors` | `web.cors`. |
+| `server.csrf.*` | `web.csrf.*`. |
+| `server.email.smtp.{host,port,username,tls}` and `server.notifications.email.smtp.{host,port,username,tls}` | `notify.email.smtp_{host,port,username,tls}`; an existing canonical value wins. |
+| `server.email.smtp.password`, `server.notifications.email.smtp.password` | `notify.email.smtp_password`, then moved to `secrets.yml` at the same startup. |
+| `server.email.from_name`, `.from_email`, `server.notifications.email.from_name`, `.from_email` | `notify.email.from_name`, `notify.email.from_email`; an existing canonical value wins. |
+| `metrics.loki.token` | `metrics.loki.token.push`, then moved to `secrets.yml`; `metrics.loki.token.pull` is generated if absent. |
+| `server.logging.*` | `log.*`; `access_format` becomes `log.access.type`, `level` becomes `log.level`, and each log kind's `filename` and `format` become `file` and `type`. `rotate` and `keep` retain their names. |
+| `server.schedule.{id}` scalar schedule | `scheduler.{id}.schedule`, preserving the exact schedule and other task fields. Canonical values win. Unknown IDs and malformed values remain in the `.bak` and produce one warning. |
+| `scheduler.log_rotation.compress` | `log.compress`, unless a canonical `log.compress` or `log.audit.compress` value exists. |
+| `server.web.*` | `web.*`. |
+| `server.web.cookie_consent.message`, `.policy_url` | `privacy.consent.message`, `privacy.consent.policy_url`; `cookie_consent.enabled` is removed. |
+| `server.security_headers.hsts`, `.hsts_max_age` | `web.hsts.enabled`, `web.hsts.max_age_seconds`; other `security_headers.*` keys are removed. |
+| `server.security.hsts.*` | `web.hsts.*`. |
+| `server.security.nel.*` | `web.headers.nel_*`. |
+| `server.security.headers.clear_site_data.*` | `web.headers.clear_site_data_*`; other `server.security.headers.*` keys are removed. |
+| `server.security.csrf.*`, `web.csrf.*` | `web.csrf.*`. |
+| top-level `db.*` | `db.*`; `type` becomes `driver`, and keys under `primary` move up one level. |
+| `server.title`, `server.description` | `branding.title`, `branding.description`. |
+| `server.seo.default_title`, `.default_description` | `branding.title`, `branding.description`, only when the destination is unset or empty. |
+| `server.seo.opengraph.image`, `.opengraph.description` | `seo.og_image` when unset; the description is removed. |
+| `server.seo.twitter.site` | `seo.twitter_handle` when unset. |
+| `server.seo.enabled`, `.sitemap.enabled`, `.feed.enabled` | Removed; tags, sitemap, and feeds are always enabled. |
+| `server.branding.logo_url`, `.favicon_url`, `.primary_color` | `branding.logo`, `branding.favicon`, `web.ui.accent`. |
+| `server.branding.footer_text` | `branding.content.footer` with format `html` and the text HTML-escaped inside a `<p>`. |
+| `server.branding.theme_color`, `.source_code_url` | Removed. |
+| `web.favicon_url`, `web.ui.favicon`, `web.ui.logo` | `branding.favicon`, `branding.favicon`, `branding.logo`. |
+| `web.footer.custom_html` | `branding.content.footer` with format `html` and the old value as the body. |
+| `server.pages.about.content`, `.privacy.content`, `.terms.content` | `branding.content.about`, `.privacy`, `.terms` with format `md` and the old value as the body. |
+| `server.admin.email` | `contact.admin.email`. |
+| `server.admin.path`, `.password`, `.token`, `.username`, `.two_factor.*` | Removed; API projects have no admin panel or admin passwords. The operator token is `server.token`. |
+| `server.https_port` | If `server.port` is one number and `https_port` is greater than zero, folds into quoted `server.port: "{port},{https_port}"`; otherwise removed. Existing dual ports remain as written and `ssl.enabled` is unchanged. |
+| `server.ssl.dns01.provider`, `server.ssl.letsencrypt.provider` | `ssl.letsencrypt.dns_provider`. Equal aliases migrate once. Differing aliases with no canonical value are preserved and skipped with degraded configuration health. An existing canonical value wins and both aliases are removed. |
+| `server.ssl.dns01.credentials_encrypted`, `server.ssl.letsencrypt.credentials_encrypted` | Decrypts `enc:v1:` with the existing `security.encryption_key`, parses an object of string values keyed by lego environment-variable names, and merges it into `ssl.letsencrypt.dns_credentials`. Provider stays in `dns_provider`; credentials are never nested by provider. Name collisions are rejected. Plaintext is never written or logged. Invalid provider, decryption, JSON, or merge validation preserves the legacy value in its source and `.bak`, logs an error, and degrades configuration with `config_migration_failed`. |
+| `server.security.webhook_secret` | Copies the shared inbound secret to each one-per-provider receiver named in `IDEA.md` that lacks a per-provider secret. Existing per-provider values win. Values move to `secrets.yml`; the migration is audited by key name only. Empty shared secrets are discarded so normal secret generation applies. |
+| `server.security.installation_secret`, `.installation_secret_previous`, `.installation_secret_previous_expires`, `.encryption_key_previous`, `.encryption_key_previous_expires` | Imported into the matching `app_secrets` row only when missing, then removed from the file. `*_previous_expires` becomes `{name}_previous_until`. |
+| Removed settings | `log.include_debug`, `web.llms.enabled`, `privacy.content.*`, `mcp`, `limit.enabled`, the old flat `limit.requests` and `limit.window`, `rate_limit.auth.*`, `limits.auth.*`, `scheduler.enabled`, `server.maintenance_mode`, `i18n.auto_detect`, `i18n.rtl_languages`, `i18n.show_selector`, `i18n.translations_dir`, `geoip.enabled`, `geoip.dir`, `geoip.databases`, `geoip.country_mode`, `db.sqlite`, `db.cache.enabled`, `db.cache.offline_mode`, `metrics.endpoint`, `notify.email_enabled`, `notify.webhook_enabled`, `server.secret_key`, `web.permissions_policy`, `web.honor_dnt`, and `web.robots.ai_bots`. |
+
+Each `scheduler.{id}` task has only `enabled`, `schedule`, `retry_on_fail`, `retry_delay`, and `timeout`. Unknown per-task keys are removed during migration. Backup retention belongs to `backup.retention`, not a scheduler task. Newly created files list sections and keys in specification order; edited files retain their existing order.
 
 ## Server settings
 
