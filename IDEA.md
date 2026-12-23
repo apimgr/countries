@@ -178,7 +178,7 @@ Country-data and public information routes below require no authentication. Owne
 | POST | `/server/consent` | Public, CSRF | Save or withdraw consent choices. |
 | POST | `/announcements/dismiss` | Public, CSRF | Dismiss a visible announcement for the browser. |
 | GET | `/server/docs/swagger` | Public | Render REST API documentation. |
-| GET, POST | `/server/docs/graphql` | Public | Render the GraphiQL explorer or execute a query from its form. |
+| GET | `/server/docs/graphql` | Public | Render the GraphiQL explorer and its no-JavaScript fallback form. |
 | GET | `/manifest.json`, `/sw.js`, `/robots.txt`, `/sitemap.xml` | Public | Serve PWA metadata, service worker, crawler policy, or sitemap. |
 | GET | `/.well-known/security.txt`, `/.well-known/pgp-key.asc`, `/.well-known/llms.txt`, `/llms.txt` | Public | Serve security contact, feature-gated PGP key, or generated agent-discovery text. |
 | GET | `/server/tracking.js` | Public | Serve the consent-aware tracking bootstrap script. |

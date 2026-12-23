@@ -2,6 +2,8 @@
 
 The server loads `server.yml`, ordered `server.d/*.yml` and `server.d/*.yaml` drop-ins, and `secrets.yml` into one validated configuration. Drop-ins merge by dotted key; later files replace earlier scalar and list values. Older installations with `yaml.d/` are migrated by renaming the directory to `server.d/`; if both directories exist, `server.d/` takes precedence. Every setting may be placed in `server.yml` or any drop-in; filenames shown below are examples. Files are restricted to owner access. Use `--config DIR`, `--data DIR`, `--cache DIR`, `--log DIR`, `--backup DIR`, and `--pid FILE` to override paths. The matching environment overrides are `CONFIG_DIR`, `DATA_DIR`, `CACHE_DIR`, `LOG_DIR`, and `BACKUP_DIR`; `DATABASE_DIR` selects the SQLite directory.
 
+At startup, listed legacy keys are migrated in the file where they occur. Before a changed file is rewritten, a byte-for-byte `.bak` is saved beside it. Canonical values win conflicts; the DNS credential flat-key migration preserves existing map entries and warns when one wins. Unknown keys inside defined sections are retained with a warning. See the legacy-key table in [AI.md](../AI.md) for the complete migration mapping.
+
 ## Server settings
 
 | YAML key | Default | Purpose |
