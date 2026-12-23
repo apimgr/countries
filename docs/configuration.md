@@ -574,3 +574,145 @@ cli:
 ```
 
 The directory must include `version.txt`, `sha256.txt`, and static release files named `countries-cli-{os}-{arch}[.exe]`. The server publishes only binaries whose checksum matches both the manifest and file contents. Windows download URLs omit `.exe`; the server serves the matching executable.
+
+## Additional canonical settings
+
+These settings complete the PART 5 reference above. Their defaults and behavior follow the canonical configuration key reference in AI.md.
+
+| YAML key | Default | Purpose |
+|---|---|---|
+| `server.token` | `(generated)` | Operator token (secret): generated at first run when empty, kept in `secrets.yml` |
+| `config.dir` | `{config_dir}` | Configuration directory (`--config`, then `CONFIG_DIR`, then the platform default; the file locates itself through these, so the app never writes this key to the file, and a value an operator writes here is accepted but informational and never used to find the file) |
+| `data.dir` | `{data_dir}` | Data directory (`--data`, then `DATA_DIR`, then this key) |
+| `cache.dir` | `{cache_dir}` | Cache directory (`--cache`, then `CACHE_DIR`, then this key) |
+| `db.pool.max_open` | `25` | Max open connections |
+| `db.pool.max_idle` | `5` | Max idle connections |
+| `db.pool.max_lifetime` | `5m` | Max connection lifetime |
+| `db.pool.max_idle_time` | `1m` | Max idle time before close |
+| `log.dir` | `{log_dir}` | Log directory (`--log`, then `LOG_DIR`, then this key) |
+| `log.access.custom` | `""` | The access log's own format string, used when `log.access.type` is `custom`; it wins over `log.custom`; an empty value falls back to `log.custom`, and when both are empty the access log uses `apache` with ONE warning |
+| `log.compress` | `false` | Compress rotated files of every log kind with gzip (only useful when `log.keep` is not `none`); `log.audit.compress` is the only per-kind override (when it is `true` or `false` it wins for the audit log; the other kinds always follow `log.compress`) |
+| `log.syslog.enabled` | `false` | requires a valid address when enabled |
+| `log.syslog.forward_debug` | `false` | true also forwards the debug stream to this sink only |
+| `log.syslog.address` | `""` | Syslog target: `host`, `host:port` (an IPv6 literal in brackets, `[::1]:514`) or an absolute Unix socket path; a missing port takes the default of `log.syslog.transport` (UDP and TCP 514, TLS 6514); empty = no syslog |
+| `log.syslog.transport` | `udp` | `udp`, `tcp` or `tls` |
+| `log.syslog.app_name` | `"{project_name}"` | Syslog APP-NAME |
+| `log.syslog.facility` | `user` | Syslog facility |
+| `log.syslog.tls_verify_peer` | `true` | Verify the syslog server certificate (TLS only) |
+| `log.syslog.tls_ca_file` | `""` | CA bundle for the syslog server |
+| `log.syslog.tls_client_cert_file` | `""` | Client certificate for mutual TLS to syslog |
+| `log.syslog.tls_client_key_file` | `""` | Client key for mutual TLS to syslog |
+| `output.color` | `auto` | Color of the server's own terminal output: `auto`, or any truthy or falsey value (`--color`, `{PROJECT_NAME}_OUTPUT_COLOR`); a non-empty `NO_COLOR` overrides it (PART 8) |
+| `output.emoji` | unset | Truthy or falsey forces emojis on or off; unset is automatic (`{PROJECT_NAME}_OUTPUT_EMOJI`); a non-empty `NO_COLOR` overrides it (PART 8) |
+| `ssl.letsencrypt.domains` | `[]` | Certificate domains |
+| `limit.auth_failures.prefix_requests` | `20` | Failed comparisons against one token prefix, all IPs together |
+| `limit.auth_failures.global_requests` | `1000` | failed attempts server-wide |
+| `limit.max_active_requests` | `CPU-scaled` | Optional override; omitted, it is `max(32, min(4096, logical CPUs × 64))` |
+| `web.headers.clear_site_data_on_consent_withdrawal` | `true` | Send `Clear-Site-Data` when consent is withdrawn |
+| `web.headers.clear_site_data_execution_contexts` | `false` | `true`: token-revocation responses also send `executionContexts`, which reloads open SPA tabs (Forget, which revokes nothing, never does) |
+| `web.headers.nel_enabled` | `true` | Send Network Error Logging headers |
+| `web.headers.nel_max_age_seconds` | `2592000` | NEL `max_age` in seconds (30 days) |
+| `web.headers.nel_include_subdomains` | `true` | NEL covers subdomains |
+| `web.headers.nel_sample_rate` | `1.0` | 0.0..1.0 — sample failures to control volume |
+| `web.csp.reports_sample_rate` | `1.0` | Share of CSP violation reports that are stored, `0.0` to `1.0` |
+| `web.security.expires` | `"{1year}"` | Auto-calculated 1 year from generation |
+| `web.announcements.enabled` | `true` | Show announcement banners |
+| `web.announcements.messages` | `[]` | List of announcement messages |
+| `web.headers.clear_site_data_on_token_revocation` | `true` | Send `Clear-Site-Data` when a token is revoked |
+| `security.encryption_key_version` | `1` | Version of the at-rest key, raised by each rotation; kept in `secrets.yml` next to the key (not a secret itself) |
+| `import.max_archive_size` | `1G` | Largest archive accepted by a user-facing import (only when IDEA.md declares one) |
+| `import.max_expanded_size` | `4G` | Largest total expanded size of an import |
+| `import.max_files` | `10000` | Most files in an import archive |
+| `import.max_file_size` | `512M` | Largest single extracted file |
+| `import.max_ratio` | `100` | Largest expanded-to-compressed ratio (100 = 100:1) |
+| `proxy.trusted` | `[]` | Additional IPs/CIDRs to trust (the always-trusted ranges are never listed here) |
+| `proxy.ip_header` | `auto` | Header that carries the client IP |
+| `url_detection.learning` | `true` | Enable smart domain learning |
+| `url_detection.min_samples` | `3` | Trusted-proxy requests before a learned host counts (an integer from 1 to 1000; an invalid value is handled like every invalid configuration value, "Unset, empty and invalid values") |
+| `url_detection.sample_window` | `5m` | Time window for pattern analysis (a duration from `1m` to `24h`; an invalid value is handled like every invalid configuration value, "Unset, empty and invalid values") |
+| `url_detection.log_changes` | `true` | Log domain changes to application log |
+| `url_detection.live_reload` | `true` | Allow live reload without restart |
+| `notify.email.reply_to` | `""` | Reply-To address of outgoing e-mail; empty = none |
+| `notify.disk_low.enabled` | `true` | Notify when free disk space is low |
+| `notify.disk_low.threshold_percent` | `85` | Used-space percent that triggers it |
+| `notify.disk_low.repeat` | `24h` | Minimum time between repeats |
+| `notify.webui.position` | `top-right` | Toast position |
+| `notify.webui.duration` | `3` | Success and info toast seconds (0 = manual) |
+| `notify.webui.warning_duration` | `5` | Warning toast seconds (0 = manual) |
+| `notify.email.events_startup` | `false` | E-mail on startup |
+| `notify.email.events_shutdown` | `false` | E-mail on shutdown |
+| `notify.email.events_backup_complete` | `false` | E-mail on backup complete |
+| `notify.email.events_backup_failed` | `true` | E-mail on backup failed |
+| `notify.email.events_ssl_expiring` | `true` | E-mail on ssl expiring |
+| `notify.email.events_ssl_renewed` | `false` | E-mail on ssl renewed |
+| `notify.email.events_ssl_renewal_failed` | `true` | E-mail on ssl renewal failed |
+| `notify.email.events_security_alert` | `true` | E-mail on security alert |
+| `notify.email.events_scheduler_error` | `true` | E-mail on scheduler error |
+| `notify.email.events_update_available` | `false` | E-mail on update available |
+| `notify.email.events_update_installed` | `true` | E-mail on update installed |
+| `notify.email.events_update_failed` | `true` | E-mail on update failed |
+| `notify.email.events_update_staged` | `true` | E-mail on update staged |
+| `notify.email.events_ip_blocked` | `false` | E-mail on an IP block other than the abuse-detection block, which always emails (through the `security_alert` template) |
+| `contact.admin.webhooks_telegram` | `""` | Telegram webhook URL for admin contact messages |
+| `contact.admin.webhooks_discord` | `""` | Discord webhook URL for admin contact messages |
+| `contact.admin.webhooks_slack` | `""` | Slack webhook URL for admin contact messages |
+| `contact.admin.webhooks_generic` | `""` | Generic webhook URL for admin contact messages |
+| `contact.security.webhooks_telegram` | `""` | Telegram webhook URL for security contact messages |
+| `contact.security.webhooks_discord` | `""` | Discord webhook URL for security contact messages |
+| `contact.security.webhooks_slack` | `""` | Slack webhook URL for security contact messages |
+| `contact.security.webhooks_generic` | `""` | Generic webhook URL for security contact messages |
+| `contact.abuse.webhooks_telegram` | `""` | Telegram webhook URL for abuse contact messages |
+| `contact.abuse.webhooks_discord` | `""` | Discord webhook URL for abuse contact messages |
+| `contact.abuse.webhooks_slack` | `""` | Slack webhook URL for abuse contact messages |
+| `contact.abuse.webhooks_generic` | `""` | Generic webhook URL for abuse contact messages |
+| `contact.general.webhooks_telegram` | `""` | Telegram webhook URL for general contact messages |
+| `contact.general.webhooks_discord` | `""` | Discord webhook URL for general contact messages |
+| `contact.general.webhooks_slack` | `""` | Slack webhook URL for general contact messages |
+| `contact.general.webhooks_generic` | `""` | Generic webhook URL for general contact messages |
+| `scheduler.geoip_update.retry_on_fail` | `true` | Retry the geoip update task after a failure |
+| `scheduler.geoip_update.retry_delay` | `1h` | Wait before the retry |
+| `scheduler.cookie_key_rotation.schedule` | `"20 3 * * *"` | Cron expression or `@every {duration}` |
+| `scheduler.public_ip_refresh.schedule` | `"@every 12h"` | Cron expression or `@every {duration}` |
+| `scheduler.public_ip_refresh.enabled` | `true` | Run the public ip refresh task |
+| `scheduler.keyserver_retry.schedule` | `"@every 15m"` | Cron expression or `@every {duration}` |
+| `scheduler.keyserver_retry.enabled` | `true` | Run the keyserver retry task |
+| `scheduler.ip_block_cleanup.enabled` | `true` | Run the ip block cleanup task |
+| `scheduler.ip_block_cleanup.schedule` | `"@every 1m"` | Cron expression or `@every {duration}` |
+| `scheduler.health_probe.enabled` | `true` | Run the health probe task |
+| `scheduler.health_probe.schedule` | `"@every 30s"` | Cron expression or `@every {duration}` |
+| `maintenance.self_healing.retry_interval` | `30s` | Time between recovery attempts |
+| `maintenance.self_healing.max_attempts` | `0` | Attempts before giving up; 0 = unlimited |
+| `maintenance.cleanup.disk_threshold` | `90` | Start cleanup above this used-disk percent |
+| `maintenance.cleanup.log_retention_days` | `7` | Days of logs kept by cleanup |
+| `maintenance.notify.on_enter` | `true` | Email when maintenance mode starts (the `maintenance_entered` template, to `contact.admin.email`; needs email configured) |
+| `maintenance.notify.on_exit` | `true` | The one switch of the `maintenance_recovered` email, sent to `contact.admin.email` when the server leaves maintenance mode (needs email configured); it gates no other notification, and the `server.maintenance_exited` audit event is written either way |
+| `backup.dir` | `{backup_dir}` | Backup directory (`--backup`, then `BACKUP_DIR`, then this key) |
+| `cli.binary_download.dir` | `{data_dir}/cli` | Directory holding the release files the server distributes (a directory: a change needs a restart) |
+| `cli.binary_download.require_auth` | `false` | `true`: the CLI binary download needs an `Authorization: Bearer` token; `false`: it is public |
+| `tor.enabled` | `true` | Truthy or falsy: start the hidden service when the `tor` binary exists; false never starts Tor |
+| `geoip.unknown_behavior` | `allow` | `allow` or `block` for a request whose successful lookup finds no country (`UNKNOWN`); independent of the country allowlist, so `allow` keeps those requests unrestricted even when an allowlist is set |
+| `geoip.tor_behavior` | `allow` | `allow` or `block` for Tor requests: the requests classified by "Tor Request Detection" (the `Host` matches `tor.onion_address`); no exit-node list is used |
+| `geoip.content_restrictions` | `{}` | Map of ISO country code to restricted content IDs |
+| `compliance.gdpr` | `false` | All disabled by default - enable individually |
+| `compliance.ccpa` | `false` | Declare CCPA compliance |
+| `compliance.hipaa` | `false` | Declare HIPAA compliance |
+| `compliance.soc2` | `false` | Declare SOC2 compliance |
+| `compliance.pci_dss` | `false` | Declare PCI_DSS compliance |
+| `compliance.iso27001` | `false` | Declare ISO27001 compliance |
+| `compliance.fedramp` | `false` | Declare FEDRAMP compliance |
+| `compliance.lgpd` | `false` | Declare LGPD compliance |
+| `compliance.pipeda` | `false` | Declare PIPEDA compliance |
+| `compliance.appi` | `false` | Declare APPI compliance |
+| `compliance.pdpa` | `false` | Declare PDPA compliance |
+| `third_party.maps.enabled` | `false` | The project's source sets the default |
+| `third_party.maps.provider` | `openstreetmap` | openstreetmap or custom |
+| `third_party.maps.tile_url` | `"https://tile.openstreetmap.org/{z}/{x}/{y}.png"` | Map tile URL template |
+| `third_party.maps.attribution` | `"© OpenStreetMap contributors"` | Map attribution text |
+| `third_party.maps.proxy` | `false` | `true`: the server fetches the tiles and no browser contacts the provider (required for Tor and I2P visitors) |
+| `third_party.maps.geocoder_url` | `"https://nominatim.openstreetmap.org"` | Geocoder URL |
+| `branding.content.{name}.format` | `md` | `md` (default), `html` or `txt`; `header` and `footer` are `html` only. `{name}` is `header`, `about`, `privacy`, `terms` or `footer` ("Page Content") |
+| `branding.content.{name}.body` | (empty) | One string for every language, or a map from language code to string with an optional `default` key (`{ default: ..., fr: ... }`); empty or absent means no entry: the built-in content alone |
+| `seo.sitemap.max_urls` | `50000` | Sitemap protocol limit |
+| `seo.sitemap.include_images` | `false` | Add <image:image> entries for each page's images (see "Sitemap images") |
+| `seo.feed.max_items` | `50` | Entries per feed |
+| `seo.feed.title` | `""` | Channel/feed title |

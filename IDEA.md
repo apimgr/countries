@@ -194,7 +194,7 @@ Country-data and public information routes below require no authentication. Owne
 |---|---|---|---|
 | Landing hero | `.hero`, `.hero-content`, `.hero-badge`, `.hero-badge-dot`, `.hero-title`, `.hero-title-gradient`, `.hero-description`, `.hero-actions`, `.hero-stats`, `.hero-stat*` | none | `:hover`, `:focus-visible` |
 | Feature cards | `.features`, `.features-grid`, `.feature-card`, `.feature-icon`, `.feature-title`, `.feature-description`, `.section-header`, `.section-title`, `.section-description` | none | `:hover`, `:focus-visible` |
-| Country search | `.search-section`, `.search-container`, `.search-box`, `.search-form`, `.search-input`, `.search-icon`, `.search-btn`, `.location-status*` | none | `:focus-visible`, `[aria-invalid]`, `:disabled` |
+| Country search | `.search-section`, `.search-container`, `.search-box`, `.search-form`, `.search-input`, `.search-icon`, `.search-btn` | none | `:focus-visible`, `[aria-invalid]`, `:disabled` |
 | Country results | `.results-section`, `.results-header`, `.results-title`, `.results-count`, `.results-grid`, `.result-card*`, `.result-header`, `.result-title`, `.result-meta*`, `.result-badge` | `.result-card-featured` | `:hover`, `:focus-visible` |
 | API documentation | `.api-*`, `.endpoint*`, `.api-method*`, `.api-section*`, `.api-overview*`, `.api-params*`, `.api-response-*` | `.api-method-get`, `.api-method-post`, `.api-method-put`, `.api-method-delete`, `.get`, `.post`, `.put`, `.delete` | none |
 | Public shell | `.header`, `.header-actions`, `.header-link`, `.nav`, `.nav-brand*`, `.nav-links`, `.nav-link`, `.footer*` | none | `[aria-current="page"]`, `[aria-expanded]`, `.is-nav-collapsed`, `:focus-visible` |
