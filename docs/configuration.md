@@ -307,9 +307,7 @@ Branding content entries accept a `format` (`md` by default, `html`, or `txt`) a
 
 | YAML key | Default | Purpose |
 |---|---|---|
-| `web.cors.allowed_origins` | `[*]` | Allowed CORS origins; an empty string entry disables CORS. |
-| `web.cors.allow_credentials` | `true` | Allow credentials only for explicitly matched origins; never with `*`. |
-| `web.cors.max_age` | `86400` | CORS preflight cache age in seconds. |
+| `web.cors` | `*` | `*`, `fqdn`, `remote`, a comma-separated origin list, or a mix; empty disables CORS. Credentials are enabled only for matched list origins; preflight max age is 86400 seconds. |
 | `web.csrf.enabled` | `true` | Enable frontend CSRF protection; only disable for deployments without browser forms. |
 | `web.csrf.token_length` | `32` | CSRF token length in bytes. |
 | `web.csrf.cookie_name` | `csrf_token` | CSRF cookie name. |
@@ -538,7 +536,7 @@ Each task accepts `enabled`, `schedule`, `retry_on_fail`, `retry_delay`, and `ti
 | `limit.global_burst` | `240` | Total requests per client per minute across classes. |
 | `log.access.type` | `apache` | Access-log format (`apache`, `nginx`, `json`, or `custom`). |
 | `log.level` | mode-derived | Application log level; an explicit value overrides the mode default. |
-| `web.cors.allowed_origins` | inferred trusted origins, then `*` | Explicit CORS origin allow-list; credentials are sent only for explicitly listed origins, never with `*`. |
+| `web.cors` | `*` | CORS policy string; explicit origins are additive with `DOMAIN` hosts and trusted-proxy-learned origins. |
 | `web.ui.theme` | `dark` | Default page theme, configured in `server.d/branding.yml`. |
 | `web.ui.accent` | built-in accent | Accent color, configured in `server.d/branding.yml`; must be a six-digit hex value. |
 | `web.headers.clear_site_data.on_token_revocation` | `true` | Send `Clear-Site-Data` when a linked owner token is revoked. |

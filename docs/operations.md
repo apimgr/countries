@@ -14,7 +14,7 @@ Configure task schedules and retry behavior in `server.yml` under `server.schedu
 
 If the database cannot open, connect, or apply its schema at startup, the listener starts in maintenance mode and the health endpoint stays available. The server retries initialization using `server.maintenance.self_healing.retry_interval` (30 seconds by default); after recovery it completes startup and serves the full API. During startup recovery, health, static assets, and database-independent country lookups and information pages remain available; other routes return `503 Service Unavailable`. During a database failure after startup, reads continue where their handlers can operate and writes receive `503` with `Retry-After` and maintenance headers. `/server/healthz` reports the reason, attempt count, and next retry. `server.maintenance.self_healing.max_attempts: 0` retries without a limit; a positive limit stops retries and leaves the service in maintenance mode until an operator fixes the cause and restarts it. Exhaustion is audited and produces one operator notification when email is configured.
 
-For a remote libSQL database with the SQLite read cache enabled and `offline_mode` enabled, a previously synchronized cache can serve eligible reads while the remote is unavailable. Writes and routes that require generated secrets remain unavailable with `503`. Application secrets are remote-only and are never included in the cache or generated on an offline node. A cache with no successful sync cannot serve reads.
+For any remote database (libSQL/Turso, PostgreSQL, MySQL/MariaDB, or MSSQL), the server maintains an always-on local SQLite mirror; there is no `enabled` or `offline_mode` switch. A previously synchronized mirror serves eligible reads while the remote is unavailable, and mirrored `app_secrets` values are encrypted with `security.encryption_key`. The durable outage write journal and replay flow are not available yet, so writes remain unavailable with `503` during a remote outage. A mirror without a successful sync cannot serve offline traffic. See the [configuration reference](configuration.md) for the mirror settings and recovery contract.
 
 The current recovery loop checks database connectivity. It does not yet detect filesystem write failures or apply automatic disk-pressure cleanup. For filesystem or disk-space problems, check the service logs, filesystem permissions, free space, and backup retention manually; do not rely on automatic cleanup.
 
@@ -81,10 +81,11 @@ The server checks its configured release branch on the scheduled update task. Au
 
 ```sh
 countries --update check
-sudo countries --update yes
+countries --update yes              # user-owned installation
+sudo countries --update yes         # system installation
 countries --update branch stable
 ```
 
-The accepted branch names are `stable`, `beta`, and `devel`. Updates are checksum-verified. A staged update is applied during restart/startup, and update outcomes are recorded in the update audit log. The web page detects a new build and offers a user-approved reload; it does not perform a privileged server update.
+The accepted branch names are `stable`, `beta`, and `devel`. Updates are checksum-verified and require ownership of a user installation or elevated privileges for a system installation. The updater records a pending version, waits for readiness after restart, and rolls back an unhealthy replacement. If no service supervisor is available, restart the server to apply the pending version. Update outcomes are recorded in the update audit log. The web page detects a new build and offers a user-approved reload; it does not perform a privileged server update.
 
 See the [CLI reference](cli.md#updates) for client update behavior and [security documentation](security.md) for credential and audit-log handling.

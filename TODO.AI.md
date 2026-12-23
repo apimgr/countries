@@ -7,6 +7,6 @@
 - [ ] Recheck scheduler and IP block slice after primary review; required tasks, flood detection, temporary blocks, permanent CIDR blocks, and allowlist release have implementations and regression tests.
 - [ ] Audit scheduler, remaining backup/restore behavior, updater, Tor/I2P, service/container behavior, and CLI against the relevant AI.md parts.
 - [ ] Audit frontend accessibility, API/GraphQL/OpenAPI contracts, and localization against the relevant AI.md parts.
-- [ ] Implement PART10 PostgreSQL, MySQL/MariaDB, and MSSQL support with dialect-aware schema, migrations, mirror/replay behavior, and regression coverage; current `OpenConfigured` supports SQLite/libSQL only.
+- [ ] Finish PART10 remote database support: PostgreSQL, MySQL/MariaDB, MSSQL, dialect-aware schema/migrations and encrypted mirror are in progress; durable outage write journaling/replay, full cross-driver validation, migration degradation behavior, and TLS edge cases remain.
 - [ ] Complete PART22 staged self-update trust and rollback lifecycle: no-follow/owner validation, protected copy, pending/attempt/readiness state, 60-second watchdog, and platform-specific finalize/rollback.
 - [ ] Trace configuration and secret flows through validation, storage, and responses; remove AUDIT.AI.md when all audit issues are resolved.
