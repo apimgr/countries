@@ -18,8 +18,17 @@ The server loads `server.yml`, ordered `server.d/*.yml` and `server.d/*.yaml` dr
 | `debug.block_profile_rate` | `1` | Block profiling rate while debug is enabled; zero disables block profiling. |
 | `debug.mutex_profile_fraction` | `1` | Mutex profiling fraction while debug is enabled; zero disables mutex profiling. |
 | `debug.runtime_endpoints` | `true` | Allow `/debug/vars`, `/debug/memory`, and `/debug/goroutines` when debug is enabled. |
-| `db.driver` | `sqlite` | Database driver (`sqlite` or remote `libsql`/Turso). |
-| `db.url` | `{data_dir}/db/server.db` | SQLite database file path or remote libsql URL. `DATABASE_DIR` overrides the default SQLite directory. |
+| `db.driver` | `sqlite` | `sqlite`, `libsql`, `postgres`, `mysql`/`mariadb`, or `mssql`. |
+| `db.url` | empty | Full connection URL; when set it takes precedence over separate connection fields. Empty uses `{data_dir}/db/server.db` for SQLite. |
+| `db.host` | `localhost` | Hostname, IP address, or supported Unix socket for a remote database. |
+| `db.port` | driver default | Optional remote database port. |
+| `db.name` | `countries` | Remote database name. |
+| `db.username` | `countries` | Remote database username. |
+| `db.password` | empty | Remote database password stored in `secrets.yml`; unused for libSQL. |
+| `db.token` | empty | libSQL authentication token stored in `secrets.yml`. |
+| `db.sslmode` | empty | TLS mode for remote drivers (`disable`, `prefer`, `require`, `verify-ca`, or `verify-full`). |
+| `db.ssl_ca` | empty | Private CA bundle path under `config_dir/ssl/`. |
+| `db.ssl_cert` / `db.ssl_key` | empty | Client certificate and private key paths under `config_dir/ssl/`; configure both together. |
 | `db.pool.{max_open,max_idle,max_lifetime,max_idle_time}` | `25`, `5`, `5m`, `1m` | Connection-pool limits and connection lifetimes for the active database driver. |
 | `db.cache.path` | `{data_dir}/db/cache.db` | SQLite replica path. It contains derived data and is never included in backups. |
 | `db.cache.sync_interval` | `30s` | Interval between background replica synchronizations. |
