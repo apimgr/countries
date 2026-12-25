@@ -182,7 +182,7 @@ Country-data and public information routes below require no authentication. Owne
 | GET | `/manifest.json`, `/sw.js`, `/robots.txt`, `/sitemap.xml` | Public | Serve PWA metadata, service worker, crawler policy, or sitemap. |
 | GET | `/.well-known/security.txt`, `/.well-known/pgp-key.asc`, `/.well-known/llms.txt`, `/llms.txt` | Public | Serve security contact, feature-gated PGP key, or generated agent-discovery text. |
 | GET | `/server/tracking.js` | Public | Serve the consent-aware tracking bootstrap script. |
-| GET | `/api/healthz`, `/api/healthz.txt`, `/api/swagger` | Public | Stable unversioned health and OpenAPI discovery aliases. |
+| GET | `/api/healthz`, `/api/swagger` | Public | Stable unversioned health and OpenAPI discovery aliases. |
 | GET, POST | `/api/graphql` | Public | Execute read-only GraphQL queries through the stable unversioned alias; GET accepts `query`, optional `variables`, and `operationName`, and POST accepts a JSON request body. |
 | GET | `/api/autodiscover` | Public | Return server, API, overlay-address, and CLI version discovery data. |
 | GET | `/api/{api_version}/cli/binaries/{filename}` | Public | Download a verified static CLI binary; Windows assets use an extensionless platform URL and serve the `.exe` release file. |

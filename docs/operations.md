@@ -42,7 +42,7 @@ See the [server CLI reference](cli.md#server-maintenance-commands) and [backup c
 
 GeoIP country data is downloaded into the runtime security-data directory. Country blocking is disabled when both `server.geoip.deny_countries` and `server.geoip.allow_countries` are empty. A deny list blocks only listed ISO alpha-2 codes; an allow list permits only listed codes and takes precedence if both are set. Allowlisted IPs and private/internal addresses bypass country checks. If the country database is unavailable, country blocking fails open and the server logs the condition.
 
-GeoIP refreshes run weekly by default. Built-in and configured IP/domain blocklists and vulnerability databases have their own scheduled updates. Failed refreshes retain the last valid data; missing or stale security data is reported through health status. Optional NVD credentials and Trivy data are configured through the documented `secrets.yml` and `server.yml` settings. The application does not bundle jurisdiction-specific country presets.
+GeoIP refreshes run weekly by default. Built-in and configured IP/domain blocklists and vulnerability databases have their own scheduled updates. Failed refreshes retain the last valid data; missing or stale security data is reported through health status. NVD updates use the shared JSON 2.0 data feeds and need no API key; optional Trivy data is configured in `server.yml`. The application does not bundle jurisdiction-specific country presets.
 
 See [external security-data configuration](configuration.md#external-security-data), [security policy](security.md), and the public `/server/healthz` page for current status and attribution.
 

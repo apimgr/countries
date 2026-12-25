@@ -42,7 +42,7 @@ At every startup, the server migrates the legacy keys below in place in the file
 | `server.admin.email` | `contact.admin.email`. |
 | `server.admin.path`, `.password`, `.token`, `.username`, `.two_factor.*` | Removed; API projects have no admin panel or admin passwords. The operator token is `server.token`. |
 | `server.https_port` | If `server.port` is one number and `https_port` is greater than zero, folds into quoted `server.port: "{port},{https_port}"`; otherwise removed. Existing dual ports remain as written and `ssl.enabled` is unchanged. |
-| `server.ssl.dns01.provider`, `server.ssl.letsencrypt.provider` | `ssl.letsencrypt.dns_provider`. Equal aliases migrate once. Differing aliases with no canonical value are preserved and skipped with degraded configuration health. An existing canonical value wins and both aliases are removed. |
+| `server.ssl.dns01.provider`, `server.ssl.letsencrypt.provider` | `ssl.letsencrypt.dns_provider`. Values are compared across `server.yml` and all drop-ins. Equal aliases are renamed in place in each source file. Differing aliases with no canonical value are preserved in their source files and backups, skipped, and reported as degraded configuration health. An existing canonical value wins and both aliases are removed. |
 | `server.ssl.dns01.credentials_encrypted`, `server.ssl.letsencrypt.credentials_encrypted` | Decrypts `enc:v1:` with the existing `security.encryption_key`, parses an object of string values keyed by lego environment-variable names, and merges it into `ssl.letsencrypt.dns_credentials`. Provider stays in `dns_provider`; credentials are never nested by provider. Name collisions are rejected. Plaintext is never written or logged. Invalid provider, decryption, JSON, or merge validation preserves the legacy value in its source and `.bak`, logs an error, and degrades configuration with `config_migration_failed`. |
 | `server.security.webhook_secret` | Copies the shared inbound secret to each one-per-provider receiver named in `IDEA.md` that lacks a per-provider secret. Existing per-provider values win. Values move to `secrets.yml`; the migration is audited by key name only. Empty shared secrets are discarded so normal secret generation applies. |
 | `server.security.installation_secret`, `.installation_secret_previous`, `.installation_secret_previous_expires`, `.encryption_key_previous`, `.encryption_key_previous_expires` | Imported into the matching `app_secrets` row only when missing, then removed from the file. `*_previous_expires` becomes `{name}_previous_until`. |
@@ -192,10 +192,11 @@ Automatic request-flood blocks are stored in the database for one hour and remov
 
 ## Overlay network settings
 
-Tor settings live in `server.d/tor.yml`. The managed Tor hidden service starts automatically when a Tor binary is found; there is no enable switch.
+Tor settings live in `server.d/tor.yml`. `tor.enabled` defaults to `true`; the managed Tor hidden service starts when enabled and a Tor binary is found. Set it to `false` to disable the managed service.
 
 | YAML key | Default | Purpose |
 |---|---|---|
+| `tor.enabled` | `true` | Start the managed hidden service when a Tor binary is available. |
 | `tor.binary` | auto-detected | Tor executable path. |
 | `tor.expose` | `false` | Advertise the onion address in API autodiscovery. |
 | `tor.contact_email` | empty | Email shown only in Tor responses; unset means no email is shown over Tor. |
@@ -215,7 +216,7 @@ Tor settings live in `server.d/tor.yml`. The managed Tor hidden service starts a
 | `i2p.enabled` | `true` in containers; `false` elsewhere | The only switch for the I2P eepsite. |
 | `i2p.expose` | `false` | Advertise the I2P address in API autodiscovery. |
 | `i2p.binary` | auto-detected | Optional `i2pd` executable; if absent, use the configured external SAM bridge. |
-| `i2p.sam_address` | `127.0.0.1:7656` | External I2P SAMv3 bridge address. |
+| `i2p.sam_address` | empty | Optional external I2P SAMv3 bridge address; no external bridge is contacted unless configured. |
 | `i2p.virtual_port` | `80` | Virtual port exposed by the eepsite. |
 | `i2p.inbound_length` | `3` | Number of inbound tunnel hops (0–7). |
 | `i2p.outbound_length` | `3` | Number of outbound tunnel hops (0–7). |
@@ -409,8 +410,7 @@ The server stores downloaded blocklists and vulnerability data under `{data_dir}
 
 | YAML key | Default | Purpose |
 |---|---|---|
-| `data.cve.source` | NVD 2.0 API | HTTPS NVD endpoint. |
-| `data.cve.filter_by_cpe` | `false` | Kept unfiltered because this project has no verified dependency-to-CPE mapping. |
+| `data.cve.source` | `https://nvd.nist.gov/feeds/json/cve/2.0` | Base URL for the shared NVD JSON 2.0 data feeds. |
 | `data.trivy.enabled` | `false` | Enable the Trivy OCI database pull as part of `cve_update`. |
 | `data.trivy.source` | `ghcr.io/aquasecurity/trivy-db:2` | OCI reference for the Trivy database. |
 | `security.blocklists.enabled` | `true` | Enables configured extra sources. The built-in FireHOL IP list remains active. |
@@ -420,7 +420,7 @@ The server stores downloaded blocklists and vulnerability data under `{data_dir}
 | `geoip.allow_countries` | `[]` | ISO 3166-1 alpha-2 country codes to allow exclusively; takes precedence if both lists are set. |
 | `geoip.presets` | `{}` | Named operator-authored country lists for reuse. |
 
-Set the optional NVD API key in `secrets.yml` as `data.cve.api_key`. Blocklist updates run daily. NVD and optional Trivy updates run through the daily `cve_update` task; missing data is also fetched on first startup.
+NVD data is fetched from its JSON 2.0 feeds without an API key. Blocklist updates run daily. NVD and optional Trivy updates run through the daily `cve_update` task; missing data is also fetched on first startup.
 
 ## Backup and restore
 
@@ -451,19 +451,19 @@ The built-in scheduler is always running and has no global enable/disable settin
 | `scheduler.catch_up_window` | `1h` | Run missed tasks on startup when their due time is within this window. |
 | `scheduler.ssl_renewal.schedule` | `0 3 * * *` | Daily certificate renewal check. |
 | `scheduler.ssl_renewal.enabled` | `true` | Enable certificate renewal checks. |
-| `scheduler.geoip_update.schedule` | `0 3 * * 0` | Weekly GeoIP database update. |
+| `scheduler.geoip_update.schedule` | Random minute Sunday, 03:00–05:59 | Weekly GeoIP database update; the selected time is saved on first run. |
 | `scheduler.geoip_update.enabled` | `true` | Enable GeoIP updates; this task may be disabled. |
-| `scheduler.blocklist_update.schedule` | `0 4 * * *` | Daily blocklist update. |
+| `scheduler.blocklist_update.schedule` | Random minute, 03:00–05:59 | Daily blocklist update; the selected time is saved on first run. |
 | `scheduler.blocklist_update.enabled` | `true` | Enable blocklist updates; this task may be disabled. |
 | `scheduler.blocklist_update.retry_on_fail` | `true` | Retry a failed update. |
 | `scheduler.blocklist_update.retry_delay` | `1h` | Delay before retrying a failed update. |
 | `scheduler.security_cleanup.schedule` | `30 3 * * *` | Daily security-report retention and retired PGP key cleanup. |
 | `scheduler.security_cleanup.enabled` | `true` | Security cleanup is required and cannot be disabled. |
-| `scheduler.cve_update.schedule` | `0 5 * * *` | Daily NVD and optional Trivy database update. |
+| `scheduler.cve_update.schedule` | Random minute, 03:00–05:59 | Daily NVD and optional Trivy database update; the selected time is saved on first run. |
 | `scheduler.cve_update.enabled` | `true` | Enable vulnerability database updates; this task may be disabled. |
 | `scheduler.cve_update.retry_on_fail` | `true` | Retry a failed vulnerability database update. |
 | `scheduler.cve_update.retry_delay` | `1h` | Delay before retrying a failed update. |
-| `scheduler.update_check.schedule` | `0 6 * * *` | Daily update check; notify-only unless auto-install is enabled. |
+| `scheduler.update_check.schedule` | Random minute, 03:00–05:59 | Daily update check; the selected time is saved on first run. Notify-only unless auto-install is enabled. |
 | `scheduler.update_check.enabled` | `true` | Enable scheduled update checks; this task may be disabled. |
 | `scheduler.token_cleanup.schedule` | `@every 15m` | Remove expired captcha challenges and apply owner idle-purge policy. |
 | `scheduler.token_cleanup.enabled` | `true` | Token cleanup is required and cannot be disabled. |
@@ -484,7 +484,7 @@ The built-in scheduler is always running and has no global enable/disable settin
 | `scheduler.i2p_health.schedule` | `@every 10m` | Check the I2P provider when I2P is enabled. |
 | `scheduler.i2p_health.enabled` | `true` | Registered only when I2P is enabled; otherwise it does not run. |
 
-Each task accepts `enabled`, `schedule`, `retry_on_fail`, `retry_delay`, and `timeout` (default `1h`). The scheduler forces required tasks to remain enabled. GeoIP, blocklist, CVE, update-check, daily/hourly backup, and disk-check tasks can be disabled. Tor and I2P checks are registered only when their respective features are active. Backup retention is configured under `backup.retention.*`, documented in [Backup and restore](#backup-and-restore).
+Each task accepts `enabled`, `schedule`, `retry_on_fail`, `retry_delay`, and `timeout`. The default timeout is half the interval between runs, capped at one hour and floored at ten seconds; for example, a ten-minute task gets five minutes. Explicit timeouts override the default. The scheduler forces required tasks to remain enabled. GeoIP, blocklist, CVE, update-check, daily/hourly backup, and disk-check tasks can be disabled. Tor and I2P checks are registered only when their respective features are active. Backup retention is configured under `backup.retention.*`, documented in [Backup and restore](#backup-and-restore).
 
 ## Privacy, tracking, and web settings
 
