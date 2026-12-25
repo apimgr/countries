@@ -31,7 +31,7 @@ The interactive menu and GUI expose these same seven commands in this order. The
 | `--config PATH` | Select a config profile or YAML file. |
 | `--lang CODE` | Select output language. |
 | `--output table\|plain\|json` | Choose output format. |
-| `--color auto\|yes\|no` | Choose color behavior. |
+| `--color auto\|on\|off` | Choose color behavior. `NO_COLOR` disables color and emojis even when `on` is selected. |
 | `--update check` | Check whether the configured server offers a newer CLI. |
 | `--update yes` | Install a verified update without prompting in any run. |
 | `--debug` | Write request diagnostics to stderr. |
