@@ -7,6 +7,7 @@ Started: 2026-12-22
 - [x] Remote restore key material: archived secrets and PGP files could overwrite live remote key material — restore now compares installation secret and PGP fingerprint, preserves live key material on mismatch, and records `restore.key_material_kept`.
 - [x] Bearer token timing: `/server/auth/check` returned missing/invalid tokens without the PART 11 100 ms response floor — covered outcomes now sleep to the fixed floor.
 - [x] Owner bearer hash comparison: database token checks relied on SQL string equality for the secret hash — candidates are selected by public token prefix and the stored SHA-256 digest is compared with `subtle.ConstantTimeCompare`.
+- [x] API-abuse throttle: valid-token abuse was enforced only by the in-memory 60-second flood window — the hashed token now has a persisted 15-minute throttle and per-hour alert timestamp in rate-limit storage.
 
 ## Pass 2: Code Quality
 
@@ -30,6 +31,7 @@ Started: 2026-12-22
 - [ ] Database connection mapping: canonical host/port/name/user/password/token/TLS fields now reach all three `OpenConfigured` call sites (`src/app/runtime.go` and `src/config/config.go`); root is implementing the required non-SQLite drivers. Review port/default/secret behavior with that implementation.
 - [x] Database TLS paths: relative certificate paths now resolve under `config_dir/ssl`; traversal, external symlinks, non-regular files, and group/other-accessible Unix private keys are rejected into a safe invalid-path sentinel.
 - [x] CORS contract: moved configuration from legacy `server.cors` mapping to canonical scalar `web.cors`, with legacy migration and fixed spec credentials/max-age behavior; trusted-proxy-learned origins now preserve `X-Forwarded-Proto` and host port.
+- [x] CSRF error contract: frontend token failures returned `FORBIDDEN` / `Invalid CSRF token` — they now return `CSRF_FAILED` with the specified message in HTML, JSON, and plain-text representations.
 - [ ] App areas still to inspect: remaining authentication/authorization, persistence and migrations, scheduled tasks, remaining backup/restore behavior, updater, frontend/accessibility, Tor/I2P implementation details, service/container, CLI, and GraphQL/OpenAPI documentation. REST route documentation and CORS parity were checked in this pass.
 
 ## Pass 6: Code Flow Trace
