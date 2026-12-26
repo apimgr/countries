@@ -106,87 +106,117 @@ Core country lookups make no external runtime calls. Contact delivery and third-
 
 ### API routes
 
-Country-data and public information routes below require no authentication. Owner-token API operations require the owner bearer token; browser mutations require the owner cookie and CSRF token except initial token issue/restore, which use the one-time browser flow. Contact and CCPA forms are public and antispam-protected. API responses use the documented JSON envelope unless marked plain text. The `{api_version}` placeholder currently resolves to `v1`; the versioned API root returns the discovery envelope and permanently redirects a trailing-slash request to the canonical path.
+Country-data and public information routes below require no authentication. Owner-token API operations require the owner bearer token; browser mutations require the owner cookie and CSRF token except initial token issue/restore, which use the one-time browser flow. Contact and CCPA forms are public and antispam-protected. API responses use the documented JSON envelope unless marked plain text. The `{api_version}` placeholder currently resolves to `v1`; the versioned API root returns the discovery envelope and permanently redirects a trailing-slash request to the canonical path. Every API route has one method and one path per row. `GraphQL field` is the operationId-derived field, or `-` with the applicable exclusion reason; write operations use `-`.
 
-| Method | Path | Auth | Purpose and request/response summary |
-|---|---|---|
-| GET | `/api/{api_version}/homepage` | Public | Return the localized homepage data envelope used by `/`; IDEA.md currently leaves homepage sections empty. |
-| GET | `/api/{api_version}/countries` | Public | List countries with pagination and optional search, code, region, currency, and language filters; returns country records and pagination metadata. |
-| GET | `/api/{api_version}/countries/{code}` | Public | Read a country by alpha-2, alpha-3, or numeric code; returns one record or not found. |
-| GET | `/api/{api_version}/countries/search` | Public | Search country names and fields using `q` and optional code, region, currency, or language filters; returns matching records. |
-| GET | `/api/{api_version}/coordinates` | Public | Find the nearest country using `lat` and `lon` query parameters. |
-| POST | `/api/{api_version}/coordinates` | Public | Find the nearest country using a JSON body containing `lat` and `lon`. |
-| GET | `/api/{api_version}/nearby` | Public | Find country centroids within a radius using `lat`, `lon`, and `radius` query parameters. |
-| GET | `/api/{api_version}/stats` | Public | Return dataset count, version, and data source metadata. |
-| GET | `/api/{api_version}/stats.txt` | Public | Return dataset statistics as plain text. |
-| GET | `/api/{api_version}/count` | Public | Return the dataset count in the JSON envelope. |
-| GET | `/api/{api_version}/count.txt` | Public | Return the dataset count as plain text. |
-| GET | `/api/{api_version}/server/healthz` and `.txt` | Public | Return service health as negotiated JSON or plain text. |
-| GET | `/api/{api_version}/server/about` | Public | Return service information. |
-| GET | `/api/{api_version}/server/help` | Public | Return API usage help. |
-| GET | `/api/{api_version}/server/help/mcp` | Public | Return MCP endpoint and tool documentation. |
-| GET | `/api/{api_version}/server/privacy` | Public | Return the privacy notice. |
-| GET | `/api/{api_version}/server/terms` | Public | Return the service terms. |
-| GET | `/api/{api_version}/server/security` | Public | Return security reporting information. |
-| GET | `/api/{api_version}/server/security/policy` | Public | Return the disclosure policy. |
-| GET | `/api/{api_version}/server/security/thanks` | Public | Return disclosed researcher acknowledgments. |
-| GET | `/api/{api_version}/server/contact` | Public | Return contact form field definitions and validation metadata. |
-| POST | `/api/{api_version}/server/contact` | Public, antispam | Submit a two-step contact request or security report; returns delivery status and, for a report, its tracking ID. |
-| POST | `/api/{api_version}/server/reports/{name}` | Public, rate-limited | Receive browser CSP, NEL, or default reports. |
-| GET | `/api/{api_version}/server/dpo` | Public | Return configured DPO contact details and the absolute privacy URL. |
-| GET | `/api/{api_version}/server/preferences` | Public | Read effective guest theme and language preferences. |
-| POST | `/api/{api_version}/server/preferences` | Public, CSRF | Save the caller's guest theme and language preferences. |
-| GET | `/api/{api_version}/server/preferences/sync` | Public | Export guest preferences as a share URL and short code. |
-| POST | `/api/{api_version}/server/preferences/sync` | Public, CSRF | Save selected guest preferences for synchronization. |
-| GET | `/api/{api_version}/server/preferences/sync/import` | Public | Apply supported preferences from query values or a share code. |
-| GET | `/api/{api_version}/server/preferences/tokens` | Primary owner token (`global` scope) | List primary and linked token metadata, including scope, without exposing raw tokens. |
-| POST | `/api/{api_version}/server/preferences/tokens/primary` | Public one-time issue flow | Create the owner and primary token once; later attempts conflict. |
-| POST | `/api/{api_version}/server/preferences/tokens/primary/reveal` | Owner token | Reveal the primary token through the protected one-time display flow. |
-| POST | `/api/{api_version}/server/preferences/tokens/primary/rotate` | Owner token | Rotate the primary token while preserving linked tokens. |
-| DELETE | `/api/{api_version}/server/preferences/tokens/primary` | Owner token | Revoke the primary token, its linked tokens, and all resources owned by the token. |
-| POST | `/api/{api_version}/server/preferences/tokens` | Primary owner token (`global` scope) | Create a linked token with a name, `read` or `read-write` scope, and optional expiry. |
-| POST | `/api/{api_version}/server/preferences/tokens/{id}/reveal` | Owner token | Reveal a linked token through the protected one-time display flow. |
-| POST | `/api/{api_version}/server/preferences/tokens/{id}/rotate` | Owner token | Rotate one linked token. |
-| PATCH | `/api/{api_version}/server/preferences/tokens/{id}` | Owner token | Rename or change the expiry of one linked token. |
-| DELETE | `/api/{api_version}/server/preferences/tokens/{id}` | Owner token | Revoke one linked token. |
-| GET, POST | `/api/{api_version}/server/graphql` | Public | Execute read-only GraphQL queries against the country dataset. |
-| POST | `/api/{api_version}/server/mcp` | Owner token | Handle MCP initialize, discovery and tool calls scoped to the owner token. |
-| GET | `/api/{api_version}/server/swagger` | Public | Return the OpenAPI document. |
-| GET | `/api/{api_version}` | Public | Return the API and CLI discovery envelope; the trailing-slash path redirects here. |
-| GET | `/` | Public | Render the country-service home page. |
-| GET | `/search` | Public | Render country search results and search form. |
-| GET | `/coordinates` | Public | Render the nearest-country lookup form and result. |
-| GET | `/server` | Public | Redirect to `/server/about`. |
-| GET | `/server/healthz` | Public | Render the service health page. |
-| GET | `/healthz` | Public when enabled by configuration | Render the service health page. |
-| GET | `/server/about`, `/server/help`, `/server/privacy`, `/server/terms`, `/server/security`, `/server/security/policy`, `/server/security/thanks`, `/server/help/mcp` | Public | Render the named server information page. |
-| GET | `/server/contact` | Public | Render the contact form or security-report form when the rotating security ID is valid. |
-| POST | `/server/contact` | Public, CSRF and antispam | Submit a two-step contact request or security report. |
-| POST | `/server/ccpa` | Public, CSRF | Record a Global Privacy Control opt-out request. |
-| GET | `/server/security/report/{tracking_id}` | Public with report status token | Render the limited triage state for the matching tracking ID. |
-| GET | `/server/dpo` | Public | Render configured DPO contact details. |
-| GET | `/server/preferences` | Public | Render language, appearance, and consent preferences. |
-| POST | `/server/preferences` | Public, CSRF | Save guest language, appearance, and consent preferences. |
-| GET | `/server/preferences/sync`, `/server/preferences/sync/import` | Public | Render or apply the guest preference synchronization flow. |
-| POST | `/server/preferences/sync` | Public, CSRF | Save selected guest preferences for synchronization. |
-| GET | `/server/preferences/tokens` | Owner cookie | Render primary and linked owner-token management. |
-| POST | `/server/preferences/token/create`, `/server/preferences/token/restore` | Public one-time issue/restore flow | Create an owner token once or restore an owner session by pasting its primary token. |
-| POST | `/server/preferences/token/forget` | Owner cookie, CSRF | Clear the current browser's owner-token session. |
-| POST | `/server/preferences/token/reveal`, `/server/preferences/token/rotate` | Owner cookie, CSRF | Reveal or rotate the primary token. |
-| POST | `/server/preferences/tokens` | Owner cookie, CSRF | Create a linked token. |
-| POST | `/server/preferences/tokens/{id}/reveal`, `/server/preferences/tokens/{id}/rotate`, `/server/preferences/tokens/{id}/update`, `/server/preferences/tokens/{id}/revoke` | Owner cookie, CSRF | Reveal, rotate, rename/expire, or revoke a linked token. |
-| POST | `/server/consent` | Public, CSRF | Save or withdraw consent choices. |
-| POST | `/announcements/dismiss` | Public, CSRF | Dismiss a visible announcement for the browser. |
-| GET | `/server/docs/swagger` | Public | Render REST API documentation. |
-| GET | `/server/docs/graphql` | Public | Render the GraphiQL explorer and its no-JavaScript fallback form. |
-| GET | `/manifest.json`, `/sw.js`, `/robots.txt`, `/sitemap.xml` | Public | Serve PWA metadata, service worker, crawler policy, or sitemap. |
-| GET | `/.well-known/security.txt`, `/.well-known/pgp-key.asc`, `/.well-known/llms.txt`, `/llms.txt` | Public | Serve security contact, feature-gated PGP key, or generated agent-discovery text. |
-| GET | `/server/tracking.js` | Public | Serve the consent-aware tracking bootstrap script. |
-| GET | `/api/healthz`, `/api/swagger` | Public | Stable unversioned health and OpenAPI discovery aliases. |
-| GET, POST | `/api/graphql` | Public | Execute read-only GraphQL queries through the stable unversioned alias; GET accepts `query`, optional `variables`, and `operationName`, and POST accepts a JSON request body. |
-| GET | `/api/autodiscover` | Public | Return server, API, overlay-address, and CLI version discovery data. |
-| GET | `/api/{api_version}/cli/binaries/{filename}` | Public | Download a verified static CLI binary; Windows assets use an extensionless platform URL and serve the `.exe` release file. |
-| POST | `/mcp`, `/api/mcp` | Owner token | Handle MCP protocol requests using the compatibility endpoint aliases. |
+| Method | Path | Auth | GraphQL field | Purpose and request/response summary |
+|---|---|---|---|---|
+| GET | `/api/{api_version}/homepage` | Public | `homepage` | Return localized homepage data. |
+| GET | `/api/{api_version}/countries` | Public | `countries` | List countries with pagination and optional search, code, region, currency, and language filters. |
+| GET | `/api/{api_version}/countries/{code}` | Public | `countriesCode` | Read a country by alpha-2, alpha-3, or numeric code. |
+| GET | `/api/{api_version}/countries/search` | Public | `countriesSearch` | Search country names and fields using `q` and optional code, region, currency, or language filters. |
+| GET | `/api/{api_version}/coordinates` | Public | `coordinates` | Find the nearest country using `lat` and `lon` query parameters. |
+| POST | `/api/{api_version}/coordinates` | Public | `-` | Find the nearest country using a JSON body containing `lat` and `lon`. |
+| GET | `/api/{api_version}/nearby` | Public | `nearby` | Find country centroids within a radius using `lat`, `lon`, and `radius` query parameters. |
+| GET | `/api/{api_version}/stats` | Public | `stats` | Return dataset count, version, and data source metadata. |
+| GET | `/api/{api_version}/stats.txt` | Public | `statsText` | Return dataset statistics as plain text. |
+| GET | `/api/{api_version}/count` | Public | `count` | Return the dataset count in the JSON envelope. |
+| GET | `/api/{api_version}/count.txt` | Public | `countText` | Return the dataset count as plain text. |
+| GET | `/api/{api_version}/server/healthz` | Public | `health` | Return service health as negotiated JSON. |
+| GET | `/api/{api_version}/server/healthz.txt` | Public | `health` | Return service health as flattened plain text. |
+| GET | `/api/{api_version}/server/about` | Public | `about` | Return service information. |
+| GET | `/api/{api_version}/server/help` | Public | `help` | Return API usage help. |
+| GET | `/api/{api_version}/server/help/mcp` | Public | `helpMcp` | Return MCP endpoint and tool documentation. |
+| GET | `/api/{api_version}/server/privacy` | Public | `- Personalized` | Return the privacy notice and the caller's CCPA opt-out state. |
+| GET | `/api/{api_version}/server/terms` | Public | `terms` | Return the service terms. |
+| GET | `/api/{api_version}/server/security` | Public | `security` | Return security reporting information. |
+| GET | `/api/{api_version}/server/security/policy` | Public | `securityPolicy` | Return the disclosure policy. |
+| GET | `/api/{api_version}/server/security/thanks` | Public | `securityThanks` | Return disclosed researcher acknowledgments. |
+| GET | `/api/{api_version}/server/contact` | Public | `- Stateful` | Return contact form fields, CAPTCHA challenge, and a single-use form token. |
+| POST | `/api/{api_version}/server/contact` | Public, antispam | `-` | Submit a two-step contact request or security report. |
+| POST | `/api/{api_version}/server/reports/{name}` | Public, rate-limited | `-` | Receive browser CSP, NEL, or default reports. |
+| GET | `/api/{api_version}/server/dpo` | Public | `dpo` | Return configured DPO contact details and the absolute privacy URL. |
+| GET | `/api/{api_version}/server/preferences` | Public | `- Personalized` | Read effective guest theme and language preferences. |
+| POST | `/api/{api_version}/server/preferences` | Public, CSRF | `-` | Save the caller's guest theme and language preferences. |
+| GET | `/api/{api_version}/server/preferences/sync` | Public | `- Personalized` | Export guest preferences as a share URL and short code. |
+| POST | `/api/{api_version}/server/preferences/sync` | Public, CSRF | `-` | Save selected guest preferences for synchronization. |
+| GET | `/api/{api_version}/server/preferences/sync/import` | Public | `- Cookie write` | Apply supported preferences from query values or a share code. |
+| GET | `/api/{api_version}/server/preferences/tokens` | Primary owner token (`global` scope) | `- Authenticated` | List primary and linked token metadata without exposing raw tokens. |
+| POST | `/api/{api_version}/server/preferences/tokens/primary` | Public one-time issue flow | `-` | Create the owner and primary token once. |
+| POST | `/api/{api_version}/server/preferences/tokens/primary/reveal` | Owner token | `-` | Reveal the primary token through the protected one-time display flow. |
+| POST | `/api/{api_version}/server/preferences/tokens/primary/rotate` | Owner token | `-` | Rotate the primary token while preserving linked tokens. |
+| DELETE | `/api/{api_version}/server/preferences/tokens/primary` | Owner token | `-` | Revoke the primary owner and its linked tokens and resources. |
+| POST | `/api/{api_version}/server/preferences/tokens` | Primary owner token (`global` scope) | `-` | Create a linked token with a name, scope, and optional expiry. |
+| POST | `/api/{api_version}/server/preferences/tokens/{id}/reveal` | Owner token | `-` | Reveal a linked token through the protected one-time display flow. |
+| POST | `/api/{api_version}/server/preferences/tokens/{id}/rotate` | Owner token | `-` | Rotate one linked token. |
+| PATCH | `/api/{api_version}/server/preferences/tokens/{id}` | Owner token | `-` | Rename or change the expiry of one linked token. |
+| DELETE | `/api/{api_version}/server/preferences/tokens/{id}` | Owner token | `-` | Revoke one linked token. |
+| GET | `/api/{api_version}/server/graphql` | Public | `- Transport` | Execute GraphQL read queries; this route is the GraphQL transport itself. |
+| POST | `/api/{api_version}/server/graphql` | Public | `-` | Execute read-only GraphQL queries against the country dataset. |
+| POST | `/api/{api_version}/server/mcp` | Owner token | `- Authenticated` | Handle MCP initialize, discovery, and tool calls scoped to the owner token. |
+| GET | `/api/{api_version}/server/swagger` | Public | `- Document` | Return the OpenAPI document. |
+| GET | `/api/{api_version}` | Public | `get` | Return the API and CLI discovery envelope. |
+| GET | `/api/autodiscover` | Public | `autodiscover` | Return server, API, overlay-address, and CLI version discovery data. |
+| GET | `/api/{api_version}/server/auth/check` | Owner token | `- Authenticated` | Check the bearer token's validity and scopes. |
+| GET | `/api/{api_version}/cli/binaries/{filename}` | Public | `- Binary` | Download a verified static CLI binary. |
+| GET | `/api/healthz` | Public | `health` | Stable unversioned health alias. |
+| GET | `/api/swagger` | Public | `- Document` | Stable unversioned OpenAPI discovery alias. |
+| GET | `/api/graphql` | Public | `- Transport` | Stable unversioned GraphQL GET transport alias. |
+| POST | `/api/graphql` | Public | `-` | Stable unversioned GraphQL POST transport alias. |
+| POST | `/api/mcp` | Owner token | `- Authenticated` | Handle MCP protocol requests using the stable unversioned API alias. |
+| POST | `/mcp` | Owner token | `- Authenticated` | Handle MCP protocol requests using the compatibility endpoint alias. |
+
+### Page routes
+
+| Path | Method | Page or action | Auth | Purpose | Form fields | Paired API route |
+|---|---|---|---|---|---|---|
+| `/` | GET | Home page | Public | Render the country-service home page. | N/A | `/api/{api_version}/homepage` |
+| `/search` | GET | Search page | Public | Render country search results and search form. | `q`, `code`, `region`, `currency`, `language`, `page`, `limit` | `/api/{api_version}/countries/search` |
+| `/coordinates` | GET | Coordinate page | Public | Render the nearest-country lookup form and result. | `lat`, `lon` | `/api/{api_version}/coordinates` |
+| `/server` | GET | Redirect | Public | Redirect to `/server/about`. | N/A | N/A |
+| `/server/healthz` | GET | Health page | Public | Render the service health page. | N/A | `/api/{api_version}/server/healthz` |
+| `/healthz` | GET | Health alias | Public when `server.healthz.root.enabled` is true | Render the service health page. | N/A | `/api/{api_version}/server/healthz` |
+| `/server/about` | GET | About page | Public | Render service information. | N/A | `/api/{api_version}/server/about` |
+| `/server/help` | GET | Help page | Public | Render API usage help. | N/A | `/api/{api_version}/server/help` |
+| `/server/help/mcp` | GET | MCP help page | Public | Render MCP connection help. | N/A | `/api/{api_version}/server/help/mcp` |
+| `/server/privacy` | GET | Privacy page | Public | Render the privacy notice. | N/A | `/api/{api_version}/server/privacy` |
+| `/server/terms` | GET | Terms page | Public | Render service terms. | N/A | `/api/{api_version}/server/terms` |
+| `/server/security` | GET | Security page | Public | Render security reporting information. | N/A | `/api/{api_version}/server/security` |
+| `/server/security/policy` | GET | Security policy page | Public | Render the disclosure policy. | N/A | `/api/{api_version}/server/security/policy` |
+| `/server/security/thanks` | GET | Security acknowledgments | Public | Render disclosed researcher acknowledgments. | N/A | `/api/{api_version}/server/security/thanks` |
+| `/server/contact` | GET | Contact form | Public | Render the contact or security-report form. | N/A | `/api/{api_version}/server/contact` |
+| `/server/contact` | POST | Contact submission | Public, CSRF and antispam | Submit a contact request or security report. | Contact fields and challenge proof | `/api/{api_version}/server/contact` |
+| `/server/ccpa` | POST | CCPA opt-out action | Public, CSRF | Record a Global Privacy Control opt-out request. | Consent form token | N/A |
+| `/server/security/report/{tracking_id}` | GET | Report status page | Public with report status token | Render limited triage state for the matching tracking ID. | `token` query parameter | N/A |
+| `/server/dpo` | GET | DPO page | Public | Render configured DPO contact details. | N/A | `/api/{api_version}/server/dpo` |
+| `/server/preferences` | GET | Preferences page | Public | Render language, appearance, and consent preferences. | N/A | `/api/{api_version}/server/preferences` |
+| `/server/preferences` | POST | Save preferences | Public, CSRF | Save guest language, appearance, and consent preferences. | Theme, language, consent | `/api/{api_version}/server/preferences` |
+| `/server/preferences/sync` | GET | Preference export page | Public | Render preference synchronization. | N/A | `/api/{api_version}/server/preferences/sync` |
+| `/server/preferences/sync/import` | GET | Preference import action | Public | Apply guest preferences from a share link. | `code`, `theme`, `lang` | `/api/{api_version}/server/preferences/sync/import` |
+| `/server/preferences/sync` | POST | Save preferences for sync | Public, CSRF | Save selected guest preferences for synchronization. | `code`, `theme`, `lang` | `/api/{api_version}/server/preferences/sync` |
+| `/server/preferences/tokens` | GET | Token management page | Owner cookie | Render primary and linked owner-token management. | N/A | `/api/{api_version}/server/preferences/tokens` |
+| `/server/preferences/token/create` | POST | Create owner token | Public one-time issue flow | Create the primary owner token once. | One-time issue flow fields | `/api/{api_version}/server/preferences/tokens/primary` |
+| `/server/preferences/token/restore` | POST | Restore owner session | Public one-time restore flow | Restore an owner session by pasting its primary token. | Primary token | N/A |
+| `/server/preferences/token/forget` | POST | Forget owner session | Owner cookie, CSRF | Clear the current browser's owner-token session. | CSRF token | N/A |
+| `/server/preferences/token/reveal` | POST | Reveal primary token | Owner cookie, CSRF | Reveal the primary token once. | CSRF token | `/api/{api_version}/server/preferences/tokens/primary/reveal` |
+| `/server/preferences/token/rotate` | POST | Rotate primary token | Owner cookie, CSRF | Rotate the primary token. | CSRF token | `/api/{api_version}/server/preferences/tokens/primary/rotate` |
+| `/server/preferences/tokens` | POST | Create linked token | Owner cookie, CSRF | Create a linked owner token. | Name, scope, expiry, CSRF token | `/api/{api_version}/server/preferences/tokens` |
+| `/server/preferences/tokens/{id}/reveal` | POST | Reveal linked token | Owner cookie, CSRF | Reveal a linked token once. | CSRF token | `/api/{api_version}/server/preferences/tokens/{id}/reveal` |
+| `/server/preferences/tokens/{id}/rotate` | POST | Rotate linked token | Owner cookie, CSRF | Rotate a linked token. | CSRF token | `/api/{api_version}/server/preferences/tokens/{id}/rotate` |
+| `/server/preferences/tokens/{id}/update` | POST | Update linked token | Owner cookie, CSRF | Rename or change linked-token expiry. | Name, expiry, CSRF token | `/api/{api_version}/server/preferences/tokens/{id}` |
+| `/server/preferences/tokens/{id}/revoke` | POST | Revoke linked token | Owner cookie, CSRF | Revoke a linked token. | CSRF token | `/api/{api_version}/server/preferences/tokens/{id}` |
+| `/server/consent` | POST | Save consent | Public, CSRF | Save or withdraw consent choices. | Consent choices, CSRF token | N/A |
+| `/announcements/dismiss` | POST | Dismiss announcement | Public, CSRF | Dismiss a visible announcement for the browser. | Announcement ID, CSRF token | N/A |
+| `/server/docs/swagger` | GET | Swagger page | Public | Render REST API documentation. | N/A | `/api/{api_version}/server/swagger` |
+| `/server/docs/graphql` | GET | GraphiQL page | Public | Render GraphiQL and its no-JavaScript fallback. | N/A | `/api/{api_version}/server/graphql` |
+| `/manifest.json` | GET | PWA manifest | Public | Serve PWA metadata. | N/A | N/A |
+| `/sw.js` | GET | Service worker | Public | Serve the service worker. | N/A | N/A |
+| `/robots.txt` | GET | Crawler policy | Public | Serve crawler policy. | N/A | N/A |
+| `/sitemap.xml` | GET | Sitemap | Public | Serve the sitemap. | N/A | N/A |
+| `/.well-known/security.txt` | GET | Security contact | Public | Serve security contact information. | N/A | N/A |
+| `/.well-known/pgp-key.asc` | GET | PGP public key | Public when a key is configured | Serve the configured public key. | N/A | N/A |
+| `/.well-known/llms.txt` | GET | Agent discovery | Public | Serve generated agent-discovery text. | N/A | N/A |
+| `/llms.txt` | GET | Agent discovery alias | Public | Serve generated agent-discovery text. | N/A | N/A |
+| `/server/tracking.js` | GET | Tracking bootstrap | Public | Serve the consent-aware tracking bootstrap script. | N/A | N/A |
 
 ### UI components
 

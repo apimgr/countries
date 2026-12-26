@@ -89,7 +89,7 @@ The browser interface also includes `/`, `/search`, and `/coordinates`. The sear
 | POST | `/server/preferences` | Save supported theme and language cookies. Browser forms require the CSRF token rendered by server pages. |
 | GET | `/api/v1/server/swagger` | OpenAPI 3.1 document. |
 | GET | `/api/v1/server/graphql?query=...` | Read-only GraphQL query; optional `variables` and `operationName` parameters are JSON and text respectively. Without `query`, returns `422` with `Content-Type: application/graphql-response+json` and a `VALIDATION_FAILED` error extension. |
-| POST | `/api/v1/server/graphql` | Read-only GraphQL query endpoint with typed public fields for country listing, lookup, search, coordinates, nearby countries, statistics, count, and health. Personalized, authenticated, state-changing, internal, binary, and document routes are not GraphQL fields. |
+| POST | `/api/v1/server/graphql` | Read-only GraphQL query endpoint with typed fields for country listing, lookup, search, coordinates, nearby countries, statistics, counts, API discovery, homepage content, public information pages, and health. Personalized, authenticated, state-changing, internal, binary, transport, and document routes are not GraphQL fields. |
 | POST | `/api/v1/server/mcp` | Streamable HTTP MCP endpoint; requires a valid owner or linked bearer token and protocol revision `2026-07-28`. |
 | GET | `/api/v1/server/help/mcp` | MCP connection details, endpoint URL, aliases, and available tools. |
 | GET | `/api/v1/server/preferences/tokens` | List masked primary and linked tokens with their scope; primary global-scope owner bearer token required. |
