@@ -19,6 +19,7 @@ Started: 2026-12-22
 - [x] API route reference: the homepage data and health text routes were registered but absent from docs/api.md; added both canonical route entries.
 
 ## Pass 5: Spec Compliance
+- [x] Makefile cleanup: `clean` followed caller-overridable `BINDIR` and `RELDIR`; it now removes only `$PROJECT_TMP_DIR/go/bin/` and `$PROJECT_TMP_DIR/go/release/` as PART 25 requires.
 - [x] Scheduler and IP block inventory: all listed core tasks are registered, including `cookie_key_rotation`, `public_ip_refresh`, `health_probe`, and `ip_block_cleanup`; request-flood counting/action, temporary `ip_blocks` persistence and expiry, permanent `security.blocked_ips`, allowlist precedence/release, audit events, and security alert dispatch are implemented.
 - [x] Consent validation: optional tracking/preferences previously accepted malformed or incomplete cookie state; all consumers now require essential consent and a positive timestamp.
 - [x] Consent and CSRF audit events: consent changes now record `compliance.consent_updated`; failed CSRF checks now record `security.csrf_failure` with endpoint and reason.
@@ -31,6 +32,7 @@ Started: 2026-12-22
 - [ ] Database connection mapping: canonical host/port/name/user/password/token/TLS fields now reach all three `OpenConfigured` call sites (`src/app/runtime.go` and `src/config/config.go`); root is implementing the required non-SQLite drivers. Review port/default/secret behavior with that implementation.
 - [x] Database TLS paths: relative certificate paths now resolve under `config_dir/ssl`; traversal, external symlinks, non-regular files, and group/other-accessible Unix private keys are rejected into a safe invalid-path sentinel.
 - [x] CORS contract: moved configuration from legacy `server.cors` mapping to canonical scalar `web.cors`, with legacy migration and fixed spec credentials/max-age behavior; trusted-proxy-learned origins now preserve `X-Forwarded-Proto` and host port.
+- [x] CLI token file path: a configured relative `auth.token_file` was resolved beside a selected profile rather than under the documented CLI `{config_dir}`; configured relative paths now use the CLI config root, while an explicit `--token-file` remains a caller-supplied path.
 - [x] CSRF error contract: frontend token failures returned `FORBIDDEN` / `Invalid CSRF token` — they now return `CSRF_FAILED` with the specified message in HTML, JSON, and plain-text representations.
 - [ ] App areas still to inspect: remaining authentication/authorization, persistence and migrations, scheduled tasks, remaining backup/restore behavior, updater, frontend/accessibility, Tor/I2P implementation details, service/container, CLI, and GraphQL/OpenAPI documentation. REST route documentation and CORS parity were checked in this pass.
 
