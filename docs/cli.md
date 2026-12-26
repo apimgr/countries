@@ -19,7 +19,7 @@ countries-cli [flags] QUERY
 | `stats` | Read dataset statistics. |
 | `request METHOD /api/v1/PATH [JSON_BODY]` | Send a supported native API request to the configured server. Absolute URLs, redirects, and machine-only/server-binary endpoints are rejected. |
 
-The interactive menu and GUI expose these same seven commands in this order. The `request` command accepts a versioned `/api/v1/` path and an optional JSON body; it uses the configured server origin and does not follow redirects. Any positional arguments that do not start with a recognized command are treated as a search query. For example, `countries-cli --server "$SERVER_URL" "South Korea"` is equivalent to `countries-cli --server "$SERVER_URL" search "South Korea"`, where `SERVER_URL` is the URL of your deployment.
+The interactive menu and GUI expose these same seven commands in this order. For screen readers, use the CLI commands; every TUI and GUI action is also available as a command. The `request` command accepts a versioned `/api/v1/` path and an optional JSON body; it uses the configured server origin and does not follow redirects. Any positional arguments that do not start with a recognized command are treated as a search query. For example, `countries-cli --server "$SERVER_URL" "South Korea"` is equivalent to `countries-cli --server "$SERVER_URL" search "South Korea"`, where `SERVER_URL` is the URL of your deployment.
 
 ## Flags
 
@@ -58,9 +58,9 @@ The GUI is implemented with the pure-Go `gogpu/ui` and `gogpu/gogpu` toolkits an
 
 ## Server and configuration
 
-The server URL is selected from `--server`, `COUNTRIES_SERVER_PRIMARY`, then `server.primary` in `cli.yml`. The first-run wizard runs when no server is configured; it does not select an implicit server. The default config directory is the invoking user's OS config directory under `apimgr/countries/`. Config files are written with owner-only permissions.
+The server URL is selected in this order: `--server`, `COUNTRIES_SERVER_PRIMARY`, `DOMAIN` with `PORT`, `server.primary` in `cli.yml`, then the embedded `OfficialSite`. Each candidate is checked through `/api/autodiscover`; a failed explicit `--server` is reported without falling back. The first-run wizard runs when no candidate passes. The default config directory is the invoking user's OS config directory under `apimgr/countries/`. Config files are written with owner-only permissions.
 
-The client reads `auth.token` from its config file unless overridden with `--token` or `--token-file`. Tokens are sent only in the `Authorization: Bearer` header. Output language precedence is `--lang`, `lang` in `cli.yml`, `LANG`, then English. Supported language codes are `en`, `es`, `fr`, `de`, `it`, `ar`, `zh`, and `ja`. The HTTP client timeout is 15 seconds, and response bodies larger than 16 MiB are rejected. `--version` and `--help` print the invoked binary's filename, so those labels remain accurate if the binary is renamed.
+The client reads `auth.token` from its config file unless overridden with `--token` or `--token-file`. Tokens are sent only in the `Authorization: Bearer` header. Output language precedence is `--lang`, `lang` in `cli.yml`, `LC_ALL`, `LANG`, then English. Supported language codes are `en`, `es`, `fr`, `de`, `it`, `ar`, `zh`, and `ja`. The default HTTP client timeout is 30 seconds and can be changed with `server.timeout` or `COUNTRIES_SERVER_TIMEOUT`; response bodies larger than 16 MiB are rejected. `--version` and `--help` print the invoked binary's filename, so those labels remain accurate if the binary is renamed.
 
 `display.mode` in `cli.yml` accepts `auto` (default), `gui`, or `tui`. With no command, auto mode chooses a local GUI when the optional GUI build is available, then an interactive TUI; in a headless environment it prints the usage error and exits with status 2. Any explicit command runs in CLI mode, printing plain output when headless. Help, version, and shell integration options exit without opening an interface.
 
