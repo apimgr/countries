@@ -233,7 +233,6 @@ Tor settings live in `server.d/tor.yml`. `tor.enabled` defaults to `true`; the m
 | `i2p.inbound_quantity` | `5` | Number of parallel inbound tunnels (1–16). |
 | `i2p.outbound_quantity` | `5` | Number of parallel outbound tunnels (1–16). |
 | `i2p.signature_type` | `7` | SAM destination signature type (EdDSA-SHA512-Ed25519). |
-| `i2p.bootstrap_timeout` | `300` | Seconds to wait for destination and tunnels to become ready. |
 
 Tor data/configuration and I2P config/data directories are derived from the standard config/data directories; they are not individually configurable.
 
