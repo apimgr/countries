@@ -89,7 +89,7 @@ Each `scheduler.{id}` task has only `enabled`, `schedule`, `retry_on_fail`, `ret
 | `update.branch` | `stable` | Update channel (`stable`, `beta`, or `devel`; `daily` is normalized to `devel`). |
 | `update.auto_install` | `false` | Allows scheduled checks to stage a checksum-verified update when the server started elevated on Unix. The supervisor applies it on restart. User-mode and Windows services receive a manual update command instead. |
 | `update.defer_days` | `0` | Scheduled stable/beta update notices ignore releases newer than this many days; devel ignores the setting. Manual update commands are never deferred. |
-| `update.cli_min_version` | empty | Minimum companion CLI version. The server returns this value through autodiscovery; a CLI below it refuses further API requests and prints the update command. |
+| `update.cli_min_version` | empty | Minimum companion CLI version. It must match the published artifact's version format (stable SemVer, beta timestamp or SemVer, or devel commit ID); invalid or mismatched values are omitted from autodiscovery and not enforced. A CLI below a valid minimum refuses further API requests and prints the update command. |
 | `proxy.additional` | `[]` | Additional trusted proxy IPs, CIDRs, or domain names. |
 | `contact.dpo.name` | empty | Optional public name shown on `/server/dpo`. |
 | `contact.dpo.email` | empty | Optional DPO email shown on `/server/dpo`; falls back to `contact.general.email`. |

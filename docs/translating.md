@@ -2,6 +2,8 @@
 
 The application currently includes English (`en`), Spanish (`es`), French (`fr`), German (`de`), Italian (`it`), Arabic (`ar`), Chinese (`zh`), and Japanese (`ja`) catalogs in `src/common/i18n/locales/`.
 
+English is the source catalog. AI drafts translations for supported languages when it can write them reliably; human translators refine or correct those strings at any time. If a language is outside the AI assistant's fluency, the translation waits for a human instead of shipping guessed text. The guide documents this workflow and does not credit AI; credits name only human translators and reviewers who choose to be listed.
+
 ## Update a catalog
 
 1. Find the English key in `src/common/i18n/locales/en.json`.
@@ -10,6 +12,8 @@ The application currently includes English (`en`), Spanish (`es`), French (`fr`)
 4. Use each language's natural punctuation and phrasing; do not translate product names, API paths, country codes, or command names.
 5. For Arabic, preserve right-to-left language metadata and check mixed-direction text containing Latin paths, codes, and numbers.
 6. Add or update tests for catalog parity and the translated behavior.
+
+For a human contribution to an existing language, change that locale file only. For a new language, add the locale file and the language registry/configuration entries described in the project specification.
 
 ## Glossary
 
@@ -26,7 +30,7 @@ Keep recurring terms consistent across pages and commands:
 
 ## Review and credits
 
-Check placeholder names and plural categories against the English catalog, then review translated pages at 320, 768, and 1280 pixels. For Arabic, also check right-to-left layout and mixed-script paths and numbers. Contributor credit is optional; when a translator requests credit, add their preferred name or handle to the locale's `meta.translators` field and this guide. Human review is welcome and corrections take precedence over earlier wording.
+Check placeholder names and plural categories against the English catalog, then review translated pages at 320, 768, and 1280 pixels. For Arabic, also check right-to-left layout and mixed-script paths and numbers. Human contributor credit is optional; when a translator requests credit, add their preferred name or handle to the locale's `meta.translators` field and this guide. Human review is welcome and corrections take precedence over earlier wording.
 
 ## Review checklist
 

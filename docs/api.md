@@ -10,7 +10,7 @@ API endpoints return JSON by default. `Accept: application/json` explicitly sele
 
 Frontend pages with matching public GET APIs use the same response model: explicit `Accept: application/json` returns the API envelope, explicit `Accept: text/plain` returns formatted text, and curl/wget or an empty user agent defaults to text. Explicit `Accept: text/html` and text-browser user agents receive server-rendered HTML; the `countries-cli` user agent receives JSON. HTML remains the default for ordinary browsers. API auth and query parameters are preserved during negotiation.
 
-Metrics endpoints keep their protocol media types: Prometheus endpoints return the exposition text format, while Grafana and Loki endpoints return JSON. When `server.metrics.enabled` is true, these paths appear in the runtime-generated OpenAPI document: `/server/metrics[/{prometheus,grafana,loki}]`, `/api/v1/server/metrics[/{prometheus,grafana,loki}]`, and `/api/metrics[/{prometheus,grafana,loki}]`. `/metrics[/{prometheus,grafana,loki}]` is included when `server.metrics.root.enabled` is true. Each service requires its configured bearer token unless unauthenticated access is enabled.
+Metrics endpoints keep their protocol media types: Prometheus endpoints return the exposition text format, while Grafana and Loki endpoints return JSON. Their paths (`/server/metrics`, `/api/v1/server/metrics`, `/api/metrics`, and the optional `/metrics` root alias) are internal monitoring routes and are omitted from OpenAPI, GraphQL, and MCP. Each service requires its configured bearer token unless unauthenticated access is enabled.
 
 Successful public GET responses for country data, search, coordinates, nearby, statistics, and count endpoints use `Cache-Control: public, max-age=30` and vary by language and cookie. Error responses, writes, server pages, and other private API responses use `no-store` or `private, no-store`.
 
@@ -89,7 +89,7 @@ The browser interface also includes `/`, `/search`, and `/coordinates`. The sear
 | POST | `/server/preferences` | Save supported theme and language cookies. Browser forms require the CSRF token rendered by server pages. |
 | GET | `/api/v1/server/swagger` | OpenAPI 3.1 document. |
 | GET | `/api/v1/server/graphql?query=...` | Read-only GraphQL query; optional `variables` and `operationName` parameters are JSON and text respectively. Without `query`, returns `422` with `Content-Type: application/graphql-response+json` and a `VALIDATION_FAILED` error extension. |
-| POST | `/api/v1/server/graphql` | Read-only GraphQL query endpoint with typed fields for country listing, lookup, search, coordinates, nearby countries, statistics, counts, API discovery, homepage content, public information pages, and health. Personalized, authenticated, state-changing, internal, binary, transport, and document routes are not GraphQL fields. |
+| POST | `/api/v1/server/graphql` | Read-only GraphQL query endpoint with typed fields for country listing, lookup, search, coordinates, nearby countries, statistics, counts, API discovery, homepage content, public information pages, and health. Discovery `cliVersions` is a list of `{ key, value }` entries; `value` contains the version and checksum. Personalized, authenticated, state-changing, internal, binary, transport, and document routes are not GraphQL fields. |
 | POST | `/api/v1/server/mcp` | Streamable HTTP MCP endpoint; requires a valid owner or linked bearer token and protocol revision `2026-07-28`. |
 | GET | `/api/v1/server/help/mcp` | MCP connection details, endpoint URL, aliases, and available tools. |
 | GET | `/api/v1/server/preferences/tokens` | List masked primary and linked tokens with their scope; primary global-scope owner bearer token required. |
@@ -125,7 +125,7 @@ The server-rendered browser forms also accept `POST /server/contact`, `POST /ser
 | GET | `/api/autodiscover` | Unversioned server, API, and CLI discovery for clients. |
 | GET | `/api/v1/cli/binaries/{filename}` | Download a verified static companion CLI release binary. Windows URLs omit `.exe`; the server serves the matching executable. |
 
-The stable unversioned API aliases are `/api/healthz`, `/api/swagger`, `/api/graphql`, `/api/mcp`, and `/mcp`; they call the same handlers as their canonical routes without redirects. The plain-text health route is versioned at `/api/v1/server/healthz.txt`. The GraphQL alias accepts both GET queries and JSON POST requests, matching `/api/v1/server/graphql`. Metrics and debug routes are feature/configuration gated and documented in [Integrations](integrations.md) and [Configuration](configuration.md).
+The stable unversioned API aliases are `/api/healthz`, `/api/swagger`, `/api/graphql`, `/api/mcp`, and `/mcp`; they call the same handlers as their canonical routes without redirects. The plain-text health route is versioned at `/api/v1/server/healthz.txt`. The GraphQL alias accepts both GET queries and JSON POST requests, matching `/api/v1/server/graphql`. Metrics and debug routes are feature/configuration gated, stay outside the public OpenAPI and GraphQL documents, and are documented in [Integrations](integrations.md) and [Configuration](configuration.md).
 
 ## Well-known discovery
 
