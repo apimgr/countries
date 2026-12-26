@@ -8,9 +8,10 @@
 - Never use unpinned third-party actions or expose secrets to untrusted jobs.
 
 ## CRITICAL - ALWAYS DO
-- Keep local development and CI workflows distinct; use explicit tool commands in workflows.
+- Ship the required GitHub, GitLab, Gitea, Forgejo, and Jenkins workflows; GitHub Pages docs workflow is GitHub-only.
+- Keep local development and CI workflows distinct; CI uses explicit commands and builds must succeed with cold caches.
 - Run required build, test, lint, coverage, security, and workflow-policy checks.
-- Pin third-party workflow actions to full commit SHAs and preserve required permissions and triggers.
+- Pin third-party GitHub actions to full commit SHAs; preserve permissions, provider-specific triggers, and same-ref cancellation semantics.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

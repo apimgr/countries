@@ -1,8 +1,10 @@
 # Configuration
 
-The server loads `server.yml`, ordered `server.d/*.yml` and `server.d/*.yaml` drop-ins, and `secrets.yml` into one validated configuration. Drop-ins merge by dotted key; later files replace earlier scalar and list values. Older installations with `yaml.d/` are migrated by renaming the directory to `server.d/`; if both directories exist, `server.d/` takes precedence. Every setting may be placed in `server.yml` or any drop-in; filenames shown below are examples. Files are restricted to owner access. Use `--config DIR`, `--data DIR`, `--cache DIR`, `--log DIR`, `--backup DIR`, and `--pid FILE` to override paths. The matching environment overrides are `CONFIG_DIR`, `DATA_DIR`, `CACHE_DIR`, `LOG_DIR`, and `BACKUP_DIR`; `DATABASE_DIR` selects the SQLite directory.
+The server loads `server.yml`, ordered `server.d/*.yml` and `server.d/*.yaml` drop-ins, and `secrets.yml` into one validated configuration. Drop-ins merge by dotted key; later files replace earlier scalar and list values. Older installations with `yaml.d/` are migrated by renaming the directory to `server.d/`; if both directories exist, `server.d/` takes precedence. Every setting may be placed in `server.yml` or any drop-in; filenames shown below are examples. Symlinks on app paths such as `server.yml` are followed, and writes update the target while preserving the link. An individual drop-in symlink may target any location and is read through the link, but its target must already be mode `0600`; the server never changes or replaces a nested drop-in symlink target. Use `--config DIR`, `--data DIR`, `--cache DIR`, `--log DIR`, `--backup DIR`, and `--pid FILE` to override paths. The matching environment overrides are `CONFIG_DIR`, `DATA_DIR`, `CACHE_DIR`, `LOG_DIR`, and `BACKUP_DIR`; `DATABASE_DIR` selects the SQLite directory.
 
-At every startup, the server migrates the legacy keys below in place in the file where each key is found. It never moves a setting between `server.yml` and a `server.d/` drop-in. Before changing a file, it saves a byte-for-byte `.bak` beside it (`0600`, replaced by the next change, and never loaded). It then atomically rewrites only affected keys and keeps the file's remaining content and comments. If a directory cannot be written, that source file is left unchanged; the legacy value is read as its canonical setting for that run, with one warning. Canonical values win unless a row says otherwise. Differing legacy DNS provider aliases with no canonical provider are preserved in each source and backup, skipped, and reported as degraded configuration. Unlisted keys inside defined sections are retained with one warning.
+`secrets.yml` overrides other file sources only for the credential keys listed in this reference. Other keys in it are ignored with one warning and left in the file so the operator can move them. The DNS credential path `DNSUPDATE_TSIG_FILE` stays in `server.yml` or a drop-in; it is never stored as a credential.
+
+At every startup, the server migrates the legacy keys below in place in the file where each key is found. It never moves a setting between `server.yml` and a `server.d/` drop-in. Before changing a file, it saves a byte-for-byte `.bak` beside it (`0600`, replaced by the next change, and never loaded). It then atomically rewrites only affected keys and keeps the file's remaining content and comments. If a directory cannot be written, that source file is left unchanged; the legacy value is read as its canonical setting for that run, with one warning. Secrets in a read-only symlinked drop-in are also used for that run, but are not copied into `secrets.yml` or written back through the link. A value already present in `secrets.yml` keeps precedence. Canonical values win unless a row says otherwise. Differing legacy DNS provider aliases with no canonical provider are preserved in each source and backup, skipped, and reported as degraded configuration. Unlisted keys inside defined sections are retained with one warning.
 
 | Legacy key | Migration |
 |---|---|
@@ -95,7 +97,7 @@ Each `scheduler.{id}` task has only `enabled`, `schedule`, `retry_on_fail`, `ret
 | `contact.abuse.email` | empty | Public recipient for abuse and DMCA reports; falls back to general, then admin. |
 | `contact.admin.email` | empty | Private fallback recipient for report delivery. It is never shown on the report chooser. |
 | `contact.security.email` | empty | Private recipient for deployment security reports. |
-| `contact.{admin,security,abuse,general}.webhooks_{transport}` | empty | Role-specific HTTPS webhook destinations for operational events and report summaries. Supported transports are Telegram, Discord, Slack, Mattermost, Pushover, Gotify, and generic JSON. Empty role transports fall back through the same role chain as email. Each configured destination has a generated signing secret in `secrets.yml`; webhook messages never contain report bodies or sender contact details. Failed deliveries retry at 1m, 5m, 15m, 1h, 6h, and 24h, then are dropped and rate-limited in logs. |
+| `contact.{admin,security,abuse,general}.webhooks_{transport}` | empty | Role-specific HTTPS webhook destinations for operational events and report summaries. Supported transports are Telegram, Discord, Slack, Mattermost, Pushover, Gotify, and generic JSON. Configured destinations and their generated signing secrets are stored in `secrets.yml`. Empty role transports fall back through the same role chain as email. Webhook messages never contain report bodies or sender contact details. Failed deliveries retry at 1m, 5m, 15m, 1h, 6h, and 24h, then are dropped and rate-limited in logs. |
 | `notify.database_error.enabled` | `true` | Enable email alerts for sustained database probe failures; the connection check still runs when alerts are disabled. |
 | `notify.database_error.failures` | `3` | Consecutive failed probes before the first alert. |
 | `notify.database_error.check_interval` | `1m` | Database connection probe interval. |
@@ -148,7 +150,7 @@ Each `scheduler.{id}` task has only `enabled`, `schedule`, `retry_on_fail`, `ret
 | `ssl.letsencrypt.challenge` | `http-01` | ACME challenge: `http-01`, `tls-alpn-01`, or `dns-01`. |
 | `ssl.letsencrypt.staging` | `false` | Use the ACME staging service. |
 | `ssl.letsencrypt.dns_provider` | empty | lego DNS provider name when using DNS-01. |
-| `ssl.letsencrypt.dns_credentials` | `{}` | Flat map of lego provider environment-variable names to secret values; stored encrypted in `secrets.yml`. |
+| `ssl.letsencrypt.dns_credentials` | `{}` | Flat map of lego provider environment-variable names to secret values; entries are stored encrypted in `secrets.yml`. `DNSUPDATE_TSIG_FILE` is a path, so it stays in `server.yml` or a drop-in and is never stored in `secrets.yml`. |
 | `cache.type` | `memory` | Cache backend: `none`, `memory`, `valkey`, or `redis`. |
 | `cache.url` | empty | Full Valkey/Redis connection URL; takes precedence over separate connection fields. |
 | `cache.host` | Loopback address | Cache host when no URL is configured. |
@@ -180,6 +182,14 @@ Each `scheduler.{id}` task has only `enabled`, `schedule`, `retry_on_fail`, `ret
 | `i18n.available_languages` | All embedded locales (`en`, `es`, `fr`, `de`, `it`, `ar`, `zh`, `ja`) | Languages available for server-rendered pages and notifications; operators may narrow the list but cannot remove any of the six required minimum languages. |
 
 The `server.yml` node-specific keys include `debug.*` diagnostic settings, but the runtime debug flag itself has no configuration key. Debug diagnostics require `--debug`, a truthy `DEBUG` value, or `MODE=debug` with `DEBUG` unset; the nested settings only control which diagnostics run after that explicit opt-in.
+
+### Database connection strings and TLS
+
+`db.url` selects the driver from its form and takes precedence over `db.driver`, `host`, `port`, `name`, `username`, `password`, and `sslmode`. Accepted forms include SQLite paths and `file:` URLs; `libsql://`, `https://`, and restricted private-network `http://` URLs; PostgreSQL `postgres://` or `postgresql://` URLs and libpq key-value strings; MySQL/MariaDB URLs; and SQL Server `sqlserver://` or `mssql://` URLs and ADO.NET strings. For example, PostgreSQL accepts `host=db.example port=5432 dbname=countries user=app password=secret`; SQL Server accepts `Server=db.example,1433;Database=countries;User Id=app;Password=secret;Encrypt=True`.
+
+`DATABASE_URL` seeds `db.url` on the first run and wins over the `DB_*` variables. Without `DATABASE_URL`, the `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `DB_TOKEN` variables seed their matching fields on the first run. These variables are ignored after the connection is saved; change the files to change the connection. A connection string carrying a password or token is stored in `secrets.yml` and is redacted in configuration output and logs. Native connection strings with a `Password` or `password` value are treated as credentials too. `db.token` is the separate libSQL token field.
+
+TLS is enabled only when the URL or `db.sslmode` requests it. `disable` turns TLS off; `prefer` uses TLS when offered without verifying the certificate; `require` uses TLS without certificate verification; `verify-ca` checks the certificate chain; and `verify-full` checks the chain and host name. PostgreSQL uses `sslmode`; MySQL/MariaDB accept `tls` or `ssl` URL options; SQL Server uses `encrypt` and `TrustServerCertificate`. A URL TLS option takes precedence over `db.sslmode`. With no explicit mode, `db.ssl_ca` selects `verify-full`; `db.ssl_cert` and `db.ssl_key` must be supplied together and request TLS. SQL Server URL connection strings accept `ssl_ca` or `sslrootcert` for the CA and `ssl_cert`/`sslcert` plus `ssl_key`/`sslkey` for a client certificate pair; `verify-ca` validates the chain without checking the host name. A CA or client certificate cannot be combined with a disabled TLS mode. Relative certificate paths resolve under `{config_dir}/ssl/`; these paths are configuration values, not secrets. libSQL always verifies TLS using system roots and does not use these three file settings. Invalid connection settings leave the server running with the database in maintenance mode.
 
 ## Security IP settings
 
@@ -247,7 +257,7 @@ Tor data/configuration and I2P config/data directories are derived from the stan
 | `server.d/app.yml` | Example filename for project-specific settings. |
 | `secrets.yml` | Credentials and generated secrets only. |
 
-The server does not move settings between `server.yml` and drop-ins. Drop-ins merge in filename byte order after `server.yml`; `secrets.yml` merges last. Maps merge recursively, while a later scalar or list replaces the earlier value. Configuration files are mode `0600`, and `server.d/` is mode `0700`.
+The server does not move settings between `server.yml` and drop-ins. Drop-ins merge in filename byte order after `server.yml`; `secrets.yml` merges last. Maps merge recursively, while a later scalar or list replaces the earlier value. A setting changed by a server command is written to the file that currently supplies it; if only the built-in default supplies it, the command writes to `server.yml`. Credentials always go to `secrets.yml`. The command changes only the requested key, preserves the other file content and comments, and atomically replaces the file with mode `0600`. If the supplying file cannot be written, the command reports that file and does not write the value elsewhere. The server never creates files in `server.d/`; drop-ins are operator-provided. Configuration files are mode `0600`, and `server.d/` is mode `0700`.
 
 ## Web pages and discovery
 
@@ -579,8 +589,10 @@ Each task accepts `enabled`, `schedule`, `retry_on_fail`, `retry_delay`, and `ti
 | `limit.health.window` | `60` | Health-request window in seconds. |
 | `limit.strict.requests` | `10` | Sensitive token-operation attempts per client/owner. Limits are always on; there is no `enabled` switch. |
 | `limit.strict.window` | `900` | Strict-operation window in seconds. |
-| `limit.auth_failures.requests` | `5` | Failed authentication attempts per IP before lockout. |
-| `limit.auth_failures.window` | `900` | Failed-authentication window in seconds. |
+| `limit.auth_failures.requests` | `5` | Failed authentication attempts per IP before lockout; valid credentials from a locked IP remain blocked until the window falls below the limit. |
+| `limit.auth_failures.window` | `900` | Shared sliding window in seconds for the per-IP, token-prefix, and global failed-authentication budgets. |
+| `limit.auth_failures.prefix_requests` | `20` | Failed comparisons sharing the first eight characters of one existing owner-token prefix, across all IPs. Valid tokens are never blocked by this budget. |
+| `limit.auth_failures.global_requests` | `1000` | Failed authentication attempts server-wide in the same window. Valid tokens are never blocked by this budget. |
 | `limit.global_burst` | `240` | Total requests per client per minute across classes. |
 | `log.access.type` | `apache` | Access-log format (`apache`, `nginx`, `json`, or `custom`). |
 | `log.level` | mode-derived | Application log level; an explicit value overrides the mode default. |
@@ -610,7 +622,7 @@ Use `tracking.url` for Matomo, Piwik, Open Web Analytics, and Umami. It is optio
 
 ## CLI settings
 
-The client reads `cli.yml` under the operating system's user config directory at `apimgr/countries/cli.yml`. It supports `server.primary`, `auth.token`, `defaults.output` (`table`, `plain`, or `json`), `lang`, `display.mode`, `tui.theme`, and `update.auto`/`update.channel`. Config files are restricted to owner access. `--server` and `COUNTRIES_SERVER_PRIMARY` take precedence over the file. The first-run setup can save to a file selected by `--config`; “Set as default server” also saves to the default file.
+The client reads `cli.yml` under the operating system's user config directory at `apimgr/countries/cli.yml`. It creates a missing file on the first normal run with owner-only permissions and sane defaults. It supports `server.primary`, `server.timeout`, `auth.token`, `output.format` (`table`, `plain`, or `json`), `output.color`, `output.emoji`, `debug`, `lang`, `display.mode`, `tui.theme`, and `update.auto`/`update.channel`. Server candidates are tried in this order: `--server`, `COUNTRIES_SERVER_PRIMARY`, `DOMAIN` with optional `PORT`, `server.primary`, then the embedded official site. Every candidate must return this project's identity from `GET /api/autodiscover`; a failing flag or environment value is an error, while an invalid configured or official-site candidate is skipped. A checked `--server` value is saved only when `server.primary` is empty or invalid. `COUNTRIES_SERVER_TIMEOUT` overrides `server.timeout`; `COUNTRIES_OUTPUT_FORMAT`, `COUNTRIES_OUTPUT_EMOJI`, and `COUNTRIES_DEBUG` override their config values, and the flag takes priority over the format environment variable. The current CLI renders no emoji glyphs, so `output.emoji` has no visible effect; it resolves the setting for consistent output policy, while pipes, `NO_COLOR`, and `TERM=dumb` disable emoji output. The first-run setup can save to a file selected by `--config`; “Set as default server” also saves to the default file.
 
 The server's companion CLI release files are provisioned under `{data_dir}/cli/`. Configure the directory and optional download authentication in `server.d/maintenance.yml` (the server never downloads or builds these files):
 
@@ -653,8 +665,6 @@ These settings complete the PART 5 reference above. Their defaults and behavior 
 | `output.color` | `auto` | Color of the server's own terminal output: `auto`, or any truthy or falsey value (`--color`, `{PROJECT_NAME}_OUTPUT_COLOR`); a non-empty `NO_COLOR` overrides it (PART 8) |
 | `output.emoji` | unset | Truthy or falsey forces emojis on or off; unset is automatic (`{PROJECT_NAME}_OUTPUT_EMOJI`); a non-empty `NO_COLOR` overrides it (PART 8) |
 | `ssl.letsencrypt.domains` | `[]` | Certificate domains |
-| `limit.auth_failures.prefix_requests` | `20` | Failed comparisons against one token prefix, all IPs together |
-| `limit.auth_failures.global_requests` | `1000` | failed attempts server-wide |
 | `limit.max_active_requests` | `CPU-scaled` | Optional override; omitted, it is `max(32, min(4096, logical CPUs × 64))` |
 | `web.headers.clear_site_data_on_consent_withdrawal` | `true` | Send `Clear-Site-Data` when consent is withdrawn |
 | `web.headers.clear_site_data_execution_contexts` | `false` | `true`: token-revocation responses also send `executionContexts`, which reloads open SPA tabs (Forget, which revokes nothing, never does) |

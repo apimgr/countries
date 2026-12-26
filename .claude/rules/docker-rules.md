@@ -10,7 +10,7 @@
 ## CRITICAL - ALWAYS DO
 - Keep Docker files under `docker/` and build-time overlay files under `docker/rootfs/`.
 - Use a multi-stage build and the required `entrypoint.sh` for container startup.
-- Run containers with the required project-prefixed names, bounded resources, and cleanup behavior.
+- Use required project-prefixed names, resource bounds, health behavior, startup defaults, and cleanup. Runtime data must remain in declared mounts, not the image or checkout.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

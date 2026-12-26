@@ -9,8 +9,9 @@
 
 ## CRITICAL - ALWAYS DO
 - Detect escalation capability before prompting; use a user service when system escalation is unavailable and supported.
-- Support all service managers required by the specification.
-- Follow the documented service account, privilege-drop, init detection, and lifecycle behavior.
+- Support systemd, OpenRC, runit, s6, SysVinit, launchd, rc.d, and Windows Service as specified.
+- Follow the documented service account, privilege-drop, init detection, and lifecycle behavior; OpenRC and SysV use the supervisor PID path distinct from the server PID file.
+- For runit, use the active `runsvdir` scan directory (documented fallbacks only) and wait up to 10 seconds for `supervise/ok` after linking.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

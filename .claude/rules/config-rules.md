@@ -4,14 +4,15 @@
 
 ## CRITICAL - NEVER DO
 - Never use inline comments in YAML; comments go above the setting.
+- Never use `SafePath` for resource filenames or `SafeResourcePath` for configured identifiers; they enforce different contracts.
 - Never accept unvalidated paths or identifiers derived from input.
 - Never let invalid configuration crash startup or disable security checks.
 
 ## CRITICAL - ALWAYS DO
-- Use `server.yml` as the canonical configuration file and follow the documented `server.d/` and `secrets.yml` split.
+- Keep `server.yml` canonical; follow PART 5's file ownership, precedence, `server.d/`, and `secrets.yml` rules.
 - Normalize and validate paths before use, including containment checks for user-supplied paths.
 - Preserve middleware ordering and the original TCP peer when resolving trusted proxy addresses.
-- Warn and use the documented default for invalid settings.
+- Preserve config source and hot-reload boundaries; invalid settings warn and use the setting's documented default.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

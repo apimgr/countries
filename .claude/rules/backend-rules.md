@@ -11,9 +11,10 @@
 ## CRITICAL - ALWAYS DO
 - Return the canonical error contract and log actionable internal context without exposing it to clients.
 - Run database startup changes in order: create tables, add missing columns, migrate data, then create indexes, views, and triggers. Keep each phase idempotent and automatic at startup.
-- Keep public output limited to public-safe operational data; gate detailed diagnostics as specified.
+- Keep public output limited to public-safe data; health checks read cached results and never trigger probes or network work.
 - Leave Go TLS hybrid `X25519MLKEM768` enabled by default on listeners and outbound clients; never set `CurvePreferences` or `GODEBUG=tlsmlkem=0`.
-- Implement required Tor support and follow the distinct runtime defaults for optional I2P support.
+- Implement app-scoped Tor support with its own process; include I2P in code, image, and tests with its distinct runtime defaults.
+- Keep resource paths normalized and checked against their base directory. Database startup migrations stay ordered, idempotent, and automatic.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

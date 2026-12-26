@@ -9,11 +9,11 @@
 - Never put non-ReadTheDocs content under `docs/`.
 
 ## CRITICAL - ALWAYS DO
-- Put runtime, test data, and test-script build artifacts in project-scoped temporary directories and clean them according to the script contract. Local Makefile build and release outputs also stay outside the checkout.
+- Put runtime, test data, coverage, and test-script build artifacts in project-scoped temporary directories outside the checkout; clean them according to the script contract.
 - Keep `make test` as the commit gate: it runs Go quality checks and unit coverage, then the basic Docker binary tier through `./tests/run_tests.sh`.
 - Run `./tests/incus.sh` as the separate full-app init-system check; run `./tests/e2e.sh` on demand, outside the commit gate.
-- Maintain ReadTheDocs documentation that describes the shipped product accurately.
-- Keep localization, English fallback behavior, accessibility, and JavaScript-on/off behavior compliant.
+- Maintain ReadTheDocs-ready documentation that describes the shipped browser, CLI, API, configuration, and enabled protocol surfaces accurately.
+- Keep localization keys synchronized with English, with fallback behavior, accessibility, and JavaScript-on/off behavior compliant.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

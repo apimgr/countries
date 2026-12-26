@@ -14,7 +14,7 @@
 
 ## API autodiscovery
 
-`GET /api/autodiscover` is unversioned so a client can learn the current API base path before constructing versioned requests. It requires no authentication and returns a JSON object containing the server name, version and build date; `api_base_path`; `cli_versions`; and `cli_min_version`.
+`GET /api/autodiscover` is unversioned so a client can learn the current API version before constructing versioned requests. It requires no authentication and returns the standard success envelope with `data.name`, `data.version`, `data.api.current_version`, `data.urls`, `data.cli_versions`, and `data.cli_min_version`. The `data.onion` and `data.i2p` fields appear only when the corresponding overlay is enabled and exposed. `data.urls` contains the public origins clients may use; overlay addresses use their dedicated fields.
 
 Each `cli_versions` entry is keyed by platform and architecture, such as `linux-amd64`, and contains the version from `version.txt` and the SHA-256 checksum verified against `sha256.txt` and the binary contents. The operator provisions release files in `{data_dir}/cli/`; an empty or invalid directory publishes no binaries. Windows downloads use the extensionless platform URL and serve the matching `.exe` file. `cli_min_version` is the configured minimum companion-client version; an empty value means the server does not enforce a minimum.
 

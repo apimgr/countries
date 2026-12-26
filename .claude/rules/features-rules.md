@@ -13,13 +13,15 @@
 - Provide customizable email templates and follow the documented TLS behavior.
 - Start the built-in scheduler with the application and isolate each task run.
 - Use the required GeoIP data source and update it through the scheduler; apply it as a risk signal.
-- Provide Prometheus-compatible metrics and the specified backup/restore and update behavior.
+- Provide Prometheus metrics with the specified cardinality and protect backup/restore secrets and consistency.
+- Select releases using the exact stable, beta, and devel ordering rules; scheduled `defer_days` applies only to stable/beta.
+- Persist successful update checks in the singleton `update_check_state` row. `--status` reads that state only, marks stale or version-mismatched results unknown, and reports scheduled failures without changing health status.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |----------|--------|----------------|
 | Does GeoIP alone authorize a request? | No; it may deny or raise risk, never grant access | PART 19 |
-| Is update installation automatic by default? | No; follow the explicit operator approval contract | PART 22 |
+| Is update installation automatic by default? | `auto_install` defaults off; only the scheduled task may stage when enabled | PART 22 |
 
 ## TERMINOLOGY
 | Term | Meaning |

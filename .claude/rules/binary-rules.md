@@ -8,10 +8,10 @@
 - Never mix diagnostics with machine-readable stdout output.
 
 ## CRITICAL - ALWAYS DO
-- Provide both the server binary and its companion client.
+- Build the server and required companion client as static default artifacts; the optional GUI client is a separate dynamically linked artifact.
 - Show the actual executable name in user-facing help and usage output.
 - Send errors, warnings, and diagnostics to stderr; keep JSON and other machine output clean on stdout.
-- Follow the documented flag, output, and client authentication contracts.
+- Follow the documented flag, exit-code, output-stream, and client authentication contracts. `NO_COLOR` affects color and emoji, not unrelated terminal controls; `TERM=dumb` disables ANSI controls.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

@@ -12,7 +12,7 @@ Frontend pages with matching public GET APIs use the same response model: explic
 
 Metrics endpoints keep their protocol media types: Prometheus endpoints return the exposition text format, while Grafana and Loki endpoints return JSON. When `server.metrics.enabled` is true, these paths appear in the runtime-generated OpenAPI document: `/server/metrics[/{prometheus,grafana,loki}]`, `/api/v1/server/metrics[/{prometheus,grafana,loki}]`, and `/api/metrics[/{prometheus,grafana,loki}]`. `/metrics[/{prometheus,grafana,loki}]` is included when `server.metrics.root.enabled` is true. Each service requires its configured bearer token unless unauthenticated access is enabled.
 
-Successful public GET responses for country data, search, coordinates, nearby, statistics, and count endpoints use `Cache-Control: public, max-age=60` and vary by language and cookie. Error responses, writes, server pages, and other private API responses use `no-store` or `private, no-store`.
+Successful public GET responses for country data, search, coordinates, nearby, statistics, and count endpoints use `Cache-Control: public, max-age=30` and vary by language and cookie. Error responses, writes, server pages, and other private API responses use `no-store` or `private, no-store`.
 
 When debug endpoints are enabled with `--debug`, a truthy `DEBUG`, or `MODE=debug` with `DEBUG` unset, every root `/debug/*` route requires the operator bearer token. The routes include `/debug/config`, `/debug/routes`, `/debug/cache`, `/debug/db`, `/debug/scheduler`, `/debug/components` (the shared component-state gallery), `/debug/error500`, `/debug/memory`, `/debug/goroutines`, `/debug/vars`, and `/debug/pprof` with its profile subpaths. `server.debug.pprof` and `server.debug.runtime_endpoints` can disable their endpoint groups. Debug routes have no API aliases and are absent when the runtime debug flag is off. Configuration output omits secret-only fields; goroutine stacks are returned as plain text.
 
@@ -60,7 +60,7 @@ curl -q -LSsf -X POST \
 
 ## Server endpoints
 
-The browser interface also includes `/`, `/search`, and `/coordinates`. Server pages include `/server/about`, `/server/contact`, `/server/dpo`, `/server/help`, `/server/help/mcp`, `/server/healthz`, `/server/preferences`, `/server/preferences/sync`, `/server/preferences/tokens`, `/server/privacy`, `/server/security`, `/server/security/policy`, `/server/security/thanks`, and `/server/terms`. `/server/security/report/{tracking_id}?token={status_token}` is a one-time-per-day emailed status page and has no API mirror. `/server/docs/swagger` renders the OpenAPI explorer for graphical browsers and a server-rendered method, path, and summary list for text browsers; `/server/docs/graphql` renders the GraphQL explorer with a GET API fallback for text browsers. `/server` redirects to `/server/about`; `/healthz` is available only when `server.healthz.root.enabled` is true. The contact page is a reporting and privacy-request channel, not general support. It handles security reports, abuse/terms reports, DMCA notices, and privacy requests.
+The browser interface also includes `/`, `/search`, and `/coordinates`. The search and coordinate pages use server-rendered GET forms (`q` for search; `lat` and `lon` for coordinates). Server pages include `/server/about`, `/server/contact`, `/server/dpo`, `/server/help`, `/server/help/mcp`, `/server/healthz`, `/server/preferences`, `/server/preferences/sync`, `/server/preferences/tokens`, `/server/privacy`, `/server/security`, `/server/security/policy`, `/server/security/thanks`, and `/server/terms`. `/server/security/report/{tracking_id}?token={status_token}` is a one-time-per-day emailed status page and has no API mirror. `/server/docs/swagger` renders the OpenAPI explorer for graphical browsers and a server-rendered method, path, and summary list for text browsers; without JavaScript it links to the OpenAPI JSON document. `/server/docs/graphql` renders the GraphQL explorer with a GET API fallback for text browsers; without JavaScript its query form sends a GET request directly to `/api/{api_version}/server/graphql` and displays the JSON response. `/server` redirects to `/server/about`; `/healthz` is available only when `server.healthz.root.enabled` is true. The contact page is a reporting and privacy-request channel, not general support. It handles security reports, abuse/terms reports, DMCA notices, and privacy requests.
 
 | Method | Path | Description |
 |---|---|---|
@@ -88,8 +88,8 @@ The browser interface also includes `/`, `/search`, and `/coordinates`. Server p
 | GET | `/server/preferences/sync` | Browser page to copy a code representing the current theme and language preferences and apply a code from another browser. |
 | POST | `/server/preferences` | Save supported theme and language cookies. Browser forms require the CSRF token rendered by server pages. |
 | GET | `/api/v1/server/swagger` | OpenAPI 3.1 document. |
-| GET | `/api/v1/server/graphql?query=...` | Read-only GraphQL query; optional `variables` and `operationName` parameters are JSON and text respectively. Without `query`, returns a short plain-text usage message. |
-| POST | `/api/v1/server/graphql` | Read-only GraphQL query endpoint. The `read(path:)` field executes allowlisted GET JSON APIs with the caller's bearer token and request context; state-changing GET, text, internal, and documentation paths are excluded. |
+| GET | `/api/v1/server/graphql?query=...` | Read-only GraphQL query; optional `variables` and `operationName` parameters are JSON and text respectively. Without `query`, returns `422` with `Content-Type: application/graphql-response+json` and a `VALIDATION_FAILED` error extension. |
+| POST | `/api/v1/server/graphql` | Read-only GraphQL query endpoint with typed public fields for country listing, lookup, search, coordinates, nearby countries, statistics, count, and health. Personalized, authenticated, state-changing, internal, binary, and document routes are not GraphQL fields. |
 | POST | `/api/v1/server/mcp` | Streamable HTTP MCP endpoint; requires a valid owner or linked bearer token and protocol revision `2026-07-28`. |
 | GET | `/api/v1/server/help/mcp` | MCP connection details, endpoint URL, aliases, and available tools. |
 | GET | `/api/v1/server/preferences/tokens` | List masked primary and linked tokens with their scope; primary global-scope owner bearer token required. |
@@ -133,7 +133,7 @@ The stable unversioned API aliases are `/api/healthz`, `/api/swagger`, `/api/gra
 
 `/.well-known/pgp-key.asc` serves the ASCII-armored public security-report key as `application/pgp-keys` when a key exists; it returns 404 when no key has been generated. The security overview links to the disclosure policy and acknowledgments pages.
 
-`/robots.txt` reflects the configured public crawl rules and includes an absolute `Sitemap:` URL. `/sitemap.xml` is generated per request, includes only allowed public HTML pages, and excludes API, contact, and preference endpoints.
+`/robots.txt` reflects the configured public crawl rules and includes an absolute `Sitemap:` URL. `/sitemap.xml` is generated per request, includes only allowed public HTML pages, and excludes API, contact, and preference endpoints. It assigns the homepage priority `1.0` with daily change frequency, public pages `0.8` weekly, and API documentation pages `0.7` weekly. `/sitemap-{n}.xml` is reserved for split sitemap files and returns 404 while the sitemap is not split.
 
 ## Browser preferences
 

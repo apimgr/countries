@@ -3,7 +3,7 @@
 [![CI](https://github.com/apimgr/countries/actions/workflows/ci.yml/badge.svg)](https://github.com/apimgr/countries/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/apimgr/countries)](https://github.com/apimgr/countries/releases)
 [![License](https://img.shields.io/github/license/apimgr/countries)](LICENSE.md)
-[![Documentation](https://readthedocs.org/projects/apimgr-countries/badge/?version=latest)](https://apimgr-countries.readthedocs.io/)
+[![Documentation](https://img.shields.io/badge/docs-source-blue)](https://github.com/apimgr/countries/tree/main/docs)
 
 ## About
 

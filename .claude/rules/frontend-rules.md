@@ -8,11 +8,11 @@
 - Never create an admin dashboard or settings page unless the specification explicitly requires it.
 
 ## CRITICAL - ALWAYS DO
-- Build a complete, professional, mobile-first frontend that follows the API/page pairing rule.
-- Make every feature usable without JavaScript; JavaScript may enhance the experience.
+- Build a professional, mobile-first frontend and follow the API/page pairing rule, including the documented system-page exceptions.
+- Make core operations work without JavaScript; JavaScript may enhance them. CRUD must support browser, API, and CLI modes where the product defines it.
 - Keep page data and behavior consistent with its public API endpoint.
 - Follow the documented CORS, accessibility, localization, layout, and asset-loading contracts.
-- Register and update the service worker only for installed apps or pages that require it; ordinary browser tabs must remove the app-scoped registration and caches safely.
+- Meet the documented accessibility, localization, theme, metadata, cache, and service-worker contracts; ordinary browser tabs must remove app-scoped registrations and caches safely.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

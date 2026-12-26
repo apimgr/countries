@@ -10,7 +10,8 @@
 ## CRITICAL - ALWAYS DO
 - Keep build, test, and Docker compilation inside the specified containers.
 - Put local build and release outputs under the project-scoped temporary root outside the checkout.
-- Make `make test` run the required analysis, script checks, vulnerability scan, unit tests with coverage, and the basic binary checks through `./tests/run_tests.sh`.
+- Make `make test` follow PART 25's exact required phases and invoke the basic binary tier through `./tests/run_tests.sh`.
+- Keep all ordinary Go builds and tests in Docker; use the specified project temp root and canonical Go caches.
 - Keep local development and CI/CD responsibilities separate.
 
 ## KEY DECISIONS

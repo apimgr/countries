@@ -8,10 +8,11 @@
 - Never expose non-public-safe health or version data.
 
 ## CRITICAL - ALWAYS DO
-- Keep backend and frontend health fields in the exact specified order and shape.
+- Keep backend and frontend health fields in the exact specified order and shape; expose only public-safe values and stable feature status words.
 - Version canonical API routes; use only the explicitly documented unversioned exceptions.
 - Mount an unversioned exception to the same handler as its canonical route; do not redirect it.
 - Provide built-in Let's Encrypt support and follow the documented challenge and credential handling.
+- Keep API route inventories in IDEA.md complete; route drift checks cover native, compatibility, and server-rendered page routes separately.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

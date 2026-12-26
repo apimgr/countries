@@ -3,7 +3,7 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Never guess, skip reading, or claim completion without verifying the result.
+- Never guess, skip reading, or claim completion without completing the applicable verification.
 - Never modify `AI.md`; it is the authoritative, read-only specification.
 - Never add features outside the specification or leave placeholders in user-facing pages.
 - Never let code, existing docs, audit reports, or TODO files override `AI.md`.
@@ -12,7 +12,8 @@
 - Read the relevant `AI.md` PART and the current file before changing it.
 - Keep `README.md`, `docs/`, REST, GraphQL, OpenAPI, and server pages in sync.
 - Preserve user changes and report actual validation results.
-- Track project implementation work in `TODO.AI.md`; report template defects only in the parent `TODO.API.md` inbox.
+- Search and read every project reference to a changed topic before editing, then search again and account for remaining matches.
+- Track unfinished project implementation work only in `TODO.AI.md`; use `AUDIT.AI.md` only for an explicit audit with more than five findings, and delete it when all findings are resolved.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
@@ -26,7 +27,7 @@
 | Authoritative spec | The project's read-only `AI.md` |
 
 ## QUICK REFERENCE
-Do not claim done until requirements are implemented and their applicable checks pass.
+Do not claim done until requirements are implemented and applicable checks pass. Keep each rule file at 200 lines or fewer; regenerate all rule files when AI.md is newer.
 
 ---
 For complete details, see AI.md PART 0 and PART 1.
