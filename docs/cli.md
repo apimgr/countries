@@ -106,9 +106,19 @@ countries --maintenance scheduler run TASK_ID
 countries --maintenance scheduler enable TASK_ID
 countries --maintenance scheduler disable TASK_ID
 countries --maintenance scheduler history TASK_ID
+countries --maintenance tor status
+countries --maintenance tor validate
+countries --maintenance tor restart
+countries --maintenance tor regenerate [--yes]
+countries --maintenance tor vanity start --prefix PREFIX [--workers COUNT]
+countries --maintenance tor vanity stop
+countries --maintenance tor vanity apply [ADDRESS_PREFIX] [--yes]
+countries --maintenance tor import-keys ABSOLUTE_PATH [--yes]
 ```
 
-When `BACKUP_FILE` is omitted, `backup test` selects the newest full backup by UTC date in its filename, breaking same-date ties by modification time, and also verifies each present daily and hourly incremental with its base. `restore` selects the newest full backup using the same date and tie-breaking rules. Restore requires typed confirmation before proceeding.
+Tor maintenance commands require root or the operator token and contact the running server over loopback. An HTTPS-only listener is contacted with loopback TLS and certificate verification disabled. `status` and `validate` can read local Tor state when the server is stopped. `restart`, `regenerate`, vanity operations, and key import require a running server. Regeneration, vanity apply, and key import prompt before replacing the current onion address; `--yes` accepts that confirmation. Vanity searches accept lowercase base32 prefixes of 1–6 characters, and found key candidates remain under the configured data directory until applied. Tor control endpoints are internal and are not part of the public API.
+
+When `BACKUP_FILE` is omitted, `backup test` selects the newest full backup by UTC date in its filename, breaking same-date ties by modification time, and also verifies each present daily and hourly incremental with its base. The test run uses one password for all encrypted archives; archives that need another password fail individually while the remaining archives are still checked. Name one archive to test a pair with a different password. `restore` selects the newest full backup using the same date and tie-breaking rules. Restore requires typed confirmation before proceeding.
 
 Scheduler commands require the operator token or root. `list`, `show`, and `history` are read-only. `run` executes the task in the maintenance process while taking its shared database lock; `enable` and `disable` write the task's enabled setting to `server.d/maintenance.yml` for the running server to apply on its next configuration reload. Runs and task-state changes are audited.
 
@@ -116,7 +126,7 @@ Scheduler commands require the operator token or root. `list`, `show`, and `hist
 
 Without a filename, `backup` creates a timestamped archive in the default backup directory. It always includes `server.yml` and the server database; configuration drop-ins, secrets, assets, and custom templates are included when present. SSL certificate files and the full data directory are optional. If `server.backup.encryption_password` is configured in `secrets.yml`, the archive is encrypted. Compliance mode refuses to create a backup without that secret.
 
-The archive is verified before it is installed. Restore verifies the selected archive and its incremental base, applies configured size and expansion limits, stages the files, and then replaces the configured files. Encrypted restores prompt for the backup password in an interactive terminal; passwords are never accepted as command-line arguments. Restore is destructive and should be run by the deployment operator with the service stopped.
+The archive is verified before it is installed. Restore verifies the selected archive and its incremental base, applies configured size and expansion limits, stages the files, and then replaces the configured files. An encrypted restore needs its archive password and a new scheduled-backup password. Set `COUNTRIES_BACKUP_PASSWORD` and `COUNTRIES_BACKUP_PASSWORD_NEW` for a non-interactive restore; otherwise the CLI prompts for the archive password, then the new password and its confirmation. The new password is encrypted in restored `secrets.yml`. Passwords are never accepted as command-line arguments. Restore is destructive and should be run by the deployment operator with the service stopped.
 
 Scheduled backups run daily at 02:00. Daily full backups and the daily incremental are enabled by default; hourly incremental backups are disabled. Retention and disk-pressure checks use the `server.backup.retention.*` settings. Use `countries --maintenance scheduler list` to review task state and `countries --maintenance scheduler history TASK_ID` to inspect task runs. See [configuration](configuration.md#backup-and-restore).
 

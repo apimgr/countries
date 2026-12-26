@@ -393,9 +393,9 @@ Branding content entries accept a `format` (`md` by default, `html`, or `txt`) a
 | `web.headers.honor_dnt` | `false` | Honor the legacy Do Not Track signal. |
 | `web.headers.sec_fetch_validation` | `true` | Reject cross-site state-changing requests to frontend routes. |
 | `web.headers.server_timing_in_debug_only` | `true` | Restrict Server-Timing to debug mode. |
-| `web.headers.clear_site_data.on_token_revocation` | `true` | Clear site data after linked-token revocation. |
-| `web.headers.clear_site_data.on_consent_withdrawal` | `true` | Clear site data after consent withdrawal. |
-| `web.headers.clear_site_data.execution_contexts` | `false` | Also reload browser execution contexts on token revocation. |
+| `web.headers.clear_site_data_on_token_revocation` | `true` | Clear site data after linked-token revocation. |
+| `web.headers.clear_site_data_on_consent_withdrawal` | `true` | Clear site data after consent withdrawal. |
+| `web.headers.clear_site_data_execution_contexts` | `false` | Also reload browser execution contexts on token revocation. |
 | `web.headers.nel.enabled` | `true` | Enable Network Error Logging. |
 | `web.headers.nel.max_age_seconds` | `2592000` | NEL policy lifetime (30 days). |
 | `web.headers.nel.include_subdomains` | `true` | Apply NEL to subdomains. |
@@ -446,7 +446,7 @@ NVD data is fetched from its JSON 2.0 feeds without an API key. Blocklist update
 | `restore.max_files` | `1000000` | Maximum entries accepted from an archive. |
 | `restore.max_path_length` | `4096` | Maximum path length in bytes for an archive entry. |
 
-Set the unattended backup password in `secrets.yml` as `backup.encryption.password`. Compliance mode blocks backup creation until this secret is set. The password is not stored in `server.yml`, the database, the archive manifest, or logs. Restore prompts for the password when the selected archive is encrypted.
+Set the unattended backup password in `secrets.yml` as `backup.encryption.password`. Compliance mode blocks backup creation until this secret is set. The password is not stored in `server.yml`, the database, the archive manifest, or logs. Restore prompts for the archive password when the selected archive is encrypted and requires a new scheduled-backup password, supplied with `COUNTRIES_BACKUP_PASSWORD_NEW` or entered and confirmed interactively. The restored password is encrypted at rest in `secrets.yml`.
 
 Scheduled full and incremental backups run daily at 02:00; hourly incrementals are disabled by default. Manual backups support optional `--include-ssl` and `--include-data` flags. The default backup directory is selected by the operating system path resolver. See the [server CLI reference](cli.md#server-maintenance-commands) for commands.
 
@@ -598,9 +598,9 @@ Each task accepts `enabled`, `schedule`, `retry_on_fail`, `retry_delay`, and `ti
 | `web.cors` | `*` | CORS policy string; explicit origins are additive with `DOMAIN` hosts and trusted-proxy-learned origins. |
 | `web.ui.theme` | `dark` | Default page theme, configured in `server.d/branding.yml`. |
 | `web.ui.accent` | built-in accent | Accent color, configured in `server.d/branding.yml`; must be a six-digit hex value. |
-| `web.headers.clear_site_data.on_token_revocation` | `true` | Send `Clear-Site-Data` when a linked owner token is revoked. |
-| `web.headers.clear_site_data.on_consent_withdrawal` | `true` | Send `Clear-Site-Data` when a visitor withdraws stored preferences or analytics consent. |
-| `web.headers.clear_site_data.execution_contexts` | `false` | Also reload browser execution contexts when a token is revoked. |
+| `web.headers.clear_site_data_on_token_revocation` | `true` | Send `Clear-Site-Data` when a linked owner token is revoked. |
+| `web.headers.clear_site_data_on_consent_withdrawal` | `true` | Send `Clear-Site-Data` when a visitor withdraws stored preferences or analytics consent. |
+| `web.headers.clear_site_data_execution_contexts` | `false` | Also reload browser execution contexts when a token is revoked. |
 
 Rate limiting is always enabled. Anonymous requests are limited per client IP, valid bearer-token requests are limited per token, and failed authentication is counted per IP. Boolean configuration accepts the truthy and falsy values defined by the project parser, including `yes/no`, `enable/disable`, `on/off`, and `1/0`.
 

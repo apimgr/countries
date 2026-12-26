@@ -1,8 +1,6 @@
 
 # Remaining AI.md compliance work
 
-- [ ] Complete PART 5 canonical config migration and secret read/write handling; webhook URLs and signing secrets now migrate from config sources into `secrets.yml`, but every legacy-key row, layer precedence, direct writer, `.bak` behavior, and source-file precedence still need verification.
-- [ ] Verify canonical configuration documentation against the completed PART 5 implementation.
 - [ ] Audit remaining authentication, authorization, CSRF, rate limits, persistence, and database migrations against the relevant AI.md parts.
 - [ ] Recheck scheduler and IP block slice after primary review; required tasks, flood detection, temporary blocks, permanent CIDR blocks, and allowlist release have implementations and regression tests.
 - [ ] Audit scheduler, remaining backup/restore behavior, updater, Tor/I2P, service/container behavior, and CLI against the relevant AI.md parts.
