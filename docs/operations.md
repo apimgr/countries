@@ -65,11 +65,28 @@ Versioned and unversioned API aliases are also available. Root `/metrics` aliase
 
 ## Tor and I2P
 
-When a Tor binary is available, the server manages its own hidden service and loopback HTTP listener. It does not operate as an exit relay. Tor configuration and key material are kept in the configured runtime directories. A missing binary is logged at INFO and disables Tor; a startup failure stays unavailable until an explicit restart, while an unexpected runtime exit retries after 5, 15, and 45 seconds before waiting for another restart trigger. The `/server/help` and health pages show the onion address and current status when Tor is enabled.
+When a Tor binary is available and `tor.enabled` is true (the default), the server manages its own hidden service and dedicated loopback HTTP backend. It does not operate as an exit relay. Tor configuration and key material stay in the configured runtime directories. A missing binary is logged at INFO and disables Tor. A bootstrap timeout leaves Tor unavailable until the next restart trigger; an unexpected exit or lost control connection retries after 5, 15, and 45 seconds, then waits for another trigger. `tor.expose` defaults to `false`, so the public autodiscovery response withholds the onion address unless the operator enables it. Local `countries --status` includes the operator-visible Tor state and address.
 
 I2P is enabled by the computed container-aware default or explicit `i2p.enabled` configuration. The server manages a dedicated i2pd process when its binary is available; otherwise it can use a configured external SAM bridge without reconfiguring that router. Persistent destination keys preserve the address across restarts. The public `.b32.i2p` address is written to `{data_dir}/i2p/site/hostname` with mode `0644`; the private destination key remains in `site-keys.dat` with mode `0600`. The I2P destination address and provider state are shown in `/server/help` and health output when the service is enabled and running.
 
 Neither overlay is required for ordinary clearnet operation. If an overlay reports unavailable, check its feature status and the project-owned logs in the configured log directory. Do not expose the Tor control port or I2P SAM listener to the network.
+
+Tor settings are changed through the configuration file; the maintenance commands manage the running service and its keys. These commands use an internal loopback control channel protected by the operator token and are not public API routes. The command sends the configured `server.token`; root reads it from `secrets.yml`, and a non-root operator supplies the token through the selected configuration.
+
+```sh
+countries --maintenance tor status
+countries --maintenance tor validate
+countries --maintenance tor restart
+countries --maintenance tor regenerate [--yes]
+countries --maintenance tor vanity start --prefix <prefix> [--workers <count>]
+countries --maintenance tor vanity stop
+countries --maintenance tor vanity apply [address-prefix] [--yes]
+countries --maintenance tor import-keys <absolute-path> [--yes]
+```
+
+Regenerating or importing keys changes the onion identity; applying a vanity result also changes it. The commands prompt for confirmation unless `--yes` is supplied. A successful `--status` shows the local `.onion` and `.b32.i2p` addresses even when `tor.expose` or `i2p.expose` keeps them out of public autodiscovery. See the [configuration reference](configuration.md#tor-and-i2p) for overlay settings and defaults.
+
+Tor `status` and `validate` can read local state when the server is stopped. Restart, regeneration, vanity search, and key import require the running server because it owns the Tor process.
 
 ## TLS certificates
 
