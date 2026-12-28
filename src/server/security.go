@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	pathpkg "path"
 	"strconv"
@@ -271,7 +272,27 @@ func (s *Server) privacySignalMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) secFetchValidationMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.config.Web.Headers.SecFetchValidation || isBackendOrCompatPath(r.URL.Path) {
+		if isBackendOrCompatPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		stateChanging := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete
+		if stateChanging && !hasBearerAuthorization(r) && !csrfExemptPath(s.config.Server.CSRF.ExemptPaths, r.URL.Path) {
+			origin := strings.TrimSpace(r.Header.Get("Origin"))
+			isReferer := false
+			if origin == "" {
+				origin = strings.TrimSpace(r.Referer())
+				isReferer = origin != ""
+			}
+			if origin != "" && !requestOriginMatches(origin, s.reportOrigin(r), isReferer) {
+				s.recordAudit(r, "security", "security.csrf_failure", "endpoint", r.URL.Path, map[string]any{
+					"reason": "origin_mismatch", "expected_origin": s.reportOrigin(r), "got_origin": origin,
+				}, false)
+				s.errorResponse(w, r, "Cross-origin state changes are not allowed", http.StatusForbidden)
+				return
+			}
+		}
+		if !s.config.Web.Headers.SecFetchValidation {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -295,6 +316,37 @@ func (s *Server) secFetchValidationMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func requestOriginMatches(raw, expected string, referer bool) bool {
+	actualURL, err := url.Parse(raw)
+	if err != nil || actualURL.User != nil || actualURL.Opaque != "" || actualURL.Hostname() == "" {
+		return false
+	}
+	if !referer && (actualURL.Path != "" || actualURL.RawQuery != "" || actualURL.Fragment != "") {
+		return false
+	}
+	expectedURL, err := url.Parse(expected)
+	if err != nil || expectedURL.Hostname() == "" {
+		return false
+	}
+	if !strings.EqualFold(actualURL.Scheme, expectedURL.Scheme) || !strings.EqualFold(actualURL.Hostname(), expectedURL.Hostname()) {
+		return false
+	}
+	return originPort(actualURL) == originPort(expectedURL)
+}
+
+func originPort(value *url.URL) string {
+	if port := value.Port(); port != "" {
+		return port
+	}
+	if strings.EqualFold(value.Scheme, "https") {
+		return "443"
+	}
+	if strings.EqualFold(value.Scheme, "http") {
+		return "80"
+	}
+	return ""
 }
 
 func isBackendOrCompatPath(path string) bool {

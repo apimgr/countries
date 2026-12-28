@@ -10,31 +10,59 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"time"
+
+	"github.com/apimgr/countries/src/database"
 )
 
 const blocklistRequestBodyLimit = 2 << 20
 
 func (s *Server) blocklistMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.securityData == nil || isAllowlisted(r.Context()) {
+		if isAllowlisted(r.Context()) {
 			next.ServeHTTP(w, r)
 			return
 		}
 		if addr, err := netip.ParseAddr(requestClientIP(r.RemoteAddr)); err == nil {
 			addr = addr.Unmap()
-			if id, blocked := s.securityData.MatchIP(addr); blocked {
-				log.Printf("security.ip_blocked ip=%q reason=%q", addr, id)
-				writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "FORBIDDEN", "message": "Request is blocked"})
-				return
+			for _, entry := range s.config.Server.Security.BlockedIPs {
+				prefix, parseErr := netip.ParsePrefix(entry.CIDR)
+				if parseErr == nil && prefix.Contains(addr) {
+					writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "FORBIDDEN", "message": "Request is blocked"})
+					return
+				}
 			}
+			if s.db != nil {
+				blocked, queryErr := database.IsIPBlocked(r.Context(), s.db, addr.String(), time.Now())
+				if queryErr != nil {
+					log.Printf("WARN: automatic IP block lookup failed: %v", queryErr)
+					writeRateLimitUnavailable(w)
+					return
+				}
+				if blocked {
+					writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "FORBIDDEN", "message": "Request is blocked"})
+					return
+				}
+			}
+			if s.securityData != nil {
+				if id, blocked := s.securityData.MatchIP(addr); blocked {
+					log.Printf("security.ip_blocked ip=%q reason=%q", addr, id)
+					writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "FORBIDDEN", "message": "Request is blocked"})
+					return
+				}
+			}
+		}
+		if s.securityData == nil {
+			next.ServeHTTP(w, r)
+			return
 		}
 		targets, tooLarge, err := blocklistTargets(r)
 		if tooLarge {
-			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "REQUEST_TOO_LARGE", "message": "Request body is too large"})
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "CONTENT_TOO_LARGE", "message": "Request body exceeds the maximum allowed size"})
 			return
 		}
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "INVALID_REQUEST", "message": "Request body could not be read"})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "BAD_REQUEST", "message": "Request body could not be read"})
 			return
 		}
 		for _, target := range targets {

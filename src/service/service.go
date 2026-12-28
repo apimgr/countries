@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	osuser "os/user"
@@ -15,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/apimgr/countries/src/config"
 	"github.com/apimgr/countries/src/paths"
@@ -27,6 +29,9 @@ const (
 	appName = "countries"
 	orgName = "apimgr"
 )
+
+// ErrManagerUnavailable reports that no supported service manager is available.
+var ErrManagerUnavailable = errors.New("service manager unavailable")
 
 // UninstallPaths contains the resolved runtime directories that uninstall removes.
 type UninstallPaths struct {
@@ -207,6 +212,43 @@ func s6ScanDirIn(procDir string, readDir func(string) ([]os.DirEntry, error), re
 	return "/run/service"
 }
 
+func runitScanDir() string {
+	return runitScanDirIn("/proc", os.ReadDir, os.ReadFile, os.Stat)
+}
+
+func runitScanDirIn(procDir string, readDir func(string) ([]os.DirEntry, error), readFile func(string) ([]byte, error), stat func(string) (os.FileInfo, error)) string {
+	entries, err := readDir(procDir)
+	if err == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			if _, err := strconv.Atoi(entry.Name()); err != nil {
+				continue
+			}
+			data, err := readFile(filepath.Join(procDir, entry.Name(), "cmdline"))
+			if err != nil {
+				continue
+			}
+			args := strings.Split(string(data), "\x00")
+			if len(args) < 2 || !strings.Contains(filepath.Base(args[0]), "runsvdir") {
+				continue
+			}
+			for _, arg := range args[1:] {
+				if arg != "" && !strings.HasPrefix(arg, "-") && filepath.IsAbs(arg) {
+					return filepath.Clean(arg)
+				}
+			}
+		}
+	}
+	for _, candidate := range []string{"/var/service", "/etc/service", "/service"} {
+		if info, err := stat(candidate); err == nil && info.IsDir() {
+			return candidate
+		}
+	}
+	return "/var/service"
+}
+
 // Install installs the service for the detected service manager
 func Install() error {
 	serviceType := detectServiceManager()
@@ -214,8 +256,7 @@ func Install() error {
 		switch runtime.GOOS {
 		case "linux":
 			if serviceType != ServiceSystemd {
-				printUserServiceUnavailable()
-				return nil
+				return serviceManagerUnavailableError()
 			}
 			return installUserSystemd()
 		case "darwin":
@@ -245,7 +286,7 @@ func Install() error {
 	case ServiceBSDRC:
 		return installBSDRC()
 	default:
-		return fmt.Errorf("unsupported service manager")
+		return serviceManagerUnavailableError()
 	}
 }
 
@@ -267,8 +308,8 @@ func userServiceUnavailable() bool {
 	}
 }
 
-func printUserServiceUnavailable() {
-	fmt.Printf("No per-user service manager is available on this platform. Start the server with '%s --daemon' or ask an administrator to install the system service.\n", appName)
+func serviceManagerUnavailableError() error {
+	return fmt.Errorf("%w: no per-user service manager is available; start the server with '%s --daemon' or ask an administrator to install the system service", ErrManagerUnavailable, appName)
 }
 
 func installUserWindowsTask() error {
@@ -500,13 +541,15 @@ func PIDDirectory() string {
 // UninstallWithPaths uninstalls the service and removes the resolved runtime directories.
 func UninstallWithPaths(dirs UninstallPaths) error {
 	if userServiceUnavailable() {
-		printUserServiceUnavailable()
-		return nil
+		return serviceManagerUnavailableError()
+	}
+	serviceType := detectServiceManager()
+	if !isUserServiceMode() && serviceType == ServiceUnknown {
+		return serviceManagerUnavailableError()
 	}
 	if err := confirmUninstall(os.Stdin, os.Stdout); err != nil {
 		return err
 	}
-	serviceType := detectServiceManager()
 	var err error
 	if isUserServiceMode() {
 		switch runtime.GOOS {
@@ -545,7 +588,7 @@ func UninstallWithPaths(dirs UninstallPaths) error {
 	case ServiceBSDRC:
 		err = uninstallBSDRC()
 	default:
-		return fmt.Errorf("unsupported service manager")
+		return serviceManagerUnavailableError()
 	}
 	if err != nil {
 		return err
@@ -728,10 +771,13 @@ func installSystemd() error {
 }
 
 func systemdServiceContent(binaryPath string) string {
+	documentation := ""
+	if docsURL := serviceDocsURL(); docsURL != "" {
+		documentation = "Documentation=" + docsURL + "\n"
+	}
 	return fmt.Sprintf(`[Unit]
 Description=Countries API Server
-Documentation=https://apimgr.github.io/countries
-After=network-online.target
+%sAfter=network-online.target
 Wants=network-online.target
 
 [Service]
@@ -741,22 +787,44 @@ ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5s
 LimitNOFILE=65535
+Environment=%[5]s
 
 ProtectSystem=true
 ProtectHome=yes
 PrivateTmp=true
-ExecStartPre=+/usr/bin/install -d -m 0755 /etc/%[2]s/%[3]s /var/lib/%[2]s/%[3]s /var/cache/%[2]s/%[3]s /var/log/%[2]s/%[3]s /var/run/%[2]s/%[3]s
-ReadWritePaths=-/etc/%[2]s/%[3]s
-ReadWritePaths=-/var/lib/%[2]s/%[3]s
-ReadWritePaths=-/var/cache/%[2]s/%[3]s
-ReadWritePaths=-/var/log/%[2]s/%[3]s
-ReadWritePaths=-/var/run/%[2]s/%[3]s
-ReadWritePaths=-/mnt/Backups/%[2]s/%[3]s
+ExecStartPre=+/usr/bin/install -d -m 0755 /etc/%[3]s/%[4]s /var/lib/%[3]s/%[4]s /var/cache/%[3]s/%[4]s /var/log/%[3]s/%[4]s /var/run/%[3]s/%[4]s
+ReadWritePaths=-/etc/%[3]s/%[4]s
+ReadWritePaths=-/var/lib/%[3]s/%[4]s
+ReadWritePaths=-/var/cache/%[3]s/%[4]s
+ReadWritePaths=-/var/log/%[3]s/%[4]s
+ReadWritePaths=-/var/run/%[3]s/%[4]s
+ReadWritePaths=-/mnt/Backups/%[3]s/%[4]s
 ReadWritePaths=-/usr/local/bin
 
 [Install]
 WantedBy=multi-user.target
-`, binaryPath, orgName, appName)
+`, documentation, binaryPath, orgName, appName, systemdEnvironmentValue(paths.GetDataDir(appName)))
+}
+
+func systemdEnvironmentValue(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	value = strings.ReplaceAll(value, `"`, `\"`)
+	value = strings.ReplaceAll(value, `%`, `%%`)
+	return `"HOME=` + value + `"`
+}
+
+func shellSingleQuoted(value string) string {
+	return `'` + strings.ReplaceAll(value, `'`, `'"'"'`) + `'`
+}
+
+func serviceDocsURL() string {
+	if configured := strings.TrimSpace(os.Getenv("DOCS_URL")); configured != "" {
+		parsed, err := url.Parse(configured)
+		if err == nil && parsed.Scheme == "https" && parsed.Host != "" && parsed.User == nil && parsed.RawQuery == "" && parsed.Fragment == "" {
+			return strings.TrimRight(configured, "/")
+		}
+	}
+	return "https://github.com/apimgr/countries/tree/main/docs"
 }
 
 // uninstallSystemd removes systemd service
@@ -820,13 +888,33 @@ exec svlogd -tt /var/log/%s/%s
 	}
 
 	// Link to service directory
-	linkPath := fmt.Sprintf("/var/service/%s", appName)
+	linkPath := filepath.Join(runitScanDir(), appName)
 	if err := os.Symlink(svDir, linkPath); err != nil && !os.IsExist(err) {
 		return fmt.Errorf("failed to link runit service: %w", err)
+	}
+	if err := waitForRunitSupervision(filepath.Join(linkPath, "supervise", "ok"), 10*time.Second, os.Stat); err != nil {
+		return fmt.Errorf("wait for runit to start service: %w", err)
 	}
 
 	fmt.Printf("✅ Runit service installed at: %s\n", svDir)
 	return nil
+}
+
+func waitForRunitSupervision(path string, timeout time.Duration, stat func(string) (os.FileInfo, error)) error {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, err := stat(path); err == nil {
+			return nil
+		}
+		select {
+		case <-deadline.C:
+			return fmt.Errorf("runit supervision marker did not appear at %s", path)
+		case <-ticker.C:
+		}
+	}
 }
 
 func installOpenRC() error {
@@ -876,8 +964,10 @@ start_pre() {
     checkpath -d -m 0755 -o %s:%s /var/run/%s/%s
     checkpath -d -m 0755 -o %s:%s /var/log/%s/%s
 }
+export HOME=%[19]s
 `, appName, binaryPath, orgName, appName, orgName, appName, orgName, appName,
-		orgName, orgName, appName, appName, orgName, appName, appName, appName, orgName, appName)
+		orgName, orgName, appName, appName, orgName, appName, appName, appName, orgName, appName,
+		shellSingleQuoted(paths.GetDataDir(appName)))
 }
 
 func uninstallOpenRC() error {
@@ -908,7 +998,8 @@ func installSysV() error {
 NAME=%s
 DAEMON=%s
 DAEMON_USER=%s
-PIDFILE=/var/run/%s/%s/%s.pid
+# Supervisor PID file is distinct from the server's own PID file in its service directory.
+PIDFILE=/var/run/%s-%s.pid
 LOGFILE=/var/log/%s/%s/server.log
 
 case "$1" in
@@ -925,7 +1016,7 @@ case "$1" in
     status) start-stop-daemon --status --pidfile "$PIDFILE" --exec "$DAEMON" ;;
     *) echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
 esac
-`, appName, appName, GetBinaryPath(), appName, orgName, appName, appName, orgName, appName,
+`, appName, appName, GetBinaryPath(), appName, orgName, appName, orgName, appName,
 		orgName, appName, orgName, appName, orgName, appName, orgName, appName)
 	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
 		return fmt.Errorf("write SysV service: %w", err)
@@ -997,10 +1088,10 @@ func uninstallS6() error {
 // uninstallRunit removes runit service
 func uninstallRunit() error {
 	svDir := fmt.Sprintf("/etc/sv/%s", appName)
-	linkPath := fmt.Sprintf("/var/service/%s", appName)
+	linkPath := filepath.Join(runitScanDir(), appName)
 
 	// Stop service
-	_ = exec.Command("sv", "stop", appName).Run()
+	_ = exec.Command("sv", "stop", linkPath).Run()
 
 	// Remove link
 	if err := os.Remove(linkPath); err != nil && !os.IsNotExist(err) {
@@ -1302,8 +1393,7 @@ func copyExecutableToInstallPath(destination string) error {
 // Start starts the service
 func Start() error {
 	if userServiceUnavailable() {
-		printUserServiceUnavailable()
-		return nil
+		return serviceManagerUnavailableError()
 	}
 	serviceType := detectServiceManager()
 	if isUserServiceMode() {
@@ -1326,7 +1416,7 @@ func Start() error {
 	case ServiceOpenRC:
 		return exec.Command("rc-service", appName, "start").Run()
 	case ServiceRunit:
-		return exec.Command("sv", "start", appName).Run()
+		return exec.Command("sv", "start", filepath.Join(runitScanDir(), appName)).Run()
 	case ServiceS6:
 		return exec.Command("s6-svc", "-u", filepath.Join(s6ScanDir(), appName)).Run()
 	case ServiceSysV:
@@ -1339,15 +1429,14 @@ func Start() error {
 	case ServiceBSDRC:
 		return exec.Command("service", appName, "start").Run()
 	default:
-		return fmt.Errorf("unsupported service manager")
+		return serviceManagerUnavailableError()
 	}
 }
 
 // Stop stops the service
 func Stop() error {
 	if userServiceUnavailable() {
-		printUserServiceUnavailable()
-		return nil
+		return serviceManagerUnavailableError()
 	}
 	serviceType := detectServiceManager()
 	if isUserServiceMode() {
@@ -1370,7 +1459,7 @@ func Stop() error {
 	case ServiceOpenRC:
 		return exec.Command("rc-service", appName, "stop").Run()
 	case ServiceRunit:
-		return exec.Command("sv", "stop", appName).Run()
+		return exec.Command("sv", "stop", filepath.Join(runitScanDir(), appName)).Run()
 	case ServiceS6:
 		return exec.Command("s6-svc", "-d", filepath.Join(s6ScanDir(), appName)).Run()
 	case ServiceSysV:
@@ -1383,15 +1472,14 @@ func Stop() error {
 	case ServiceBSDRC:
 		return exec.Command("service", appName, "stop").Run()
 	default:
-		return fmt.Errorf("unsupported service manager")
+		return serviceManagerUnavailableError()
 	}
 }
 
 // Restart restarts the service
 func Restart() error {
 	if userServiceUnavailable() {
-		printUserServiceUnavailable()
-		return nil
+		return serviceManagerUnavailableError()
 	}
 	serviceType := detectServiceManager()
 	if isUserServiceMode() {
@@ -1415,7 +1503,7 @@ func Restart() error {
 	case ServiceOpenRC:
 		return exec.Command("rc-service", appName, "restart").Run()
 	case ServiceRunit:
-		return exec.Command("sv", "restart", appName).Run()
+		return exec.Command("sv", "restart", filepath.Join(runitScanDir(), appName)).Run()
 	case ServiceS6:
 		return exec.Command("s6-svc", "-r", filepath.Join(s6ScanDir(), appName)).Run()
 	case ServiceSysV:
@@ -1433,15 +1521,14 @@ func Restart() error {
 	case ServiceBSDRC:
 		return exec.Command("service", appName, "restart").Run()
 	default:
-		return fmt.Errorf("unsupported service manager")
+		return serviceManagerUnavailableError()
 	}
 }
 
 // Reload sends reload signal to the service
 func Reload() error {
 	if userServiceUnavailable() {
-		printUserServiceUnavailable()
-		return nil
+		return serviceManagerUnavailableError()
 	}
 	serviceType := detectServiceManager()
 	if isUserServiceMode() {
@@ -1455,7 +1542,7 @@ func Reload() error {
 	case ServiceSystemd:
 		return exec.Command("systemctl", "reload", appName).Run()
 	case ServiceRunit:
-		return exec.Command("sv", "hup", appName).Run()
+		return exec.Command("sv", "hup", filepath.Join(runitScanDir(), appName)).Run()
 	case ServiceS6:
 		return exec.Command("s6-svc", "-h", filepath.Join(s6ScanDir(), appName)).Run()
 	default:
@@ -1467,8 +1554,7 @@ func Reload() error {
 // Status reports service state through the detected platform manager.
 func Status() error {
 	if userServiceUnavailable() {
-		printUserServiceUnavailable()
-		return nil
+		return serviceManagerUnavailableError()
 	}
 	if isUserServiceMode() {
 		if runtime.GOOS == "windows" {
@@ -1489,7 +1575,7 @@ func Status() error {
 	case ServiceOpenRC:
 		return runServiceCommand("rc-service", appName, "status")
 	case ServiceRunit:
-		return runServiceCommand("sv", "status", appName)
+		return runServiceCommand("sv", "status", filepath.Join(runitScanDir(), appName))
 	case ServiceS6:
 		return runServiceCommand("s6-svstat", filepath.Join(s6ScanDir(), appName))
 	case ServiceSysV:
@@ -1501,7 +1587,7 @@ func Status() error {
 	case ServiceBSDRC:
 		return runServiceCommand("service", appName, "status")
 	default:
-		return fmt.Errorf("unsupported service manager")
+		return serviceManagerUnavailableError()
 	}
 }
 
@@ -1517,8 +1603,7 @@ func WindowsServiceStatus() error {
 // Disable prevents the service manager from starting the application automatically.
 func Disable() error {
 	if userServiceUnavailable() {
-		printUserServiceUnavailable()
-		return nil
+		return serviceManagerUnavailableError()
 	}
 	if isUserServiceMode() {
 		if runtime.GOOS == "windows" {
@@ -1549,8 +1634,8 @@ func Disable() error {
 		}
 		return runServiceCommand("rc-update", "del", appName, "default")
 	case ServiceRunit:
-		_ = exec.Command("sv", "stop", appName).Run()
-		linkPath := filepath.Join("/var/service", appName)
+		linkPath := filepath.Join(runitScanDir(), appName)
+		_ = exec.Command("sv", "stop", linkPath).Run()
 		if err := os.Remove(linkPath); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove runit service link: %w", err)
 		}
@@ -1584,7 +1669,7 @@ func Disable() error {
 		}
 		return runServiceCommand("sysrc", appName+"_enable=NO")
 	default:
-		return fmt.Errorf("unsupported service manager")
+		return serviceManagerUnavailableError()
 	}
 }
 

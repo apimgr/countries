@@ -50,12 +50,16 @@ func TestManagerAvailabilityAndEvents(t *testing.T) {
 		{"SSL renewal failed", func(e *config.NotificationEmailEventsConfig) { e.SSLRenewalFailed = true }, "ssl_renewal_failed", true},
 		{"security alert", func(e *config.NotificationEmailEventsConfig) { e.SecurityAlert = true }, "security_alert", true},
 		{"scheduler error", func(e *config.NotificationEmailEventsConfig) { e.SchedulerError = true }, "scheduler_error", true},
+		{"self-healing exhausted", func(*config.NotificationEmailEventsConfig) {}, "self_healing_exhausted", true},
+		{"maintenance entered", func(*config.NotificationEmailEventsConfig) {}, "maintenance_entered", true},
+		{"maintenance recovered", func(*config.NotificationEmailEventsConfig) {}, "maintenance_recovered", true},
 		{"update available", func(e *config.NotificationEmailEventsConfig) { e.UpdateAvailable = true }, "update_available", true},
 		{"update installed", func(e *config.NotificationEmailEventsConfig) { e.UpdateInstalled = true }, "update_installed", true},
 		{"update failed", func(e *config.NotificationEmailEventsConfig) { e.UpdateFailed = true }, "update_failed", true},
 		{"update staged", func(e *config.NotificationEmailEventsConfig) { e.UpdateStaged = true }, "update_staged", true},
 		{"disk low", func(*config.NotificationEmailEventsConfig) {}, "disk_low", true},
 		{"database error", func(*config.NotificationEmailEventsConfig) {}, "database_error", true},
+		{"database recovered", func(*config.NotificationEmailEventsConfig) {}, "database_recovered", true},
 		{"test", func(*config.NotificationEmailEventsConfig) {}, "test", true},
 		{"unknown", func(*config.NotificationEmailEventsConfig) {}, "unknown", false},
 	} {
@@ -68,16 +72,32 @@ func TestManagerAvailabilityAndEvents(t *testing.T) {
 		})
 	}
 	cfg.Server.Notifications.DatabaseError.Enabled = false
-	if manager.eventEnabled("database_error") {
-		t.Fatal("database_error event enabled while its notification is disabled")
+	if manager.eventEnabled("database_error") || manager.eventEnabled("database_recovered") {
+		t.Fatal("database notification event enabled while its notification is disabled")
 	}
 	cfg.Server.Notifications.DatabaseError.Enabled = true
 	if !manager.eventEnabled("database_error") {
 		t.Fatal("database_error event disabled with its notification enabled")
 	}
+	if !manager.eventEnabled("database_recovered") {
+		t.Fatal("database_recovered event disabled with its notification enabled")
+	}
 	message := sanitizeDatabaseNotificationError("connect postgres://operator:" + "secret@db.example/x?token=abc")
 	if strings.Contains(message, "operator") || strings.Contains(message, "secret") || strings.Contains(message, "abc") {
 		t.Fatalf("database notification error contains credentials: %q", message)
+	}
+}
+
+func TestMaintenanceEmailEventsRespectTheirConfig(t *testing.T) {
+	cfg := config.DefaultConfig()
+	manager := &Manager{Config: cfg}
+	if !manager.eventEnabled("maintenance_entered") || !manager.eventEnabled("maintenance_recovered") {
+		t.Fatal("maintenance email events should be enabled by default")
+	}
+	cfg.Server.Maintenance.Notify.OnEnter = false
+	cfg.Server.Maintenance.Notify.OnExit = false
+	if manager.eventEnabled("maintenance_entered") || manager.eventEnabled("maintenance_recovered") {
+		t.Fatal("maintenance email events ignored their configuration switches")
 	}
 }
 
@@ -168,7 +188,7 @@ func TestManagerEmailTemplateLanguageAndPlaceholderResolution(t *testing.T) {
 func TestEmailTemplatesExistInEverySupportedLanguage(t *testing.T) {
 	cfg := config.DefaultConfig()
 	manager := &Manager{Config: cfg, Templates: managerTemplates()}
-	names := []string{"backup_complete", "backup_failed", "database_error", "disk_low", "scheduler_error", "security_alert", "shutdown", "ssl_expiring", "ssl_renewal_failed", "ssl_renewed", "startup", "test", "update_available", "update_failed", "update_installed", "update_staged"}
+	names := []string{"backup_complete", "backup_failed", "database_error", "database_recovered", "disk_low", "maintenance_entered", "maintenance_recovered", "scheduler_error", "security_alert", "self_healing_exhausted", "shutdown", "ssl_expiring", "ssl_renewal_failed", "ssl_renewed", "startup", "test", "update_available", "update_failed", "update_installed", "update_staged"}
 	for _, lang := range []string{"ar", "de", "en", "es", "fr", "it", "ja", "zh"} {
 		for _, name := range names {
 			translated, err := manager.loadTemplateForLanguage(name, lang)
@@ -219,7 +239,7 @@ func TestManagerDryRunOverrideValidationAndRenderedNotifications(t *testing.T) {
 		t.Fatal("DryRun without built-in templates succeeded")
 	}
 	rendered, err := manager.DryRun()
-	if err != nil || len(rendered) != 16 {
+	if err != nil || len(rendered) != 20 {
 		t.Fatalf("DryRun() rendered %d templates, error = %v", len(rendered), err)
 	}
 	if err := manager.CheckOverrides(); err != nil {
@@ -291,7 +311,7 @@ func TestManagerDryRunOverrideValidationAndRenderedNotifications(t *testing.T) {
 }
 
 func managerTemplates() fs.FS {
-	names := []string{"security_alert", "backup_complete", "backup_failed", "ssl_expiring", "ssl_renewed", "ssl_renewal_failed", "scheduler_error", "startup", "shutdown", "disk_low", "database_error", "update_available", "update_installed", "update_failed", "update_staged", "test"}
+	names := []string{"security_alert", "backup_complete", "backup_failed", "ssl_expiring", "ssl_renewed", "ssl_renewal_failed", "scheduler_error", "self_healing_exhausted", "maintenance_entered", "maintenance_recovered", "startup", "shutdown", "disk_low", "database_error", "database_recovered", "update_available", "update_installed", "update_failed", "update_staged", "test"}
 	files := make(fstest.MapFS, len(names))
 	for _, name := range names {
 		files[name+".tmpl"] = &fstest.MapFile{Data: []byte("Subject: {app_name} " + name + "\n---\nVersion {version}")}

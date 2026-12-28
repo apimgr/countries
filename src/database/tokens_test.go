@@ -132,6 +132,34 @@ func TestOwnerTokenLifecycleAndMetadataIsolation(t *testing.T) {
 	}
 }
 
+func TestExistingOwnerTokenPrefixUsesEightCharacterStoredPrefix(t *testing.T) {
+	db, err := Open(filepath.Join(testutil.TempDir(t), "prefix.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = Close(db) })
+	_, raw, err := CreateOwnerToken(context.Background(), db, base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix, found, err := ExistingOwnerTokenPrefix(context.Background(), db, raw)
+	if err != nil || !found || prefix != raw[:8] {
+		t.Fatalf("existing prefix = %q, found=%t, err=%v; want %q", prefix, found, err, raw[:8])
+	}
+	mutated := raw[:len(raw)-1] + "z"
+	if mutated == raw {
+		mutated = raw[:len(raw)-1] + "y"
+	}
+	prefix, found, err = ExistingOwnerTokenPrefix(context.Background(), db, mutated)
+	if err != nil || !found || prefix != raw[:8] {
+		t.Fatalf("failed comparison prefix = %q, found=%t, err=%v; want existing prefix %q", prefix, found, err, raw[:8])
+	}
+	unknown := "own_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+	if _, found, err := ExistingOwnerTokenPrefix(context.Background(), db, unknown); err != nil || found {
+		t.Fatalf("unknown prefix found=%t, err=%v; want false", found, err)
+	}
+}
+
 func TestCheckOwnerTokenDoesNotUpdateUsage(t *testing.T) {
 	db, err := Open(filepath.Join(testutil.TempDir(t), "server.db"))
 	if err != nil {
@@ -154,6 +182,19 @@ func TestCheckOwnerTokenDoesNotUpdateUsage(t *testing.T) {
 	var lastUsed int64
 	if err := db.QueryRowContext(ctx, `SELECT last_used_at FROM api_tokens WHERE token_hash = ?`, tokenHash(raw)).Scan(&lastUsed); err != nil || lastUsed != 123 {
 		t.Fatalf("last_used_at after check = %d, %v; want unchanged 123", lastUsed, err)
+	}
+}
+
+func TestConstantTimeTokenHashComparisonRejectsMalformedHash(t *testing.T) {
+	wanted := tokenHash("own_0123456789abcdefghijklmnopqrstuv")
+	if !constantTimeTokenHashEqual(wanted, wanted) {
+		t.Fatal("equal SHA-256 token hashes did not match")
+	}
+	if constantTimeTokenHashEqual(wanted[:62], wanted) {
+		t.Fatal("truncated stored token hash matched")
+	}
+	if constantTimeTokenHashEqual("not-hex", wanted) {
+		t.Fatal("malformed stored token hash matched")
 	}
 }
 
@@ -266,5 +307,29 @@ func TestCleanupOwnerTokenStateExpiresChallengesAndPurgesIdleOwners(t *testing.T
 	}
 	if _, ownerCount, err := CleanupOwnerTokenState(ctx, db, now, 0); err != nil || ownerCount != 0 {
 		t.Fatalf("disabled idle purge removed owners: count=%d error=%v", ownerCount, err)
+	}
+}
+
+func TestTokenViewNonceCanBeClaimedOnceAndExpiresInCleanup(t *testing.T) {
+	db, err := Open(filepath.Join(testutil.TempDir(t), "token-view-nonce.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	claimed, err := ClaimTokenViewNonce(context.Background(), db, "nonce-once", now.Add(time.Minute))
+	if err != nil || !claimed {
+		t.Fatalf("first nonce claim = %v, error = %v", claimed, err)
+	}
+	claimed, err = ClaimTokenViewNonce(context.Background(), db, "nonce-once", now.Add(time.Minute))
+	if err != nil || claimed {
+		t.Fatalf("replayed nonce claim = %v, error = %v", claimed, err)
+	}
+	if _, _, err := CleanupOwnerTokenState(context.Background(), db, now.Add(time.Minute), 0); err != nil {
+		t.Fatalf("cleanup expired token view nonce: %v", err)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM token_view_nonces`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("remaining token view nonces = %d, error = %v", count, err)
 	}
 }

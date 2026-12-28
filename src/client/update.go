@@ -12,13 +12,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/apimgr/countries/src/common/api"
 	"github.com/apimgr/countries/src/common/i18n"
+	"github.com/apimgr/countries/src/logging"
 	"github.com/apimgr/countries/src/paths"
 	"github.com/apimgr/countries/src/updater"
 )
@@ -28,12 +29,43 @@ const (
 	pendingClientUpdateEvent = "COUNTRIES_CLI_UPDATE_EVENT"
 )
 
+var (
+	clientSemverPattern   = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+	clientDevelPattern    = regexp.MustCompile(`^[0-9a-f]{7,12}$`)
+	clientBetaTimePattern = regexp.MustCompile(`^[0-9]{14}-beta$`)
+)
+
 func clientUpdateError(lang, key string, args map[string]string) error {
-	return errors.New(i18n.TranslateFormat(lang, "client.update.error."+key, args))
+	code := clientUpdateExitCode(key)
+	if key == "discovery_http" || key == "download_http" {
+		status, _ := strconv.Atoi(args["status"])
+		switch status {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			code = 77
+		case http.StatusNotFound:
+			code = 66
+		}
+	}
+	return withClientExitCode(code, errors.New(i18n.TranslateFormat(lang, "client.update.error."+key, args)))
 }
 
 func clientUpdateWrap(lang, key string, err error) error {
-	return fmt.Errorf("%s: %w", i18n.Translate(lang, "client.update.error."+key), err)
+	return withClientExitCode(clientUpdateExitCode(key), fmt.Errorf("%s: %w", i18n.Translate(lang, "client.update.error."+key), err))
+}
+
+func clientUpdateExitCode(key string) int {
+	switch key {
+	case "invalid_checksum", "size", "checksum":
+		return 65
+	case "discovery_http", "discover", "read_discovery", "close_discovery", "download", "download_http":
+		return 69
+	case "permission":
+		return 77
+	case "workspace", "create_file", "save", "close_file", "binary_path", "install_path", "audit_directory", "audit_open", "audit_write", "audit_close", "audit_output":
+		return 74
+	default:
+		return 1
+	}
 }
 
 type clientVersion struct {
@@ -53,6 +85,14 @@ func checkAndApplyClientUpdate(serverURL, token, action string, auto, interactiv
 }
 
 func checkAndApplyClientUpdateWithPrompt(serverURL, token, action string, auto, interactive bool, input io.Reader, output, stderr io.Writer, selectedLanguage []string, guiPrompt func(string, string) (bool, error)) error {
+	return checkAndApplyClientUpdateWithPromptTimeout(serverURL, token, action, auto, interactive, input, output, stderr, selectedLanguage, guiPrompt, 15*time.Second)
+}
+
+func checkAndApplyClientUpdateWithPromptTimeout(serverURL, token, action string, auto, interactive bool, input io.Reader, output, stderr io.Writer, selectedLanguage []string, guiPrompt func(string, string) (bool, error), timeout time.Duration, requestOptions ...clientRequestOptions) error {
+	options := clientRequestOptions{APIVersion: "v1", Retries: 3, RetryDelay: time.Second}
+	if len(requestOptions) > 0 {
+		options = requestOptions[0]
+	}
 	if serverURL == "" {
 		return nil
 	}
@@ -60,8 +100,8 @@ func checkAndApplyClientUpdateWithPrompt(serverURL, token, action string, auto, 
 	if len(selectedLanguage) > 0 && i18n.IsSupported(selectedLanguage[0]) {
 		lang = selectedLanguage[0]
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	client := &http.Client{Timeout: timeout}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, serverURL+"/api/autodiscover", nil)
 	if err != nil {
@@ -73,7 +113,7 @@ func checkAndApplyClientUpdateWithPrompt(serverURL, token, action string, auto, 
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
-	response, err := client.Do(request)
+	response, err := clientDoWithRetry(ctx, client, request, options.Retries, options.RetryDelay)
 	if err != nil {
 		return clientUpdateWrap(lang, "discover", err)
 	}
@@ -88,7 +128,7 @@ func checkAndApplyClientUpdateWithPrompt(serverURL, token, action string, auto, 
 	if response.StatusCode == http.StatusNotFound {
 		if action == "check" {
 			_, err := fmt.Fprintln(output, i18n.Translate(lang, "client.update.none_metadata"))
-			return err
+			return withClientExitCode(74, err)
 		}
 		return nil
 	}
@@ -108,23 +148,23 @@ func checkAndApplyClientUpdateWithPrompt(serverURL, token, action string, auto, 
 		if serverMajor, serverOK := clientVersionMajor(discovery.Version); serverOK && cliMajor != serverMajor {
 			warning := i18n.TranslateFormat(lang, "client.update.server_major_mismatch", map[string]string{"cli": Version, "server": discovery.Version})
 			if _, err := fmt.Fprintln(stderr, warning); err != nil {
-				return err
+				return withClientExitCode(74, err)
 			}
 		}
 	}
 	key := runtime.GOOS + "-" + runtime.GOARCH
 	available, hasVersion := discovery.Versions[key]
 	minimum := strings.TrimSpace(discovery.MinVersion)
-	forced := minimum != "" && compareClientVersions(Version, minimum) < 0
+	forced := minimum != "" && clientVersionNeedsUpdate(Version, minimum)
 	if forced {
-		if err := recordClientAudit(stderr, "cli.update_forced", map[string]string{"current_version": Version, "minimum": minimum, "os_arch": key}, lang); err != nil {
+		if err := recordClientAudit(stderr, options.LogManager, "cli.update_forced", map[string]string{"current_version": Version, "minimum": minimum, "os_arch": key}, lang); err != nil {
 			return err
 		}
 	}
-	if !hasVersion || compareClientVersions(available.Version, Version) <= 0 {
+	if !hasVersion || !clientVersionNeedsUpdate(Version, available.Version) {
 		if action == "check" {
 			_, err := fmt.Fprintln(output, i18n.Translate(lang, "client.update.none_available"))
-			return err
+			return withClientExitCode(74, err)
 		}
 		if forced {
 			return errors.New(i18n.TranslateFormat(lang, "client.update.too_old", map[string]string{"minimum": minimum, "binary": filepath.Base(os.Args[0])}))
@@ -133,7 +173,7 @@ func checkAndApplyClientUpdateWithPrompt(serverURL, token, action string, auto, 
 	}
 	if action == "check" {
 		_, err := fmt.Fprintln(output, i18n.TranslateFormat(lang, "client.update.available", map[string]string{"version": available.Version, "current": Version}))
-		return err
+		return withClientExitCode(74, err)
 	}
 	install := action == "yes"
 	if action != "yes" && !interactive && auto {
@@ -157,7 +197,7 @@ func checkAndApplyClientUpdateWithPrompt(serverURL, token, action string, auto, 
 		}
 		return nil
 	}
-	if err := installClientUpdate(ctx, client, serverURL, token, key, available, stderr, lang); err != nil {
+	if err := installClientUpdate(ctx, client, serverURL, token, key, available, stderr, options, lang); err != nil {
 		return err
 	}
 	event, err := json.Marshal(map[string]string{"old_version": Version, "new_version": available.Version, "os_arch": key})
@@ -191,7 +231,7 @@ func clientVersionMajor(version string) (string, bool) {
 	return major, true
 }
 
-func writePendingClientUpdateEvent(stderr io.Writer) error {
+func writePendingClientUpdateEvent(stderr io.Writer, manager *logging.Manager) error {
 	data := os.Getenv(pendingClientUpdateEvent)
 	if data == "" {
 		return nil
@@ -203,10 +243,10 @@ func writePendingClientUpdateEvent(stderr io.Writer) error {
 	if err := json.Unmarshal([]byte(data), &fields); err != nil {
 		return clientUpdateWrap(clientProcessLanguage, "decode_event", err)
 	}
-	return recordClientAudit(stderr, "cli.update_completed", fields, clientProcessLanguage)
+	return recordClientAudit(stderr, manager, "cli.update_completed", fields, clientProcessLanguage)
 }
 
-func installClientUpdate(ctx context.Context, client *http.Client, serverURL, token, osArch string, release clientVersion, stderr io.Writer, selectedLanguage ...string) error {
+func installClientUpdate(ctx context.Context, client *http.Client, serverURL, token, osArch string, release clientVersion, stderr io.Writer, requestOptions clientRequestOptions, selectedLanguage ...string) error {
 	lang := "en"
 	if len(selectedLanguage) > 0 && i18n.IsSupported(selectedLanguage[0]) {
 		lang = selectedLanguage[0]
@@ -224,7 +264,7 @@ func installClientUpdate(ctx context.Context, client *http.Client, serverURL, to
 	if !strings.HasPrefix(parsed, "https://") {
 		return clientUpdateError(lang, "https", nil)
 	}
-	url := parsed + api.APIPath("cli/binaries/"+projectName+"-cli-"+osArch)
+	url := parsed + clientAPIPath(requestOptions.APIVersion, "cli/binaries/"+projectName+"-cli-"+osArch)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return clientUpdateWrap(lang, "create_binary_request", err)
@@ -235,7 +275,7 @@ func installClientUpdate(ctx context.Context, client *http.Client, serverURL, to
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
-	response, err := client.Do(request)
+	response, err := clientDoWithRetry(ctx, client, request, requestOptions.Retries, requestOptions.RetryDelay)
 	if err != nil {
 		return clientUpdateWrap(lang, "download", err)
 	}
@@ -267,7 +307,7 @@ func installClientUpdate(ctx context.Context, client *http.Client, serverURL, to
 	}
 	actual := hex.EncodeToString(hash.Sum(nil))
 	if !strings.EqualFold(actual, release.SHA256) {
-		if err := recordClientAudit(stderr, "cli.update_checksum_invalid", map[string]string{"expected_version": release.Version, "os_arch": osArch}, lang); err != nil {
+		if err := recordClientAudit(stderr, requestOptions.LogManager, "cli.update_checksum_invalid", map[string]string{"expected_version": release.Version, "os_arch": osArch}, lang); err != nil {
 			return err
 		}
 		return clientUpdateError(lang, "checksum", nil)
@@ -292,7 +332,7 @@ func askClientUpdate(input io.Reader, output io.Writer, version string, selected
 		lang = selectedLanguage[0]
 	}
 	if _, err := fmt.Fprint(output, i18n.TranslateFormat(lang, "client.update.prompt", map[string]string{"version": version})); err != nil {
-		return false, err
+		return false, withClientExitCode(74, err)
 	}
 	line, err := bufio.NewReader(input).ReadString('\n')
 	if err != nil && len(line) == 0 {
@@ -306,71 +346,166 @@ func askClientUpdate(input io.Reader, output io.Writer, version string, selected
 	}
 }
 
-func recordClientAudit(stderr io.Writer, event string, fields map[string]string, selectedLanguage ...string) error {
+func recordClientAudit(stderr io.Writer, manager *logging.Manager, event string, fields map[string]string, selectedLanguage ...string) error {
 	lang := "en"
 	if len(selectedLanguage) > 0 && i18n.IsSupported(selectedLanguage[0]) {
 		lang = selectedLanguage[0]
 	}
-	entry := map[string]interface{}{"timestamp": time.Now().UTC().Format(time.RFC3339Nano), "event": event, "fields": fields}
-	line, err := json.Marshal(entry)
+	if manager == nil {
+		return withClientExitCode(74, clientUpdateWrap(lang, "audit_open", errors.New("client audit log is unavailable")))
+	}
+	anyFields := make(map[string]any, len(fields))
+	for key, value := range fields {
+		anyFields[key] = value
+	}
+	if err := manager.Audit(event, anyFields); err != nil {
+		return withClientExitCode(74, clientUpdateWrap(lang, "audit_write", err))
+	}
+	line, err := json.Marshal(map[string]any{"timestamp": time.Now().UTC().Format(time.RFC3339Nano), "event": event, "fields": fields})
 	if err != nil {
 		return clientUpdateWrap(lang, "audit_encode", err)
-	}
-	logPath := filepath.Join(paths.GetLogsDir(internalName), "cli.log")
-	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
-		return clientUpdateWrap(lang, "audit_directory", err)
-	}
-	file, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return clientUpdateWrap(lang, "audit_open", err)
-	}
-	_, writeErr := fmt.Fprintln(file, string(line))
-	closeErr := file.Close()
-	if writeErr != nil {
-		return clientUpdateWrap(lang, "audit_write", writeErr)
-	}
-	if closeErr != nil {
-		return clientUpdateWrap(lang, "audit_close", closeErr)
 	}
 	if stderr == nil || stderr == io.Discard {
 		return nil
 	}
 	if _, err := fmt.Fprintln(stderr, string(line)); err != nil {
-		return clientUpdateWrap(lang, "audit_output", err)
+		return withClientExitCode(74, clientUpdateWrap(lang, "audit_output", err))
 	}
 	return nil
 }
 
 func compareClientVersions(left, right string) int {
-	parts := func(value string) []int {
-		result := make([]int, 0, 3)
-		for _, part := range strings.Split(strings.TrimPrefix(strings.TrimSpace(value), "v"), ".") {
-			var number int
-			for _, r := range part {
-				if r < '0' || r > '9' {
-					break
-				}
-				number = number*10 + int(r-'0')
-			}
-			result = append(result, number)
-		}
-		return result
+	a, aOK := parseClientVersion(left)
+	b, bOK := parseClientVersion(right)
+	if !aOK || !bOK || a.kind != b.kind {
+		return 0
 	}
-	a, b := parts(left), parts(right)
+	if a.kind == "devel" {
+		if a.raw == b.raw {
+			return 0
+		}
+		return -1
+	}
+	if a.kind == "beta-time" {
+		return strings.Compare(a.value, b.value)
+	}
+	return compareSemVer(a.value, b.value)
+}
+
+type parsedClientVersion struct {
+	kind  string
+	value string
+	raw   string
+}
+
+func parseClientVersion(value string) (parsedClientVersion, bool) {
+	value = strings.TrimSpace(value)
+	if clientDevelPattern.MatchString(value) {
+		return parsedClientVersion{kind: "devel", raw: value}, true
+	}
+	if clientBetaTimePattern.MatchString(value) {
+		stamp := strings.TrimSuffix(value, "-beta")
+		if _, err := time.Parse("20060102150405", stamp); err != nil {
+			return parsedClientVersion{}, false
+		}
+		return parsedClientVersion{kind: "beta-time", value: stamp, raw: value}, true
+	}
+	if strings.HasSuffix(value, "-beta") {
+		base := strings.TrimSuffix(value, "-beta")
+		if clientSemverPattern.MatchString(base) && !strings.ContainsAny(strings.TrimPrefix(base, "v"), "+-") {
+			return parsedClientVersion{kind: "beta-semver", value: strings.TrimPrefix(base, "v"), raw: value}, true
+		}
+		return parsedClientVersion{}, false
+	}
+	if !clientSemverPattern.MatchString(value) {
+		return parsedClientVersion{}, false
+	}
+	return parsedClientVersion{kind: "stable", value: strings.TrimPrefix(value, "v"), raw: value}, true
+}
+
+func clientVersionNeedsUpdate(current, published string) bool {
+	a, aOK := parseClientVersion(current)
+	b, bOK := parseClientVersion(published)
+	if !aOK || !bOK || a.kind != b.kind {
+		return true
+	}
+	if a.kind == "devel" {
+		return a.raw != b.raw
+	}
+	return compareClientVersions(current, published) < 0
+}
+
+func compareSemVer(left, right string) int {
+	leftCore, leftPre, _ := strings.Cut(left, "-")
+	rightCore, rightPre, _ := strings.Cut(right, "-")
+	leftCore, _, _ = strings.Cut(leftCore, "+")
+	rightCore, _, _ = strings.Cut(rightCore, "+")
+	leftParts := strings.Split(leftCore, ".")
+	rightParts := strings.Split(rightCore, ".")
 	for index := 0; index < 3; index++ {
-		var av, bv int
-		if index < len(a) {
-			av = a[index]
+		if order := compareDecimal(leftParts[index], rightParts[index]); order != 0 {
+			return order
 		}
-		if index < len(b) {
-			bv = b[index]
-		}
-		if av > bv {
-			return 1
-		}
-		if av < bv {
+	}
+	if leftPre == "" && rightPre != "" {
+		return 1
+	}
+	if leftPre != "" && rightPre == "" {
+		return -1
+	}
+	if leftPre == "" {
+		return 0
+	}
+	leftIDs := strings.Split(leftPre, ".")
+	rightIDs := strings.Split(rightPre, ".")
+	for index := 0; index < len(leftIDs) && index < len(rightIDs); index++ {
+		leftNumeric, rightNumeric := decimalIdentifier(leftIDs[index]), decimalIdentifier(rightIDs[index])
+		switch {
+		case leftNumeric && rightNumeric:
+			if order := compareDecimal(leftIDs[index], rightIDs[index]); order != 0 {
+				return order
+			}
+		case leftNumeric:
 			return -1
+		case rightNumeric:
+			return 1
+		default:
+			if order := strings.Compare(leftIDs[index], rightIDs[index]); order != 0 {
+				return order
+			}
 		}
+	}
+	return compareInt(len(leftIDs), len(rightIDs))
+}
+
+func decimalIdentifier(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func compareDecimal(left, right string) int {
+	if len(left) > len(right) {
+		return 1
+	}
+	if len(left) < len(right) {
+		return -1
+	}
+	return strings.Compare(left, right)
+}
+
+func compareInt(left, right int) int {
+	if left > right {
+		return 1
+	}
+	if left < right {
+		return -1
 	}
 	return 0
 }

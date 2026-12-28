@@ -2,18 +2,132 @@
 package network
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
 	"golang.org/x/net/publicsuffix"
 )
 
+var publicIPCache = struct {
+	sync.RWMutex
+	ipv4 string
+	ipv6 string
+}{}
+
+var publicIPProviders = []string{"https://ifcfg.us", "https://ifconfig.co/ip", "https://ifconfig.me/ip", "https://api.ipify.org", "https://icanhazip.com", "https://checkip.amazonaws.com"}
+
 // GetFQDN resolves the primary public host without guessing localhost.
 func GetFQDN(projectName string) string {
 	hostname, _ := os.Hostname()
-	return resolveFQDN(GetAllDomains(), hostname, os.Getenv("HOSTNAME"), getGlobalIPv6(), getGlobalIPv4(), projectName)
+	return resolveFQDN(GetAllDomains(), hostname, os.Getenv("HOSTNAME"), publicIPv6(), publicIPv4(), projectName)
+}
+
+// RefreshPublicIPs updates the cached public addresses using the project's provider fallback order.
+func RefreshPublicIPs(ctx context.Context) error {
+	results := make(chan struct {
+		value  string
+		isIPv4 bool
+		err    error
+	}, 2)
+	for _, ipv4 := range []bool{true, false} {
+		go func(ipv4 bool) {
+			value, err := lookupPublicIP(ctx, ipv4)
+			results <- struct {
+				value  string
+				isIPv4 bool
+				err    error
+			}{value: value, isIPv4: ipv4, err: err}
+		}(ipv4)
+	}
+	var failures []error
+	for range 2 {
+		result := <-results
+		if result.err != nil {
+			failures = append(failures, result.err)
+			continue
+		}
+		publicIPCache.Lock()
+		if result.isIPv4 {
+			publicIPCache.ipv4 = result.value
+		} else {
+			publicIPCache.ipv6 = result.value
+		}
+		publicIPCache.Unlock()
+	}
+	return errors.Join(failures...)
+}
+
+func lookupPublicIP(ctx context.Context, ipv4 bool) (string, error) {
+	var failures []error
+	for _, endpoint := range publicIPProviders {
+		requestCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		transport := &http.Transport{Proxy: nil, DialContext: func(dialCtx context.Context, network, address string) (net.Conn, error) {
+			family := "tcp6"
+			if ipv4 {
+				family = "tcp4"
+			}
+			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(dialCtx, family, address)
+		}}
+		client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+		request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, endpoint, nil)
+		if err == nil {
+			var response *http.Response
+			response, err = client.Do(request)
+			if err == nil {
+				body, readErr := io.ReadAll(io.LimitReader(response.Body, 128))
+				closeErr := response.Body.Close()
+				if response.StatusCode != http.StatusOK {
+					err = fmt.Errorf("provider returned HTTP %d", response.StatusCode)
+				} else if readErr != nil {
+					err = readErr
+				} else if closeErr != nil {
+					err = closeErr
+				} else {
+					value := strings.TrimSpace(string(body))
+					ip := net.ParseIP(value)
+					if ip == nil || ipv4 != (ip.To4() != nil) || !isPublicIP(ip) {
+						err = fmt.Errorf("provider returned an invalid public address")
+					} else {
+						cancel()
+						transport.CloseIdleConnections()
+						return ip.String(), nil
+					}
+				}
+			}
+		}
+		cancel()
+		transport.CloseIdleConnections()
+		failures = append(failures, fmt.Errorf("public IP provider %s failed: %w", endpoint, err))
+	}
+	return "", errors.Join(failures...)
+}
+
+func publicIPv4() string {
+	publicIPCache.RLock()
+	value := publicIPCache.ipv4
+	publicIPCache.RUnlock()
+	if value != "" {
+		return value
+	}
+	return getGlobalIPv4()
+}
+
+func publicIPv6() string {
+	publicIPCache.RLock()
+	value := publicIPCache.ipv6
+	publicIPCache.RUnlock()
+	if value != "" {
+		return value
+	}
+	return getGlobalIPv6()
 }
 
 // GetAllDomains returns the non-empty domains configured through DOMAIN.

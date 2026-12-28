@@ -2,14 +2,23 @@
 set -Eeuo pipefail
 
 image=${1:?usage: verify-container-image.sh IMAGE}
+probe="countries-image-probe-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 container="countries-image-check-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 health=''
 healthy=false
 
-trap 'docker rm --force "$container" >/dev/null 2>&1 || true' EXIT
+cleanup() {
+  if docker container inspect "$container" >/dev/null 2>&1; then
+    docker stop --time 10 "$container" >/dev/null 2>&1 || true
+    docker rm "$container" >/dev/null
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-docker run --rm --entrypoint sh "$image" -c 'for command in bash curl tor i2pd tini; do command -v "$command" >/dev/null || exit 1; done'
-docker run --detach --name "$container" "$image" >/dev/null
+docker run --rm --no-healthcheck --name "$probe" --memory=256m --cpus=1 --entrypoint sh "$image" -c 'for command in bash curl tor i2pd tini; do command -v "$command" >/dev/null || exit 1; done'
+docker run --detach --no-healthcheck --name "$container" --memory=1g --cpus=2 "$image" >/dev/null
 
 deadline=$(( $(date +%s) + 180 ))
 while (( $(date +%s) < deadline )); do

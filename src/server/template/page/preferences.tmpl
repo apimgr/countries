@@ -3,7 +3,7 @@
 {{define "meta"}}<meta name="url-prefix" content="{{.URLPrefix}}">
 <meta name="description" content="{{t .Lang "preferences.description"}}">{{end}}
 {{define "content"}}
-<main class="container container-md" id="main-content">
+<main id="main-content" class="site-main"><div class="container container-md">
     <header class="page-header">
       <h1 class="page-title">{{t .Lang "preferences.title"}}</h1>
       <p class="page-lead">{{t .Lang "preferences.description"}}</p>
@@ -58,5 +58,5 @@
       </div>
     </form>
     <section class="section-card" aria-labelledby="more-preferences"><h2 id="more-preferences">{{t .Lang "preferences.more"}}</h2><ul class="hub-list">{{range .PreferencePages}}<li class="hub-item"><a class="hub-link" href="{{path $.URLPrefix .Path}}"><span class="hub-title">{{t $.Lang .TitleKey}}</span><span class="hub-desc">{{t $.Lang .DescriptionKey}}</span></a></li>{{end}}</ul></section>
-  </main>
+  </div></main>
 {{end}}

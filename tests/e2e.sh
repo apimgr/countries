@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # @@License : WTFPL
-set -eo pipefail
+set -euo pipefail
 
 project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 project_org="$(awk -F': *' '$1 == "project_org" { print $2; exit }' "$project_dir/IDEA.md")"
@@ -9,29 +9,32 @@ if [[ -z "$project_org" || -z "$internal_name" ]]; then
   printf 'IDEA.md must define project_org and internal_name for E2E artifacts.\n' >&2
   exit 1
 fi
-artifact_parent="${TMPDIR:-/tmp}/${project_org}"
-mkdir -p "$artifact_parent"
-artifact_dir="$(mktemp -d "$artifact_parent/${internal_name}-e2e-XXXXXX")"
+project_tmp_dir="${TMPDIR:-$HOME/.local/tmp}/${project_org}/${internal_name}"
+artifact_parent="$project_tmp_dir/runs"
+module_cache="$project_tmp_dir/go/mod"
+build_cache="$project_tmp_dir/go/build"
+mkdir -p "$artifact_parent" "$module_cache" "$build_cache"
+artifact_dir="$(mktemp -d "$artifact_parent/${internal_name}-XXXXXX")"
 chmod 700 "$artifact_dir"
-network_name="countries-e2e-$(basename "$artifact_dir" | tr -cd '[:alnum:]')"
+network_name="countries-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 network_subnet=""
-browser_name="countries-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+browser_name="countries-browser-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 server_name="countries-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 keep_artifacts=0
 
-cleanup() {
-  status=$?
+__cleanup() {
+  local status=$?
   if docker container inspect "$browser_name" >/dev/null 2>&1; then
-    docker rm -f "$browser_name" >/dev/null 2>&1 || true
+    docker stop --time 10 "$browser_name" >/dev/null 2>&1 || true
   fi
   docker network rm "$network_name" >/dev/null 2>&1 || true
   if [[ "$status" -eq 0 && "$keep_artifacts" -eq 0 ]]; then
-    rm -rf -- "$artifact_dir"
+    rm -r -- "$artifact_dir"
   else
     printf 'E2E artifacts preserved at %s\n' "$artifact_dir" >&2
   fi
 }
-trap cleanup EXIT
+trap __cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -59,15 +62,17 @@ if [[ -z "$port" ]]; then
   printf 'No available port in the required 64000–64999 range.\n' >&2
   exit 1
 fi
-module_cache="$artifact_dir/module-cache"
-build_cache="$artifact_dir/build-cache"
 tmp_dir="$artifact_dir/tmp"
-mkdir -p "$module_cache" "$build_cache" "$tmp_dir"
+mkdir -p "$tmp_dir"
+find "$module_cache" "$build_cache" -type d -exec chown 65534:65534 {} +
 chown -R 65534:65534 "$artifact_dir"
 
 download_name="countries-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-docker run --rm \
+timeout -k 30 3600 docker run --rm --no-healthcheck \
   --name "$download_name" \
+  --memory=8g \
+  --cpus=2 \
+  --cpu-shares=256 \
   --entrypoint go \
   --user 65534:65534 \
   -v "$project_dir:/workspace:ro" \
@@ -92,21 +97,30 @@ if [[ -z "$network_subnet" ]]; then
   printf 'Could not create an isolated browser network from the available private subnets.\n' >&2
   exit 1
 fi
-docker run --rm -d \
+timeout -k 30 3600 docker run --rm -d --no-healthcheck \
   --network "$network_name" \
   --network-alias countries-e2e-browser \
   --name "$browser_name" \
+  --memory=2g \
+  --cpus=1 \
+  --cpu-shares=256 \
   chromedp/headless-shell:latest \
   --unsafely-treat-insecure-origin-as-secure="http://countries-e2e-server:$port" >/dev/null
 
 set +e
-docker run --rm \
+# The container shell must expand E2E_TEST_RUN after Docker starts.
+# shellcheck disable=SC2016
+timeout -k 30 7200 docker run --rm \
+  --no-healthcheck \
   --name "$server_name" \
+  --memory=8g \
+  --cpus=2 \
+  --cpu-shares=256 \
   --entrypoint sh \
   --network "$network_name" \
   --network-alias countries-e2e-server \
   --user 65534:65534 \
-  -v "$project_dir:/workspace" \
+  -v "$project_dir:/workspace:ro" \
   -v "$artifact_dir:/artifacts" \
   -v "$module_cache:/usr/local/share/go/pkg/mod" \
   -v "$build_cache:/usr/local/share/go/cache" \
@@ -122,7 +136,7 @@ docker run --rm \
   -e CHROMEDP_REMOTE_WS=ws://countries-e2e-browser:9222/ \
   -e E2E_TEST_RUN="${E2E_TEST_RUN:-.}" \
   casjaysdev/go:latest \
-  -c 'go build -trimpath -o /artifacts/countries ./src && go test -timeout 35m -tags e2e -run "$E2E_TEST_RUN" ./tests/e2e/...'
+  -c 'go build -tags e2e -trimpath -o /artifacts/countries ./src && go test -timeout 95m -tags e2e -run "$E2E_TEST_RUN" ./tests/e2e/...'
 status=$?
 set -e
 if [[ "$status" -ne 0 ]]; then

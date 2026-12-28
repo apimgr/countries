@@ -2,11 +2,12 @@ package graphql
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/apimgr/countries/src/countries"
@@ -26,9 +27,36 @@ type Handler struct {
 	resolver *queryResolver
 }
 
-// APIReader serves one allowlisted read-only API request and returns its JSON
-// response for the GraphQL JSON scalar.
+// APIReader supplies the public health payload for the health query field.
 type APIReader func(context.Context, *http.Request, string) (json.RawMessage, error)
+
+// APIError carries a REST error code and status through GraphQL resolver execution.
+type APIError struct {
+	Code    string `json:"code"`
+	Status  int    `json:"status"`
+	Message string `json:"message"`
+}
+
+func (e *APIError) Error() string {
+	data, _ := json.Marshal(e)
+	return "REST_API_ERROR:" + base64.RawURLEncoding.EncodeToString(data)
+}
+
+func parseAPIError(message string) (*APIError, bool) {
+	const prefix = "REST_API_ERROR:"
+	if !strings.HasPrefix(message, prefix) {
+		return nil, false
+	}
+	data, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(message, prefix))
+	if err != nil {
+		return nil, false
+	}
+	var value APIError
+	if err := json.Unmarshal(data, &value); err != nil || value.Code == "" || value.Status < 100 || value.Status > 599 {
+		return nil, false
+	}
+	return &value, true
+}
 
 type requestContextKey struct{}
 
@@ -41,12 +69,13 @@ func NewHandler(service *countries.Service, version string) (*Handler, error) {
 	return &Handler{schema: schema, resolver: resolver}, nil
 }
 
-// SetAPIReader wires the query-only bridge to the server's mounted API router.
+// SetAPIReader wires the health query to the server's mounted API router.
 func (h *Handler) SetAPIReader(reader APIReader) {
 	h.resolver.reader = reader
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	if r.Method != http.MethodPost && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead+", "+http.MethodPost)
 		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed")
@@ -75,6 +104,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}()
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBytes))
 		if err := decoder.Decode(&input); err != nil {
+			var maxBytesError *http.MaxBytesError
+			if errors.As(err, &maxBytesError) {
+				writeError(w, http.StatusRequestEntityTooLarge, "CONTENT_TOO_LARGE", "Request body exceeds the maximum allowed size")
+				return
+			}
 			status := http.StatusBadRequest
 			if err == io.EOF {
 				writeError(w, status, "BAD_REQUEST", "A GraphQL request body is required")
@@ -91,23 +125,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(input.Query) == "" {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			w.WriteHeader(http.StatusOK)
-			if _, err := io.WriteString(w, "GraphQL usage: provide a read-only query with the query parameter.\n"); err != nil {
-				log.Printf("write GraphQL usage response: %v", err)
-			}
+			writeGraphQLQueryRequired(w)
 			return
 		}
 		writeError(w, http.StatusBadRequest, "BAD_REQUEST", "A GraphQL query is required")
 		return
 	}
 	if len(input.Query) > maxRequestBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "GraphQL query exceeds the request limit")
+		writeError(w, http.StatusRequestEntityTooLarge, "CONTENT_TOO_LARGE", "GraphQL query exceeds the request limit")
 		return
 	}
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && len(r.URL.RawQuery) > maxRequestBytes {
-		writeError(w, http.StatusRequestURITooLong, "REQUEST_TOO_LARGE", "GraphQL query exceeds the request limit")
+		writeError(w, http.StatusRequestEntityTooLarge, "CONTENT_TOO_LARGE", "GraphQL query exceeds the request limit")
 		return
+	}
+	if graphqlQueryIsPublic(input.Query) {
+		w.Header().Set("Cache-Control", "public, max-age=30")
 	}
 	ctx := context.WithValue(r.Context(), requestContextKey{}, r)
 	result := h.schema.Exec(ctx, input.Query, input.OperationName, input.Variables)
@@ -119,51 +152,79 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if queryError.Extensions == nil {
 				queryError.Extensions = make(map[string]interface{})
 			}
+			if apiError, ok := parseAPIError(queryError.Message); ok {
+				queryError.Message = apiError.Message
+				queryError.Extensions["code"] = apiError.Code
+				queryError.Extensions["status"] = apiError.Status
+				continue
+			}
 			if _, exists := queryError.Extensions["code"]; !exists {
 				queryError.Extensions["code"] = "GRAPHQL_EXECUTION_ERROR"
+			}
+			if _, exists := queryError.Extensions["status"]; !exists {
+				queryError.Extensions["status"] = http.StatusInternalServerError
 			}
 		}
 	}
 	writeJSON(w, http.StatusOK, result)
 }
 
+func graphqlQueryIsPublic(query string) bool {
+	privateFields := map[string]struct{}{"health": {}, "get": {}, "autodiscover": {}, "homepage": {}, "about": {}, "help": {}, "helpMcp": {}, "terms": {}, "security": {}, "securityPolicy": {}, "securityThanks": {}, "dpo": {}}
+	for index := 0; index < len(query); {
+		current := query[index]
+		if current == '#' {
+			for index < len(query) && query[index] != '\n' {
+				index++
+			}
+			continue
+		}
+		if current == '"' {
+			index++
+			for index < len(query) {
+				if query[index] == '\\' {
+					index += 2
+					continue
+				}
+				if query[index] == '"' {
+					index++
+					break
+				}
+				index++
+			}
+			continue
+		}
+		if current == '_' || current >= 'A' && current <= 'Z' || current >= 'a' && current <= 'z' {
+			start := index
+			for index < len(query) {
+				char := query[index]
+				if char != '_' && !(char >= 'A' && char <= 'Z') && !(char >= 'a' && char <= 'z') && !(char >= '0' && char <= '9') {
+					break
+				}
+				index++
+			}
+			if _, private := privateFields[query[start:index]]; private {
+				return false
+			}
+			continue
+		}
+		index++
+	}
+	return true
+}
+
+func writeGraphQLQueryRequired(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/graphql-response+json")
+	w.WriteHeader(http.StatusUnprocessableEntity)
+	body := `{"errors":[{"message":"Missing required query parameter: query","extensions":{"code":"VALIDATION_FAILED","status":422}}]}` + "\n"
+	if _, err := io.WriteString(w, body); err != nil {
+		log.Printf("write GraphQL missing-query response: %v", err)
+	}
+}
+
 func requestFromContext(ctx context.Context) *http.Request {
 	request, _ := ctx.Value(requestContextKey{}).(*http.Request)
 	return request
-}
-
-func validateReadPath(rawPath string) (string, error) {
-	parsed, err := url.ParseRequestURI(rawPath)
-	if err != nil || parsed.IsAbs() || parsed.Host != "" || parsed.Fragment != "" || parsed.Path == "" {
-		return "", http.ErrNotSupported
-	}
-	path := parsed.Path
-	if path != "/api/autodiscover" && !strings.HasPrefix(path, "/api/v1/") {
-		return "", http.ErrNotSupported
-	}
-	if strings.Contains(path, "..") || strings.Contains(path, "//") || strings.HasSuffix(path, ".txt") {
-		return "", http.ErrNotSupported
-	}
-	allowed := map[string]bool{
-		"/api/autodiscover": true,
-		"/api/v1/countries": true, "/api/v1/countries/search": true,
-		"/api/v1/coordinates": true, "/api/v1/nearby": true, "/api/v1/stats": true, "/api/v1/count": true,
-		"/api/v1/server/healthz": true, "/api/v1/server/about": true, "/api/v1/server/help": true,
-		"/api/v1/server/help/mcp": true, "/api/v1/server/privacy": true, "/api/v1/server/terms": true,
-		"/api/v1/server/security": true, "/api/v1/server/security/policy": true,
-		"/api/v1/server/security/thanks": true, "/api/v1/server/contact": true,
-		"/api/v1/server/dpo": true, "/api/v1/server/preferences": true,
-		"/api/v1/server/preferences/sync": true, "/api/v1/server/preferences/tokens": true,
-	}
-	countryPath := strings.TrimPrefix(path, "/api/v1/countries/")
-	isCountryItem := strings.HasPrefix(path, "/api/v1/countries/") && len(countryPath) > 0 && !strings.Contains(countryPath, "/")
-	if !allowed[path] && !isCountryItem {
-		return "", http.ErrNotSupported
-	}
-	if parsed.Query().Has("token") || parsed.Query().Has("access_token") || parsed.Query().Has("authorization") {
-		return "", http.ErrNotSupported
-	}
-	return parsed.RequestURI(), nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, value interface{}) {

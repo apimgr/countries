@@ -15,7 +15,7 @@ func TestTUIThemeSelection(t *testing.T) {
 }
 
 func TestClientExitCodeMapping(t *testing.T) {
-	for _, code := range []int{1, 2, 3, 4, 5, 64} {
+	for _, code := range []int{1, 2, 65, 66, 69, 74, 75, 77, 78} {
 		err := withClientExitCode(code, errClientTest{})
 		if got := clientExitCode(err); got != code {
 			t.Errorf("clientExitCode(%d) = %d", code, got)

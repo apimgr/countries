@@ -59,7 +59,7 @@ func TestInstrumentedSQLiteDriverRecordsOperations(t *testing.T) {
 	SetMetricsObserver(recorder)
 	t.Cleanup(func() { SetMetricsObserver(nil) })
 	ctx := context.Background()
-	instrumented := instrumentedConn{Conn: connection}
+	instrumented := instrumentedConn{Conn: connection, transaction: &instrumentedTransactionState{}}
 	if _, err := instrumented.ExecContext(ctx, "CREATE TABLE owners (id TEXT)", nil); err != nil {
 		t.Fatalf("ExecContext() error = %v", err)
 	}

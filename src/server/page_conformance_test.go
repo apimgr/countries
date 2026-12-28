@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -25,8 +26,8 @@ func TestRegisteredPagesConformToHTMLRules(t *testing.T) {
 	delete(cfg.Server.Branding.Content, "header")
 	cfg.Server.GeoIP.Enabled = false
 	cfg.Server.Healthz.Root.Enabled = true
-	cfg.Server.RateLimit.Read.Requests = 1000
-	cfg.Server.RateLimit.GlobalBurst = 2000
+	cfg.Limit.Read.Requests = 1000
+	cfg.Limit.GlobalBurst = 2000
 	service, err := countries.NewService([]byte(fixtureJSON))
 	if err != nil {
 		t.Fatalf("countries.NewService() error = %v", err)
@@ -34,6 +35,9 @@ func TestRegisteredPagesConformToHTMLRules(t *testing.T) {
 	db, err := database.Open(filepath.Join(testutil.TempDir(t), "server.db"))
 	if err != nil {
 		t.Fatalf("database.Open() error = %v", err)
+	}
+	if err := database.EnsureGeneratedSecrets(context.Background(), db); err != nil {
+		t.Fatalf("database.EnsureGeneratedSecrets() error = %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	statusToken := "page-conformance-status-token"
@@ -75,6 +79,9 @@ func TestRegisteredPagesConformToHTMLRules(t *testing.T) {
 	assertRegisteredPagesInHubsAndHelpAPI(t, server, registeredPages)
 	assertPreferenceAndHelpRoutesAreRegisteredOrActions(t, server, registeredPages)
 	assertOperatorHeaderContentIsAppended(t, server)
+	assertSearchAndCoordinateResultsRender(t, server)
+	assertSearchEmptyStateRepeatsQuery(t, server)
+	assertAPIExplorerNoJavaScriptFallbacks(t, server)
 
 	for _, status := range []int{
 		http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
@@ -95,6 +102,68 @@ func TestRegisteredPagesConformToHTMLRules(t *testing.T) {
 			}
 			assertPageHTMLConformance(t, server, "/error", document)
 		})
+	}
+}
+
+func assertSearchAndCoordinateResultsRender(t *testing.T, server *Server) {
+	t.Helper()
+	for _, test := range []struct {
+		path   string
+		marker string
+	}{
+		{path: "/search?q=Testland", marker: `class="result-list result-list--grid"`},
+		{path: "/coordinates?lat=10&lon=20", marker: `class="info-list"`},
+	} {
+		request := httptest.NewRequest(http.MethodGet, test.path, nil)
+		request.Header.Set("Accept", "text/html")
+		response := httptest.NewRecorder()
+		server.router.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Errorf("GET %s returned %d, want 200", test.path, response.Code)
+			continue
+		}
+		if !strings.Contains(response.Body.String(), test.marker) || !strings.Contains(response.Body.String(), "Testland") {
+			t.Errorf("GET %s did not render its country result", test.path)
+		}
+	}
+}
+
+func assertSearchEmptyStateRepeatsQuery(t *testing.T, server *Server) {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodGet, "/search?q=NoSuchCountry", nil)
+	request.Header.Set("Accept", "text/html")
+	response := httptest.NewRecorder()
+	server.router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /search?q=NoSuchCountry returned %d, want 200", response.Code)
+	}
+	if !strings.Contains(response.Body.String(), `class="empty-state"`) || !strings.Contains(response.Body.String(), "NoSuchCountry") {
+		t.Error("empty search state does not identify the query and offer a next step")
+	}
+}
+
+func assertAPIExplorerNoJavaScriptFallbacks(t *testing.T, server *Server) {
+	t.Helper()
+	for _, test := range []struct {
+		path    string
+		markers []string
+	}{
+		{path: "/server/docs/graphql", markers: []string{"interactive GraphQL explorer requires JavaScript", `action="/api/v1/server/graphql"`, `name="query"`}},
+		{path: "/server/docs/swagger", markers: []string{"interactive API explorer requires JavaScript", "/api/v1/server/swagger"}},
+	} {
+		request := httptest.NewRequest(http.MethodGet, test.path, nil)
+		request.Header.Set("Accept", "text/html")
+		response := httptest.NewRecorder()
+		server.router.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Errorf("GET %s returned %d, want 200", test.path, response.Code)
+			continue
+		}
+		for _, marker := range test.markers {
+			if !strings.Contains(response.Body.String(), marker) {
+				t.Errorf("GET %s is missing no-JavaScript fallback marker %q", test.path, marker)
+			}
+		}
 	}
 }
 
@@ -271,7 +340,7 @@ func assertPageHTMLConformance(t *testing.T, server *Server, pagePath string, do
 		t.Error("page contains inline CSS, inline JavaScript, or an event-handler attribute")
 	}
 	for _, control := range controls {
-		if !hasAssociatedHTMLLabel(control, labels) {
+		if !hasAssociatedHTMLLabel(control, labels) && !(control.Data == "input" && htmlAttribute(control, "id") == "nav-toggle" && htmlAttribute(control, "aria-label") != "") {
 			t.Errorf("%s control has no associated label", control.Data)
 		}
 	}
@@ -295,9 +364,19 @@ func assertPageHTMLConformance(t *testing.T, server *Server, pagePath string, do
 		}
 	}
 	assertBreadcrumbCount(t, pagePath, breadcrumbs)
-	assertHeaderConformance(t, document, false)
+	assertHeaderConformance(t, document, false, pagePath)
 	if countHTMLNodes(document, "footer") != 1 {
 		t.Errorf("page has %d footers, want one shared footer", countHTMLNodes(document, "footer"))
+	}
+	if mains := findHTMLNodes(document, "main"); len(mains) == 1 && (!hasHTMLClass(mains[0], "site-main") || htmlAttribute(mains[0], "id") != "main-content") {
+		t.Error("page main does not use the shared .site-main shell and skip target")
+	}
+	if countHTMLID(document, "navigation") != 1 {
+		t.Error("page does not have exactly one #navigation skip target")
+	}
+	assertBodyChromeOrder(t, document)
+	if countHTMLID(document, "announcement-slot") != 0 {
+		t.Error("page contains an announcement placeholder instead of rendered announcement content")
 	}
 	for _, link := range links {
 		assertInternalLinkResolves(t, server, pagePath, document, link)
@@ -331,14 +410,12 @@ func pageBreadcrumbHub(pagePath string) string {
 		return "/server/preferences"
 	case pagePath == "/server/security/policy", pagePath == "/server/security/thanks", strings.HasPrefix(pagePath, "/server/security/report/"):
 		return "/server/security"
-	case pagePath == "/server/docs/swagger", pagePath == "/server/docs/graphql":
-		return "/server/help"
 	default:
 		return ""
 	}
 }
 
-func assertHeaderConformance(t *testing.T, document *html.Node, operatorContent bool) {
+func assertHeaderConformance(t *testing.T, document *html.Node, operatorContent bool, pagePath string) {
 	t.Helper()
 	headers := findHTMLNodes(document, "header")
 	if len(headers) < 1 {
@@ -347,7 +424,7 @@ func assertHeaderConformance(t *testing.T, document *html.Node, operatorContent 
 	}
 	var siteHeader *html.Node
 	for _, header := range headers {
-		if hasHTMLClass(header, "header") {
+		if hasHTMLClass(header, "site-header") {
 			if siteHeader != nil {
 				t.Error("page has more than one site header")
 			}
@@ -355,7 +432,7 @@ func assertHeaderConformance(t *testing.T, document *html.Node, operatorContent 
 		}
 	}
 	if siteHeader == nil {
-		t.Error("page has no .header element")
+		t.Error("page has no .site-header element")
 		return
 	}
 	headerChildren := elementChildren(siteHeader)
@@ -363,28 +440,40 @@ func assertHeaderConformance(t *testing.T, document *html.Node, operatorContent 
 	if operatorContent {
 		wantChildren++
 	}
-	if len(headerChildren) != wantChildren || headerChildren[0].Data != "a" || !hasHTMLClass(headerChildren[0], "nav-brand") ||
+	if len(headerChildren) != wantChildren || headerChildren[0].Data != "a" || !hasHTMLClass(headerChildren[0], "site-brand") ||
 		headerChildren[1].Data != "nav" || !hasHTMLClass(headerChildren[1], "nav-links") ||
 		headerChildren[2].Data != "label" || !hasHTMLClass(headerChildren[2], "nav-toggle") ||
-		headerChildren[3].Data != "div" || !hasHTMLClass(headerChildren[3], "header-actions") {
+		headerChildren[3].Data != "div" || !hasHTMLClass(headerChildren[3], "site-header-actions") {
 		t.Error("shared header elements are not in the required order")
 	}
 	if operatorContent && len(headerChildren) == wantChildren && htmlAttribute(headerChildren[4], "id") != "operator-header-content" {
 		t.Error("operator header fragment is not the final header child")
 	}
 	actions := findHTMLNodes(siteHeader, "div")
-	if len(actions) != 1 || !hasHTMLClass(actions[0], "header-actions") ||
-		len(elementChildren(actions[0])) != 2 || elementChildren(actions[0])[0].Data != "a" ||
-		elementChildren(actions[0])[1].Data != "form" || !hasHTMLClass(elementChildren(actions[0])[1], "theme-toggle-form") {
+	var actionChildren []*html.Node
+	if len(actions) == 1 {
+		actionChildren = elementChildren(actions[0])
+	}
+	actionsValid := len(actions) == 1 && hasHTMLClass(actions[0], "site-header-actions") && len(actionChildren) > 0 && actionChildren[0].Data == "a"
+	if pagePath == "/server/preferences" {
+		actionsValid = actionsValid && len(actionChildren) == 1
+	} else {
+		actionsValid = actionsValid && len(actionChildren) == 2 && actionChildren[1].Data == "form" && hasHTMLClass(actionChildren[1], "theme-toggle-form")
+	}
+	if !actionsValid {
 		t.Error("shared header does not contain its brand, application navigation, and theme form")
 	}
 	inputs := findHTMLNodes(siteHeader, "input")
-	if len(findHTMLNodes(siteHeader, "select")) != 0 || len(inputs) != 3 {
+	wantInputs := 2
+	if pagePath == "/server/preferences" {
+		wantInputs = 0
+	}
+	if len(findHTMLNodes(siteHeader, "select")) != 0 || len(inputs) != wantInputs {
 		t.Error("shared header must omit language controls and keep only the theme form inputs")
 	} else {
 		for _, input := range inputs {
 			name := htmlAttribute(input, "name")
-			if !isHiddenHTMLControl(input) || (name != "csrf_token" && name != "theme" && name != "redirect") {
+			if !isHiddenHTMLControl(input) || (name != "csrf_token" && name != "theme") {
 				t.Error("shared header contains an unexpected input control")
 			}
 		}
@@ -424,7 +513,7 @@ func assertOperatorHeaderContentIsAppended(t *testing.T, server *Server) {
 	if err != nil {
 		t.Fatalf("parse branded about page: %v", err)
 	}
-	assertHeaderConformance(t, document, true)
+	assertHeaderConformance(t, document, true, "/server/about")
 	brandedHeader := findSiteHeader(document)
 	if brandedHeader == nil {
 		t.Fatal("branded about page has no site header")
@@ -467,7 +556,7 @@ func normalizeCSRFInputValues(root *html.Node) {
 
 func findSiteHeader(document *html.Node) *html.Node {
 	for _, header := range findHTMLNodes(document, "header") {
-		if hasHTMLClass(header, "header") {
+		if hasHTMLClass(header, "site-header") {
 			return header
 		}
 	}
@@ -510,6 +599,109 @@ func htmlHasID(document *html.Node, id string) bool {
 		}
 	})
 	return found
+}
+
+func countHTMLID(document *html.Node, id string) int {
+	count := 0
+	walkHTML(document, func(node *html.Node) {
+		if node.Type == html.ElementNode && htmlAttribute(node, "id") == id {
+			count++
+		}
+	})
+	return count
+}
+
+func assertBodyChromeOrder(t *testing.T, document *html.Node) {
+	t.Helper()
+	bodies := findHTMLNodes(document, "body")
+	if len(bodies) != 1 {
+		t.Errorf("page has %d body elements, want one", len(bodies))
+		return
+	}
+	children := elementChildren(bodies[0])
+	if len(children) < 7 || children[0].Data != "a" || !hasHTMLClass(children[0], "skip-link") ||
+		children[1].Data != "a" || !hasHTMLClass(children[1], "skip-link") {
+		t.Error("body does not start with skip links followed by the banner dock")
+		return
+	}
+	index := 2
+	if index < len(children) && hasHTMLClass(children[index], "site-banner") {
+		index++
+	}
+	if index >= len(children) || !hasHTMLClass(children[index], "banner-dock") {
+		t.Error("body does not place the banner dock after its optional announcement")
+		return
+	}
+	index++
+	hasDrawer := index < len(children) && hasHTMLClass(children[index], "nav-checkbox")
+	if hasDrawer {
+		index++
+	}
+	if len(children) < index+4 || children[index].Data != "header" || !hasHTMLClass(children[index], "site-header") ||
+		children[index+1].Data != "main" || !hasHTMLClass(children[index+1], "site-main") ||
+		children[index+2].Data != "footer" || !hasHTMLClass(children[index+2], "site-footer") {
+		t.Error("body chrome does not follow the shared shell order")
+		return
+	}
+	index += 3
+	hasPanel := index < len(children) && hasHTMLClass(children[index], "nav-panel")
+	hasOverlay := index+1 < len(children) && hasHTMLClass(children[index+1], "nav-overlay")
+	if hasDrawer != hasPanel || hasDrawer != hasOverlay {
+		t.Error("drawer checkbox, panel, and overlay are not present together")
+		return
+	}
+	if hasDrawer {
+		index += 2
+	}
+	if index >= len(children)-1 || children[len(children)-1].Data != "script" {
+		t.Error("body does not end with the shared app script")
+		return
+	}
+	toastFound := false
+	for _, child := range children[index : len(children)-1] {
+		if hasHTMLClass(child, "toast-container") {
+			toastFound = true
+			continue
+		}
+		if child.Data != "dialog" && child.Data != "noscript" {
+			t.Errorf("unexpected body child %s after the page footer", child.Data)
+		}
+	}
+	if !toastFound {
+		t.Error("body has no toast region after the page footer")
+	}
+}
+
+func TestBodyChromeOrderWithoutNavigationDrawer(t *testing.T) {
+	document, err := html.Parse(strings.NewReader(`<html><body>
+<a class="skip-link" href="#main-content">Skip to main content</a>
+<a class="skip-link" href="#navigation">Skip to navigation</a>
+<div class="banner-dock"></div>
+<header class="site-header"><a class="site-brand" href="/">Countries</a><nav class="nav-links" id="navigation"><a class="nav-link" href="/">Home</a></nav><div class="site-header-actions"><a class="site-header-link" href="/server/preferences">Preferences</a></div></header>
+<main id="main-content" class="site-main"></main>
+<footer class="site-footer"></footer>
+<div id="toast-container" class="toast-container"></div>
+<script src="/static/js/app.js" defer></script>
+</body></html>`))
+	if err != nil {
+		t.Fatalf("parse no-drawer shell: %v", err)
+	}
+	assertBodyChromeOrder(t, document)
+	navigations := findHTMLNodes(document, "nav")
+	if len(navigations) != 1 || htmlAttribute(navigations[0], "id") != "navigation" || len(findHTMLNodes(navigations[0], "a")) != 1 {
+		t.Error("the no-drawer navigation does not contain exactly one inline link")
+	}
+	headers := findHTMLNodes(document, "header")
+	if len(headers) != 1 || len(elementChildren(headers[0])) != 3 {
+		t.Error("the no-drawer header does not omit the hamburger control")
+	}
+	for _, className := range []string{"nav-checkbox", "nav-panel", "nav-overlay"} {
+		walkHTML(document, func(node *html.Node) {
+			if hasHTMLClass(node, className) {
+				t.Errorf("no-drawer page rendered .%s", className)
+			}
+		})
+	}
 }
 
 func elementChildren(node *html.Node) []*html.Node {

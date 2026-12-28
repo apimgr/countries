@@ -60,7 +60,7 @@ func requestLogMiddleware(s *Server) func(http.Handler) http.Handler {
 
 func isHealthRequest(path string) bool {
 	base := api.APIBasePath()
-	return path == "/server/healthz" || path == "/healthz" || path == "/api/healthz" || path == "/api/healthz.txt" || path == base+"/server/healthz" || path == base+"/server/healthz.txt"
+	return path == "/server/healthz" || path == "/healthz" || path == "/api/healthz" || path == base+"/server/healthz" || path == base+"/server/healthz.txt"
 }
 
 func (s *Server) writeAccessLog(kind, line string, now time.Time) error {

@@ -237,7 +237,7 @@ if [[ -s "${INCUS_PROJECT_DIR}/site.txt" ]]; then
 fi
 INCUS_BUILD_LDFLAGS="-X 'main.Version=${INCUS_VERSION}' -X 'main.CommitID=${INCUS_COMMIT_ID}' -X 'main.BuildEpoch=${INCUS_BUILD_EPOCH}' -X 'main.OfficialSite=${INCUS_OFFICIAL_SITE}'"
 if ! timeout "${INCUS_BUILD_TIMEOUT}s" docker run --rm --name "${INCUS_PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \\n')" \
-  --memory=8g --cpus=2 --cpu-shares=256 --tmpfs /tmp:rw,size=4g \
+  --memory=8g --cpus=2 --cpu-shares=256 --tmpfs /tmp:rw,exec,nosuid,nodev,size=4g \
   -v "${INCUS_PROJECT_DIR}:/app" -v "${INCUS_PROJECT_TMP_DIR}:/project-tmp" \
   -v "${INCUS_GO_CACHE}:/usr/local/share/go/pkg/mod" -v "${INCUS_GO_BUILD}:/usr/local/share/go/cache" \
   -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
@@ -323,6 +323,13 @@ else
 fi
 "/usr/local/bin/${PROJECT_NAME}" --service restart
 check "server configuration generated" wait_for 30 test -s "$CONFIG_FILE"
+cat >>"$CONFIG_FILE" <<'CONFIG'
+security:
+  allowlist:
+    - cidr: 127.0.0.1/32
+      description: Incus integration test
+CONFIG
+"/usr/local/bin/${PROJECT_NAME}" --service restart
 check "debug endpoints enabled for operator route suite" wait_for 30 sh -c "curl -q -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer invalid' 'http://127.0.0.1:$(port)/debug/config' | grep '^401$'"
 if [ "$INIT_MODE" = openrc ]; then
  check "OpenRC shebang" sh -c "IFS= read -r first_line < '$UNIT_FILE'; [ \"\$first_line\" = '#!/sbin/openrc-run' ]"
@@ -393,15 +400,15 @@ check "JSON negotiation" sh -c "curl -q -LSsf -H 'Accept: application/json' '$ba
 if [ -x "/usr/local/bin/${PROJECT_NAME}-cli" ]; then
 	 check_verbose "CLI version" "/usr/local/bin/${PROJECT_NAME}-cli" --version
 	 check_verbose "CLI help" "/usr/local/bin/${PROJECT_NAME}-cli" --help
-	 check_verbose "CLI list with linked token" sh -c "/usr/local/bin/${PROJECT_NAME}-cli --server '$base' --token '$linked_token' --output json list | grep Afghanistan"
-	 check_verbose "CLI country lookup with linked token" sh -c "/usr/local/bin/${PROJECT_NAME}-cli --server '$base' --token '$linked_token' --output json get US | grep 'United States'"
-	 check_verbose "CLI search with linked token" sh -c "/usr/local/bin/${PROJECT_NAME}-cli --server '$base' --token '$linked_token' --output json search Japan | grep Japan"
-	 check_verbose "CLI nearest-coordinate lookup" sh -c "/usr/local/bin/${PROJECT_NAME}-cli --server '$base' --token '$linked_token' --output json nearest 40.7128 -74.0060 | grep Bermuda"
-	 check_verbose "CLI nearby-country lookup" sh -c "/usr/local/bin/${PROJECT_NAME}-cli --server '$base' --token '$linked_token' --output json nearby 38 -97 250 | grep 'United States'"
-	 check_verbose "CLI stats" sh -c "/usr/local/bin/${PROJECT_NAME}-cli --server '$base' --token '$linked_token' --output json stats | grep total_countries"
+	 check_verbose "CLI list with linked token" sh -c "/usr/local/bin/${PROJECT_NAME}-cli --server '$base' --token '$linked_token' --format json list | grep Afghanistan"
+	 check_verbose "CLI country lookup with linked token" sh -c "/usr/local/bin/${PROJECT_NAME}-cli --server '$base' --token '$linked_token' --format json get US | grep 'United States'"
+	 check_verbose "CLI search with linked token" sh -c "/usr/local/bin/${PROJECT_NAME}-cli --server '$base' --token '$linked_token' --format json search Japan | grep Japan"
+	 check_verbose "CLI nearest-coordinate lookup" sh -c "/usr/local/bin/${PROJECT_NAME}-cli --server '$base' --token '$linked_token' --format json nearest 40.7128 -74.0060 | grep Bermuda"
+	 check_verbose "CLI nearby-country lookup" sh -c "/usr/local/bin/${PROJECT_NAME}-cli --server '$base' --token '$linked_token' --format json nearby 38 -97 250 | grep 'United States'"
+	 check_verbose "CLI stats" sh -c "/usr/local/bin/${PROJECT_NAME}-cli --server '$base' --token '$linked_token' --format json stats | grep total_countries"
 	check_verbose "CLI default formatted output" sh -c "/usr/local/bin/${PROJECT_NAME}-cli --server '$base' --token '$linked_token' list | grep Afghanistan"
 	check_verbose "CLI health request with linked token" sh -c "/usr/local/bin/${PROJECT_NAME}-cli --server '$base' --token '$linked_token' request GET /api/v1/server/healthz | grep healthy"
-	expect_error_contains "CLI unknown-country failure is clear" 'not found' "/usr/local/bin/${PROJECT_NAME}-cli" --server "$base" --token "$linked_token" --output json get XX
+	expect_error_contains "CLI unknown-country failure is clear" 'not found' "/usr/local/bin/${PROJECT_NAME}-cli" --server "$base" --token "$linked_token" --format json get XX
 fi
 cp "/usr/local/bin/${PROJECT_NAME}" /var/tmp/incus-renamed-server
 check "renamed binary name detection" sh -c '/var/tmp/incus-renamed-server --help 2>&1 | grep incus-renamed-server'

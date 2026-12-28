@@ -52,21 +52,19 @@ func (s *Server) publicNotificationsMiddleware(next http.Handler) http.Handler {
 			script := []byte(`<script src="` + template.HTMLEscapeString(prefix+"/static/js/app.js") + `" defer></script>`)
 			body = bytes.Replace(body, []byte("</body>"), append(script, []byte("</body>")...), 1)
 		}
-		if container := s.toastContainer(lang); container != "" {
-			body = bytes.Replace(body, []byte("</body>"), []byte(container+"</body>"), 1)
-		}
 		announcements := s.activeAnnouncements(r)
 		if len(announcements) > 0 {
-			csrf := csrfToken(buffer, r, strings.HasPrefix(s.reportOrigin(r), "https://"))
-			data := announcementTemplateData{Announcements: announcements, Action: prefix + "/announcements/dismiss", CSRF: csrf, ReturnTo: r.URL.RequestURI(), DismissLabel: i18n.Translate(lang, "announcements.dismiss")}
+			csrf := s.csrfToken(buffer, r, strings.HasPrefix(s.reportOrigin(r), "https://"))
+			data := announcementTemplateData{Announcements: announcements, Action: prefix + "/server/announcements/dismiss", CSRF: csrf, ReturnTo: r.URL.RequestURI(), DismissLabel: i18n.Translate(lang, "announcements.dismiss")}
 			var rendered bytes.Buffer
 			if announcementTemplate.Execute(&rendered, data) == nil {
-				body = bytes.Replace(body, []byte(`<template id="announcement-slot"></template>`), rendered.Bytes(), 1)
+				bannerDock := []byte(`<div class="banner-dock" id="banner-dock">`)
+				body = bytes.Replace(body, bannerDock, append(rendered.Bytes(), bannerDock...), 1)
 			}
 		}
 		if r.URL.Query().Get("saved") == "1" {
-			flash := `<div class="notification-flash notification-flash-success" role="status">` + template.HTMLEscapeString(i18n.Translate(lang, "preferences.saved")) + `</div>`
-			body = bytes.Replace(body, []byte("<main"), []byte(flash+"<main"), 1)
+			flash := `<p class="alert alert-success" role="status">` + template.HTMLEscapeString(i18n.Translate(lang, "preferences.saved")) + `</p>`
+			body = bytes.Replace(body, []byte(`<div class="container container-md">`), []byte(`<div class="container container-md">`+flash), 1)
 		}
 		buffer.body.Reset()
 		_, _ = buffer.body.Write(body)
@@ -136,8 +134,8 @@ func (s *Server) toastContainer(lang string) string {
 
 func (s *Server) dismissAnnouncement(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if err := r.ParseForm(); err != nil || !validCSRF(r) {
-		s.errorResponse(w, r, "Invalid CSRF token", http.StatusForbidden)
+	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
+		s.errorResponse(w, r, "CSRF token validation failed", http.StatusForbidden)
 		return
 	}
 	id := r.FormValue("id")

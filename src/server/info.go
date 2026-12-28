@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"html/template"
 	"net/http"
-	"net/http/httptest"
 	"net/mail"
+	"reflect"
 	"strings"
 	"time"
 
@@ -16,13 +16,13 @@ import (
 )
 
 type infoSection struct {
-	ID         string
-	Title      string
-	TitleKey   string
-	Text       string
-	TextKey    string
-	Bullets    []string
-	BulletKeys []string
+	ID         string   `json:"id"`
+	Title      string   `json:"title"`
+	TitleKey   string   `json:"title_key,omitempty"`
+	Text       string   `json:"text"`
+	TextKey    string   `json:"text_key,omitempty"`
+	Bullets    []string `json:"bullets,omitempty"`
+	BulletKeys []string `json:"bullet_keys,omitempty"`
 }
 
 func renderSecurityPolicyMarkdown(markdown string) template.HTML {
@@ -61,6 +61,14 @@ type infoPage struct {
 	Tagline             string
 	Version             string
 	BuildDate           string
+	RepositoryURL       string
+	TorEnabled          bool
+	TorRunning          bool
+	OnionAddress        string
+	I2PEnabled          bool
+	I2PRunning          bool
+	I2PAddress          string
+	I2PExpose           bool
 	Sections            []infoSection
 	HelpContent         template.HTML
 	Theme               string
@@ -126,7 +134,7 @@ func (s *Server) handleDPOPage(w http.ResponseWriter, r *http.Request) {
 		Version:     s.version, BuildDate: s.buildDate, Theme: s.themeForRequest(r),
 		Lang: lang, Path: r.URL.Path, URLPrefix: s.requestURLPrefix(r), Languages: languageOptions(),
 		DPOName: name, DPOEmail: email, PrivacyURL: s.requestURLPrefix(r) + "/server/privacy",
-		CSRFToken:        csrfToken(w, r, strings.HasPrefix(s.reportOrigin(r), "https://")),
+		CSRFToken:        s.csrfToken(w, r, strings.HasPrefix(s.reportOrigin(r), "https://")),
 		HasConsentCookie: s.hasConsentCookie(r),
 	}
 	page.Dir = i18n.Direction(page.Lang)
@@ -201,7 +209,7 @@ func (s *Server) handleInfoPage(w http.ResponseWriter, r *http.Request) {
 	page.URLPrefix = s.requestURLPrefix(r)
 	page.Languages = languageOptions()
 	page.APIBasePath = page.URLPrefix + api.APIBasePath()
-	page.CSRFToken = csrfToken(w, r, strings.HasPrefix(s.reportOrigin(r), "https://"))
+	page.CSRFToken = s.csrfToken(w, r, strings.HasPrefix(s.reportOrigin(r), "https://"))
 	page.HasConsentCookie = s.hasConsentCookie(r)
 	if page.Path == "/server/help" {
 		page.HelpPages = s.registeredPages("/server/help")
@@ -251,7 +259,13 @@ func (s *Server) handleInfoPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) infoForPath(path string) infoPage {
-	page := infoPage{Version: s.version, BuildDate: s.buildDate}
+	health := s.buildHealthResponse()
+	page := infoPage{
+		Version: s.version, BuildDate: s.buildDate, RepositoryURL: "https://github.com/apimgr/countries",
+		TorEnabled: health.Features.Tor.Enabled, TorRunning: health.Features.Tor.Running, OnionAddress: health.Features.Tor.Hostname,
+		I2PEnabled: health.Features.I2P.Enabled, I2PRunning: health.Features.I2P.Running,
+		I2PAddress: health.Features.I2P.Hostname, I2PExpose: s.config.Server.I2P.Expose,
+	}
 	appName := strings.TrimSpace(s.config.Server.Branding.Title)
 	if appName == "" {
 		appName = "Countries API"
@@ -490,37 +504,10 @@ func (s *Server) handleGraphQLPage(w http.ResponseWriter, r *http.Request) {
 		renderFallbackError(w, r, http.StatusInternalServerError)
 		return
 	}
-	query := "{ countries { name { common official } cca2 capital region currencies { code name symbol } } }"
-	result := ""
-	if r.Method == http.MethodPost {
-		r.Body = http.MaxBytesReader(w, r.Body, 65536)
-		if err := r.ParseForm(); err != nil {
-			s.errorResponse(w, r, "Invalid GraphQL request", http.StatusBadRequest)
-			return
-		}
-		query = strings.TrimSpace(r.FormValue("query"))
-		if query == "" || len(query) > 32768 {
-			s.errorResponse(w, r, "GraphQL query is required and must be at most 32768 bytes", http.StatusBadRequest)
-			return
-		}
-		payload, err := json.Marshal(map[string]string{"query": query})
-		if err != nil {
-			s.errorResponse(w, r, "Unable to encode GraphQL query", http.StatusInternalServerError)
-			return
-		}
-		request := httptest.NewRequest(http.MethodPost, "/api/graphql", strings.NewReader(string(payload)))
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("Accept", "application/json")
-		response := httptest.NewRecorder()
-		if s.graphqlHandler == nil {
-			s.errorResponse(w, r, "GraphQL is unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		s.graphqlHandler.ServeHTTP(response, request)
-		result = response.Body.String()
-	}
+	query := "{ countries { name { common official } cca2 capital region currencies { key value { name symbol } } } }"
 	data := s.pageContext(w, r, "/server/docs/graphql")
-	data["GraphQLQuery"], data["GraphQLResult"] = query, result
+	data["GraphQLQuery"] = query
+	data["TextBrowser"] = isTextBrowser(r)
 	s.renderTemplateResponse(w, r, "graphql.html", data, http.StatusOK)
 }
 
@@ -536,7 +523,9 @@ func (s *Server) graphqlEndpoint() http.HandlerFunc {
 
 func (s *Server) handleOpenAPISpec(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	spec, err := swagger.Spec(s.version, s.router)
+	spec, err := swagger.ServedSpecWithMountCondition(s.version, s.reportOrigin(r), s.router, func(condition string) bool {
+		return configMountConditionEnabled(s.config, condition)
+	})
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to generate the API document")
 		return
@@ -547,6 +536,41 @@ func (s *Server) handleOpenAPISpec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write(append(data, '\n'))
+}
+
+func configMountConditionEnabled(configuration any, condition string) bool {
+	current := reflect.ValueOf(configuration)
+	for _, part := range strings.Split(condition, ".") {
+		for current.IsValid() && (current.Kind() == reflect.Pointer || current.Kind() == reflect.Interface) {
+			if current.IsNil() {
+				return false
+			}
+			current = current.Elem()
+		}
+		if !current.IsValid() {
+			return false
+		}
+		switch current.Kind() {
+		case reflect.Struct:
+			field := reflect.Value{}
+			for index := 0; index < current.NumField(); index++ {
+				tag := strings.Split(current.Type().Field(index).Tag.Get("yaml"), ",")[0]
+				if tag == part {
+					field = current.Field(index)
+					break
+				}
+			}
+			current = field
+		case reflect.Map:
+			if current.Type().Key().Kind() != reflect.String {
+				return false
+			}
+			current = current.MapIndex(reflect.ValueOf(part).Convert(current.Type().Key()))
+		default:
+			return false
+		}
+	}
+	return current.IsValid() && current.Kind() == reflect.Bool && current.Bool()
 }
 
 func acceptsHTML(r *http.Request) bool {

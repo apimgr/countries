@@ -4,7 +4,7 @@
 <meta name="robots" content="noindex, nofollow">
   <meta name="description" content="{{t .Lang "security.report_status_lead"}}">{{end}}
 {{define "content"}}
-<main class="container container-md" id="main-content">
+<main id="main-content" class="site-main"><div class="container container-md">
     <header class="page-header">
       <nav class="breadcrumb" aria-label="{{t .Lang "nav.breadcrumb"}}"><a class="nav-link" href="{{path .URLPrefix "/server/security"}}">← {{t .Lang "security.title"}}</a></nav>
       <h1 class="page-title">{{t .Lang "security.report_status_title"}}</h1>
@@ -17,5 +17,5 @@
       {{if .DisclosureDate}}<p>{{t .Lang "security.expected_disclosure"}}: {{.DisclosureDate}}</p>{{end}}
     </section>
     {{if .ResearcherComment}}<section class="section-card" aria-labelledby="maintainer-update"><h2 id="maintainer-update">{{t .Lang "security.maintainer_update"}}</h2><p>{{.ResearcherComment}}</p></section>{{end}}
-  </main>
+  </div></main>
 {{end}}

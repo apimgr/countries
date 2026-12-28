@@ -1,11 +1,94 @@
 package swagger
 
 import (
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 )
+
+func TestServedSpecFiltersSupersetAndSetsRequestOrigin(t *testing.T) {
+	snapshot := []byte(`{"openapi":"3.1.0","info":{"title":"Countries API","version":"generated"},"servers":[{"url":"/"}],"paths":{"/api/v1/visible":{"get":{"operationId":"getVisible","x-mounted-when":"feature.enabled","responses":{"200":{"description":"ok"}}}},"/api/v1/unlisted":{"get":{"operationId":"getUnlisted","x-listed":false,"responses":{"200":{"description":"ok"}}}},"/api/v1/absent":{"get":{"operationId":"getAbsent","responses":{"200":{"description":"ok"}}}}}}`)
+	router := chi.NewRouter()
+	router.Get("/api/v1/visible", http.NotFound)
+	router.Get("/api/v1/unlisted", http.NotFound)
+	spec, err := ServedSpecFromSnapshot(snapshot, "9.8.7", "http://example.onion", router)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec["servers"].([]interface{})[0].(map[string]interface{})["url"] != "http://example.onion" {
+		t.Fatalf("server URL does not reflect request origin: %#v", spec["servers"])
+	}
+	if spec["info"].(map[string]interface{})["version"] != "9.8.7" {
+		t.Fatalf("served info version was not updated: %#v", spec["info"])
+	}
+	paths := spec["paths"].(map[string]interface{})
+	if len(paths) != 1 || paths["/api/v1/visible"] == nil {
+		t.Fatalf("served paths = %#v, want only mounted and listed route", paths)
+	}
+}
+
+func TestServedSpecConditionAndMissingOriginFiltering(t *testing.T) {
+	snapshot := []byte(`{"openapi":"3.1.0","info":{"title":"Countries API","version":"generated"},"servers":[{"url":"/"}],"paths":{"/api/v1/conditional":{"get":{"operationId":"getConditional","x-mounted-when":"feature.enabled","responses":{"200":{"description":"ok"}}}}}}`)
+	router := chi.NewRouter()
+	router.Get("/api/v1/conditional", http.NotFound)
+	specification, err := ServedSpecFromSnapshotWithMountCondition(snapshot, "test", "", router, func(string) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := specification["servers"]; exists {
+		t.Fatalf("served spec retained a relative server URL without an origin: %#v", specification["servers"])
+	}
+	if paths := specification["paths"].(map[string]interface{}); len(paths) != 0 {
+		t.Fatalf("disabled conditional route remained in served spec: %#v", paths)
+	}
+}
+
+func TestSupersetSpecOmitsInternalRoutesAndListsAuthenticatedRoutes(t *testing.T) {
+	spec, err := SupersetSpec("generated")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(spec["paths"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := string(encoded)
+	for _, forbidden := range []string{"/metrics", "/debug/", "/server/metrics"} {
+		if strings.Contains(paths, forbidden) {
+			t.Errorf("OpenAPI superset includes internal path %q", forbidden)
+		}
+	}
+	pathsMap := spec["paths"].(map[string]interface{})
+	if pathsMap["/api/healthz.txt"] != nil {
+		t.Fatal("superset includes the unsupported unversioned health text route")
+	}
+	for path, method := range map[string]string{
+		"/api/v1/server/preferences/tokens": "get",
+		"/api/v1/server/auth/check":         "get",
+		"/api/v1/server/mcp":                "post",
+		"/api/mcp":                          "post",
+		"/mcp":                              "post",
+	} {
+		pathItem, ok := pathsMap[path].(map[string]interface{})
+		if !ok {
+			t.Fatalf("superset omits authenticated route %s", path)
+		}
+		operation, ok := pathItem[method].(map[string]interface{})
+		if !ok {
+			t.Fatalf("superset omits authenticated operation %s %s", method, path)
+		}
+		if operation["x-listed"] == false {
+			t.Errorf("authenticated route %s %s is incorrectly unlisted", method, path)
+		}
+		security, ok := operation["security"].([]interface{})
+		if !ok || len(security) == 0 {
+			t.Errorf("authenticated route %s %s has no bearer security requirement", method, path)
+		}
+	}
+}
 
 func TestSpecIncludesVersionAndCoreRoutes(t *testing.T) {
 	router := chi.NewRouter()
@@ -60,6 +143,76 @@ func TestSpecIncludesVersionAndCoreRoutes(t *testing.T) {
 	}
 	if _, exists := paths["/api/v1/"]; exists {
 		t.Fatal("redirect-only trailing-slash API root must not appear in OpenAPI")
+	}
+}
+
+func TestTextRoutesUseTextOperationIDs(t *testing.T) {
+	for _, test := range []struct{ path, want string }{
+		{"/api/v1/stats.txt", "getStatsText"},
+		{"/api/v1/count.txt", "getCountText"},
+		{"/api/v1/server/healthz.txt", "getHealthzText"},
+	} {
+		if got := makeOperationID("get", test.path); got != test.want {
+			t.Errorf("makeOperationID(%q, %q) = %q, want %q", "get", test.path, got, test.want)
+		}
+	}
+}
+
+func TestSpecUsesTypedPublicReadResponses(t *testing.T) {
+	router := chi.NewRouter()
+	for _, route := range []string{"/api/v1", "/api/v1/homepage", "/api/v1/countries", "/api/v1/countries/{code}", "/api/v1/countries/search", "/api/v1/coordinates", "/api/v1/nearby", "/api/v1/stats", "/api/v1/count", "/api/v1/server/healthz", "/api/v1/server/about", "/api/v1/server/privacy", "/api/v1/server/security/policy", "/api/v1/server/security/thanks", "/api/v1/server/dpo"} {
+		router.Get(route, http.NotFound)
+	}
+	spec, err := Spec("1.0.0", router)
+	if err != nil {
+		t.Fatal(err)
+	}
+	components := spec["components"].(map[string]interface{})
+	schemas := components["schemas"].(map[string]interface{})
+	for _, name := range []string{"Country", "CountryDistance", "Pagination", "Stats", "Count", "Discovery", "Homepage", "PublicInfo", "Privacy", "Health", "Error"} {
+		if _, exists := schemas[name]; !exists {
+			t.Errorf("typed component %q is missing", name)
+		}
+	}
+	distanceParts := schemas["CountryDistance"].(map[string]interface{})["allOf"].([]interface{})
+	if len(distanceParts) != 2 || distanceParts[0].(map[string]interface{})["$ref"] != "#/components/schemas/Country" {
+		t.Fatalf("CountryDistance schema does not compose the flat Country model: %#v", schemas["CountryDistance"])
+	}
+	paths := spec["paths"].(map[string]interface{})
+	assertDataSchema := func(path, dataRef string) {
+		t.Helper()
+		operation := paths[path].(map[string]interface{})["get"].(map[string]interface{})
+		response := operation["responses"].(map[string]interface{})["200"].(map[string]interface{})
+		schema := response["content"].(map[string]interface{})["application/json"].(map[string]interface{})["schema"].(map[string]interface{})
+		properties := schema["properties"].(map[string]interface{})
+		data := properties["data"].(map[string]interface{})
+		if got := data["$ref"]; got != "#/components/schemas/"+dataRef {
+			t.Errorf("%s data schema ref = %v, want %s", path, got, dataRef)
+		}
+	}
+	assertDataSchema("/api/v1/stats", "Stats")
+	assertDataSchema("/api/v1/count", "Count")
+	assertDataSchema("/api/v1/homepage", "Homepage")
+	assertDataSchema("/api/v1/countries/{code}", "Country")
+	healthOperation := paths["/api/v1/server/healthz"].(map[string]interface{})["get"].(map[string]interface{})
+	healthResponse := healthOperation["responses"].(map[string]interface{})["200"].(map[string]interface{})
+	healthSchema := healthResponse["content"].(map[string]interface{})["application/json"].(map[string]interface{})["schema"].(map[string]interface{})
+	if got := healthSchema["$ref"]; got != "#/components/schemas/Health" {
+		t.Errorf("health response schema ref = %v", got)
+	}
+	healthUnavailable := healthOperation["responses"].(map[string]interface{})["503"].(map[string]interface{})
+	if got := healthUnavailable["content"].(map[string]interface{})["application/json"].(map[string]interface{})["schema"].(map[string]interface{})["$ref"]; got != "#/components/schemas/Health" {
+		t.Errorf("unhealthy health response schema ref = %v", got)
+	}
+	countryList := paths["/api/v1/countries"].(map[string]interface{})["get"].(map[string]interface{})["responses"].(map[string]interface{})["200"].(map[string]interface{})
+	listSchema := countryList["content"].(map[string]interface{})["application/json"].(map[string]interface{})["schema"].(map[string]interface{})
+	data := listSchema["properties"].(map[string]interface{})["data"].(map[string]interface{})
+	items := data["items"].(map[string]interface{})
+	if items["$ref"] != "#/components/schemas/Country" {
+		t.Errorf("country list item schema = %#v", items)
+	}
+	if listSchema["properties"].(map[string]interface{})["pagination"] == nil {
+		t.Fatal("country list response is missing pagination")
 	}
 }
 

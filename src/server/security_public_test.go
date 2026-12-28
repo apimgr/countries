@@ -107,3 +107,43 @@ func TestSecurityThanksAPIReturnsEmptyEntriesWithoutDatabase(t *testing.T) {
 		t.Fatalf("thanks response = %d %s", recorder.Code, recorder.Body.String())
 	}
 }
+
+func TestFrontendStateChangesValidateOriginAndPreserveBackendBypasses(t *testing.T) {
+	s := &Server{config: config.DefaultConfig()}
+	next := s.secFetchValidationMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, test := range []struct {
+		name          string
+		path          string
+		origin        string
+		referer       string
+		authorization string
+		status        int
+	}{
+		{name: "same origin", path: "/server/preferences", origin: "http://example.com", status: http.StatusNoContent},
+		{name: "cross origin", path: "/server/preferences", origin: "https://attacker.example", status: http.StatusForbidden},
+		{name: "cross origin referer", path: "/server/preferences", referer: "https://attacker.example/form", status: http.StatusForbidden},
+		{name: "missing origin still reaches CSRF layer", path: "/server/preferences", status: http.StatusNoContent},
+		{name: "backend bypass", path: "/api/v1/server/preferences", origin: "https://attacker.example", status: http.StatusNoContent},
+		{name: "bearer bypass", path: "/server/preferences", origin: "https://attacker.example", authorization: "Bearer opaque", status: http.StatusNoContent},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "http://example.com"+test.path, nil)
+			if test.origin != "" {
+				request.Header.Set("Origin", test.origin)
+			}
+			if test.referer != "" {
+				request.Header.Set("Referer", test.referer)
+			}
+			if test.authorization != "" {
+				request.Header.Set("Authorization", test.authorization)
+			}
+			recorder := httptest.NewRecorder()
+			next.ServeHTTP(recorder, request)
+			if recorder.Code != test.status {
+				t.Fatalf("status = %d, want %d; body=%s", recorder.Code, test.status, recorder.Body.String())
+			}
+		})
+	}
+}

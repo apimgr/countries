@@ -352,6 +352,80 @@ func Verify(path string) error {
 	return verifyWithAnchor(path, filepath.Join(filepath.Dir(path), "audit.anchor"))
 }
 
+// MaintenanceAuditState reports whether the latest durable maintenance event
+// left the server active and preserves the entered reason and timestamp.
+type MaintenanceAuditState struct {
+	Active bool
+	Reason string
+	Since  time.Time
+}
+
+// ReadMaintenanceState reads the authoritative audit log to detect maintenance
+// that ended only because an operator restarted the process.
+func ReadMaintenanceState(path string) (MaintenanceAuditState, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return MaintenanceAuditState{}, nil
+	}
+	if err != nil {
+		return MaintenanceAuditState{}, fmt.Errorf("inspect maintenance audit state: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return MaintenanceAuditState{}, errors.New("maintenance audit state is not a regular file")
+	}
+	if err := Verify(path); err != nil {
+		return MaintenanceAuditState{}, fmt.Errorf("verify maintenance audit state: %w", err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return MaintenanceAuditState{}, fmt.Errorf("open maintenance audit state: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	reader := bufio.NewReader(file)
+	var state MaintenanceAuditState
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			var event Event
+			if err := json.Unmarshal(line[:len(line)-1], &event); err != nil {
+				return MaintenanceAuditState{}, fmt.Errorf("decode maintenance audit event: %w", err)
+			}
+			switch event.Event {
+			case "server.maintenance_entered":
+				since := event.Time.UTC()
+				if value, ok := event.Details["since"].(string); ok {
+					if parsed, parseErr := time.Parse(time.RFC3339, value); parseErr == nil {
+						since = parsed.UTC()
+					}
+				}
+				state = MaintenanceAuditState{Active: true, Reason: auditMaintenanceReason(event.Details), Since: since}
+			case "server.self_healing_exhausted":
+				if !state.Active {
+					state.Since = event.Time.UTC()
+				}
+				state.Active = true
+				if reason := auditMaintenanceReason(event.Details); reason != "" {
+					state.Reason = reason
+				}
+			case "server.maintenance_exited":
+				state = MaintenanceAuditState{}
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return MaintenanceAuditState{}, fmt.Errorf("read maintenance audit state: %w", readErr)
+		}
+	}
+	return state, nil
+}
+
+func auditMaintenanceReason(details map[string]any) string {
+	reason, _ := details["reason"].(string)
+	return reason
+}
+
 func verifyWithAnchor(path, anchorPath string) error {
 	file, err := os.Open(path)
 	if err != nil {

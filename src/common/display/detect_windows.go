@@ -29,3 +29,10 @@ func (env *DisplayEnv) detectPlatformDisplay() {
 		env.DisplayType = "none"
 	}
 }
+
+func platformSupportsUTF8() bool {
+	kernel32 := windows.NewLazySystemDLL("kernel32.dll")
+	getConsoleOutputCP := kernel32.NewProc("GetConsoleOutputCP")
+	codePage, _, _ := getConsoleOutputCP.Call()
+	return codePage == 65001
+}

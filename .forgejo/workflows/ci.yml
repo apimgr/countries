@@ -22,18 +22,20 @@ permissions:
   contents: read
 
 env:
+  PROJECT_ORG: apimgr
+  INTERNAL_NAME: countries
   CGO_ENABLED: "0"
   GOFLAGS: -buildvcs=false
-  GOMODCACHE: /tmp/countries-go-cache/mod
-  GOCACHE: /tmp/countries-go-cache/build
+  GOMODCACHE: /usr/local/share/go/pkg/mod
+  GOCACHE: /usr/local/share/go/cache
 
 concurrency:
-  group: ${{ forgejo.workflow }}-${{ forgejo.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   lint:
-    if: forgejo.event_name != 'schedule'
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-26.04
     container:
       image: casjaysdev/go:latest
@@ -42,10 +44,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.2.4
         with:
-          path: /tmp/countries-go-cache
+          path: |
+            /usr/local/share/go/pkg/mod
+            /usr/local/share/go/cache
           key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
       - run: go vet ./...
-      - run: GOTOOLCHAIN=go1.26.4 staticcheck -checks=all ./...
+      - run: staticcheck -checks=all ./...
+      - run: if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi
 
   secret-scan:
     runs-on: ubuntu-26.04
@@ -59,13 +64,13 @@ jobs:
         id: range
         run: |
           BASE=""; HEAD=""
-          if [ "${{ forgejo.event_name }}" = "push" ] && [ "${{ forgejo.event.before }}" != "0000000000000000000000000000000000000000" ]; then
-            BASE="${{ forgejo.event.before }}"; HEAD="${{ forgejo.sha }}"
-          elif [ "${{ forgejo.event_name }}" = "pull_request" ]; then
-            BASE="${{ forgejo.event.pull_request.base.sha }}"; HEAD="${{ forgejo.event.pull_request.head.sha }}"
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            BASE="${{ github.event.before }}"; HEAD="${{ github.sha }}"
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"; HEAD="${{ github.event.pull_request.head.sha }}"
           fi
-          echo "base=$BASE" >> "$FORGEJO_OUTPUT"
-          echo "head=$HEAD" >> "$FORGEJO_OUTPUT"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          echo "head=$HEAD" >> "$GITHUB_OUTPUT"
       - name: Scan for secrets (truffleHog)
         uses: trufflesecurity/trufflehog@b2b0a92070f206ab7b5a1105d82a7f2f48d92341  # v3.99.0
         with:
@@ -93,7 +98,7 @@ jobs:
           fi
 
   test:
-    if: forgejo.event_name != 'schedule'
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-26.04
     container:
       image: casjaysdev/go:latest
@@ -104,15 +109,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.2.4
         with:
-          path: /tmp/countries-go-cache
+          path: |
+            /usr/local/share/go/pkg/mod
+            /usr/local/share/go/cache
           key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
+      - name: Verify generated API snapshots
+        run: bash ./scripts/verify-generated-api.sh
       - name: Run tests with coverage
         run: |
-          TEMP_ROOT="${TMPDIR:-/tmp}/${{ forgejo.repository_owner }}"
+          TEMP_ROOT="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}/runs"
           mkdir -p "$TEMP_ROOT"
-          COVDIR=$(mktemp -d "$TEMP_ROOT/$(basename "${{ forgejo.repository }}")-XXXXXX")
+          COVDIR=$(mktemp -d "$TEMP_ROOT/${INTERNAL_NAME}-XXXXXX")
           export TMPDIR="$COVDIR"
-          echo "COVDIR=$COVDIR" >> "$FORGEJO_ENV"
+          echo "COVDIR=$COVDIR" >> "$GITHUB_ENV"
           mkdir -p "$COVDIR/data"
           TMPDIR="$COVDIR" go test -buildvcs=false -cover ./... -args -test.gocoverdir="$COVDIR/data"
           go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
@@ -126,7 +135,7 @@ jobs:
           fi
 
   build:
-    if: forgejo.event_name != 'schedule'
+    if: github.event_name != 'schedule'
     needs: [lint, test]
     runs-on: ubuntu-26.04
     container:
@@ -138,7 +147,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.2.4
         with:
-          path: /tmp/countries-go-cache
+          path: |
+            /usr/local/share/go/pkg/mod
+            /usr/local/share/go/cache
           key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
       - run: go build -buildvcs=false ./...
 
@@ -151,7 +162,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.2.4
         with:
-          path: /tmp/countries-go-cache
+          path: |
+            /usr/local/share/go/pkg/mod
+            /usr/local/share/go/cache
           key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
       - name: Check dependency licenses
         run: bash ./scripts/verify-licenses.sh
@@ -167,7 +180,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.2.4
         with:
-          path: /tmp/countries-go-cache
+          path: |
+            /usr/local/share/go/pkg/mod
+            /usr/local/share/go/cache
           key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
       - run: govulncheck ./...
 

@@ -25,6 +25,48 @@ const (
 	maxUpdateBinary    = 256 << 20
 )
 
+// InstallError identifies the update installation step that failed without
+// exposing filesystem paths or downloaded content as an operator reason.
+type InstallError struct {
+	Stage string
+	Err   error
+}
+
+func (err *InstallError) Error() string {
+	return fmt.Sprintf("update %s failed: %v", err.Stage, err.Err)
+}
+
+func (err *InstallError) Unwrap() error { return err.Err }
+
+func installFailure(stage string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &InstallError{Stage: stage, Err: err}
+}
+
+// RestartSelfForUpdate passes the internal one-shot marker only to the
+// replacement process that was just installed.
+func RestartSelfForUpdate(version string) error {
+	if version == "" {
+		return errors.New("update attempt version is empty")
+	}
+	previous, wasSet := os.LookupEnv(updateAttemptEnv)
+	if err := os.Setenv(updateAttemptEnv, version); err != nil {
+		return fmt.Errorf("set update attempt marker: %w", err)
+	}
+	if err := RestartSelf(); err != nil {
+		var restoreErr error
+		if wasSet {
+			restoreErr = os.Setenv(updateAttemptEnv, previous)
+		} else {
+			restoreErr = os.Unsetenv(updateAttemptEnv)
+		}
+		return errors.Join(err, restoreErr)
+	}
+	return nil
+}
+
 type Asset struct {
 	Name string `json:"name"`
 	URL  string `json:"browser_download_url"`
@@ -41,7 +83,7 @@ type Release struct {
 const (
 	stagedBinaryName = "countries.new"
 	stagedHashName   = "countries.sha256"
-	stagedVersion    = "version"
+	stagedVersion    = "countries.new.version"
 	stagedPublished  = "published_at"
 )
 
@@ -94,23 +136,18 @@ func CheckWithDefer(ctx context.Context, client *http.Client, releasesURL, branc
 		return nil, fmt.Errorf("decode release response: %w", err)
 	}
 	cutoff := now.UTC().Add(-time.Duration(deferDays) * 24 * time.Hour)
-	var candidate *Release
+	var candidates []*Release
 	for index := range releases {
 		release := &releases[index]
 		if release.Draft || !eligible(release, branch) || (deferDays > 0 && (release.PublishedAt.IsZero() || release.PublishedAt.After(cutoff))) {
 			continue
 		}
-		if !newer(release, currentVersion, buildEpoch, branch) {
+		if !newerWithMetadata(release, &releases, currentVersion, buildEpoch, branch) {
 			continue
 		}
-		if candidate == nil || release.PublishedAt.After(candidate.PublishedAt) {
-			candidate = release
-		}
+		candidates = append(candidates, release)
 	}
-	if candidate == nil {
-		return nil, nil
-	}
-	return candidate, nil
+	return selectRelease(candidates, branch), nil
 }
 
 // ReleaseChecksum fetches the checksum for one exact release tag from release
@@ -175,71 +212,292 @@ func ReleaseChecksum(ctx context.Context, client *http.Client, releasesURL, tag,
 	return "", fmt.Errorf("release %s was not found in official metadata", tag)
 }
 
+// ValidateStagedVersionOrdering checks a staged tag against fresh official release metadata.
+func ValidateStagedVersionOrdering(ctx context.Context, client *http.Client, releasesURL, branch, tag, currentVersion string, buildEpoch int64) error {
+	endpoint, err := url.Parse(releasesURL)
+	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil {
+		return errors.New("release metadata URL must be an absolute HTTPS URL")
+	}
+	if _, _, valid := releaseVersion(tag); !valid {
+		return errors.New("staged release version is invalid")
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	if err != nil {
+		return fmt.Errorf("create release ordering request: %w", err)
+	}
+	request.Header.Set("Accept", "application/vnd.github+json")
+	request.Header.Set("User-Agent", "countries-updater")
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("fetch release ordering metadata: %w", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("release ordering metadata returned HTTP %d", response.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxReleaseResponse+1))
+	if err != nil {
+		return fmt.Errorf("read release ordering metadata: %w", err)
+	}
+	if len(body) > maxReleaseResponse {
+		return errors.New("release ordering metadata exceeds size limit")
+	}
+	var releases []Release
+	if err := json.Unmarshal(body, &releases); err != nil {
+		return fmt.Errorf("decode release ordering metadata: %w", err)
+	}
+	branch = normalizeBranch(branch)
+	for index := range releases {
+		candidate := &releases[index]
+		if candidate.TagName != tag || candidate.Draft {
+			continue
+		}
+		if !eligible(candidate, branch) || !newerWithMetadata(candidate, &releases, currentVersion, buildEpoch, branch) {
+			return errors.New("staged release is not newer than the running version on the active channel")
+		}
+		return nil
+	}
+	return errors.New("staged release was not found in official metadata")
+}
+
 func eligible(release *Release, branch string) bool {
-	tag := strings.TrimPrefix(strings.ToLower(release.TagName), "v")
-	beta := strings.HasSuffix(tag, "-beta") || strings.Contains(tag, "-beta.")
-	stable := !release.Prerelease && !beta && tag != "daily" && tag != "devel"
+	kind, _, valid := releaseVersion(release.TagName)
+	if !valid {
+		return false
+	}
 	switch branch {
 	case "stable":
-		return stable
+		return kind == releaseStable && !release.Prerelease
 	case "beta":
-		return stable || beta
+		return kind == releaseStable && !release.Prerelease || kind == releaseBeta && release.Prerelease
 	default:
-		return true
+		return kind == releaseStable && !release.Prerelease || (kind == releaseBeta || kind == releaseDevel) && release.Prerelease
 	}
 }
 
-func newer(release *Release, currentVersion string, buildEpoch int64, branch string) bool {
-	if branch == "devel" && (strings.EqualFold(release.TagName, "daily") || strings.EqualFold(release.TagName, "devel")) {
-		return release.PublishedAt.Unix() > buildEpoch
+type releaseKind uint8
+
+const (
+	releaseInvalid releaseKind = iota
+	releaseStable
+	releaseBeta
+	releaseDevel
+)
+
+func releaseVersion(tag string) (releaseKind, string, bool) {
+	value := strings.TrimSpace(tag)
+	if strings.EqualFold(value, "devel") {
+		return releaseDevel, "devel", true
 	}
-	return compareVersions(release.TagName, currentVersion) > 0
+	if len(value) > 0 && (value[0] == 'v' || value[0] == 'V') {
+		value = value[1:]
+	}
+	if strings.HasSuffix(value, "-beta") {
+		base := strings.TrimSuffix(value, "-beta")
+		if len(base) == 14 {
+			if _, err := time.Parse("20060102150405", base); err == nil {
+				return releaseBeta, "timestamp:" + base, true
+			}
+		}
+		if parts, ok := semanticVersionParts(base); ok {
+			return releaseBeta, "semver:" + strings.Join(parts, "."), true
+		}
+		return releaseInvalid, "", false
+	}
+	if parts, ok := semanticVersionParts(value); ok {
+		return releaseStable, "semver:" + strings.Join(parts, "."), true
+	}
+	return releaseInvalid, "", false
+}
+
+func semanticVersionParts(value string) ([]string, bool) {
+	segments := strings.Split(value, ".")
+	if len(segments) != 3 {
+		return nil, false
+	}
+	for _, segment := range segments {
+		if segment == "" {
+			return nil, false
+		}
+		if len(segment) > 1 && segment[0] == '0' {
+			return nil, false
+		}
+		for _, digit := range segment {
+			if digit < '0' || digit > '9' {
+				return nil, false
+			}
+		}
+	}
+	return segments, true
+}
+
+func compareSemVer(left, right string) int {
+	leftParts, leftOK := semanticVersionParts(left)
+	rightParts, rightOK := semanticVersionParts(right)
+	if !leftOK || !rightOK {
+		return 0
+	}
+	for index := range leftParts {
+		if len(leftParts[index]) > len(rightParts[index]) || len(leftParts[index]) == len(rightParts[index]) && leftParts[index] > rightParts[index] {
+			return 1
+		}
+		if len(leftParts[index]) < len(rightParts[index]) || len(leftParts[index]) == len(rightParts[index]) && leftParts[index] < rightParts[index] {
+			return -1
+		}
+	}
+	return 0
 }
 
 func compareVersions(left, right string) int {
-	left = strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(left, "v")), "v")
-	right = strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(right, "v")), "v")
-	leftBase, leftPrerelease, leftIsPrerelease := strings.Cut(left, "-")
-	rightBase, rightPrerelease, rightIsPrerelease := strings.Cut(right, "-")
-	leftParts, rightParts := versionParts(leftBase), versionParts(rightBase)
-	length := len(leftParts)
-	if len(rightParts) > length {
-		length = len(rightParts)
+	leftKind, leftValue, leftOK := releaseVersion(left)
+	rightKind, rightValue, rightOK := releaseVersion(right)
+	if !leftOK || !rightOK {
+		return 0
 	}
-	for index := 0; index < length; index++ {
-		var a, b int
-		if index < len(leftParts) {
-			a = leftParts[index]
+	if leftKind == releaseStable && rightKind == releaseBeta {
+		format, base, _ := strings.Cut(rightValue, ":")
+		if format != "semver" {
+			return 0
 		}
-		if index < len(rightParts) {
-			b = rightParts[index]
-		}
-		if a > b {
-			return 1
-		}
-		if a < b {
-			return -1
-		}
-	}
-	if leftIsPrerelease != rightIsPrerelease {
-		if leftIsPrerelease {
-			return -1
+		if comparison := compareSemVer(strings.TrimPrefix(leftValue, "semver:"), base); comparison != 0 {
+			return comparison
 		}
 		return 1
 	}
-	return strings.Compare(leftPrerelease, rightPrerelease)
+	if leftKind == releaseBeta && rightKind == releaseStable {
+		format, base, _ := strings.Cut(leftValue, ":")
+		if format != "semver" {
+			return 0
+		}
+		if comparison := compareSemVer(base, strings.TrimPrefix(rightValue, "semver:")); comparison != 0 {
+			return comparison
+		}
+		return -1
+	}
+	if leftKind != rightKind {
+		return 0
+	}
+	switch leftKind {
+	case releaseStable:
+		return compareSemVer(strings.TrimPrefix(leftValue, "semver:"), strings.TrimPrefix(rightValue, "semver:"))
+	case releaseBeta:
+		leftFormat, leftBase, _ := strings.Cut(leftValue, ":")
+		rightFormat, rightBase, _ := strings.Cut(rightValue, ":")
+		if leftFormat != rightFormat {
+			return 0
+		}
+		if leftFormat == "timestamp" {
+			return strings.Compare(leftBase, rightBase)
+		}
+		return compareSemVer(leftBase, rightBase)
+	default:
+		return 0
+	}
 }
 
-func versionParts(version string) []int {
-	parts := make([]int, 0)
-	for _, part := range strings.FieldsFunc(version, func(r rune) bool { return r < '0' || r > '9' }) {
-		var value int
-		for _, digit := range part {
-			value = value*10 + int(digit-'0')
-		}
-		parts = append(parts, value)
+func newerWithMetadata(candidate *Release, releases *[]Release, currentVersion string, buildEpoch int64, branch string) bool {
+	candidateKind, _, candidateValid := releaseVersion(candidate.TagName)
+	if !candidateValid {
+		return false
 	}
-	return parts
+	if candidateKind == releaseDevel {
+		reference := time.Time{}
+		if releases != nil {
+			for index := range *releases {
+				current := &(*releases)[index]
+				if strings.EqualFold(releaseTagKey(current.TagName), releaseTagKey(currentVersion)) && !current.PublishedAt.IsZero() {
+					reference = current.PublishedAt
+					break
+				}
+			}
+		}
+		if reference.IsZero() && buildEpoch > 0 {
+			reference = time.Unix(buildEpoch, 0).UTC()
+		}
+		return !reference.IsZero() && !candidate.PublishedAt.IsZero() && candidate.PublishedAt.After(reference.Add(time.Hour))
+	}
+	currentKind, _, currentValid := releaseVersion(currentVersion)
+	if currentValid && candidateKind == currentKind {
+		comparison := compareVersions(candidate.TagName, currentVersion)
+		if comparison != 0 {
+			return comparison > 0
+		}
+		return false
+	}
+	if releases != nil {
+		for index := range *releases {
+			current := &(*releases)[index]
+			if strings.EqualFold(releaseTagKey(current.TagName), releaseTagKey(currentVersion)) && !current.PublishedAt.IsZero() {
+				return candidate.PublishedAt.After(current.PublishedAt)
+			}
+		}
+	}
+	if buildEpoch <= 0 || candidate.PublishedAt.IsZero() {
+		return false
+	}
+	return candidate.PublishedAt.After(time.Unix(buildEpoch, 0).UTC())
+}
+
+func releaseTagKey(tag string) string {
+	value := strings.TrimSpace(tag)
+	if len(value) > 0 && (value[0] == 'v' || value[0] == 'V') {
+		value = value[1:]
+	}
+	return value
+}
+
+func selectRelease(candidates []*Release, branch string) *Release {
+	if len(candidates) == 0 {
+		return nil
+	}
+	if branch == "stable" {
+		var best *Release
+		for _, candidate := range candidates {
+			if best == nil || compareVersions(candidate.TagName, best.TagName) > 0 {
+				best = candidate
+			}
+		}
+		return best
+	}
+	if branch == "beta" {
+		var bestStable, bestBeta *Release
+		for _, candidate := range candidates {
+			kind, _, _ := releaseVersion(candidate.TagName)
+			if kind == releaseStable && (bestStable == nil || compareVersions(candidate.TagName, bestStable.TagName) > 0) {
+				bestStable = candidate
+			}
+			if kind == releaseBeta && (bestBeta == nil || betaCandidateNewer(candidate, bestBeta)) {
+				bestBeta = candidate
+			}
+		}
+		if bestStable == nil {
+			return bestBeta
+		}
+		if bestBeta == nil || !bestBeta.PublishedAt.After(bestStable.PublishedAt) {
+			return bestStable
+		}
+		return bestBeta
+	}
+	var best *Release
+	for _, candidate := range candidates {
+		if best == nil || candidate.PublishedAt.After(best.PublishedAt) {
+			best = candidate
+		}
+	}
+	return best
+}
+
+func betaCandidateNewer(left, right *Release) bool {
+	comparison := compareVersions(left.TagName, right.TagName)
+	leftKind, _, _ := releaseVersion(left.TagName)
+	rightKind, _, _ := releaseVersion(right.TagName)
+	if leftKind == rightKind && comparison != 0 {
+		return comparison > 0
+	}
+	return left.PublishedAt.After(right.PublishedAt)
 }
 
 func normalizeBranch(branch string) string {
@@ -280,17 +538,85 @@ func Install(ctx context.Context, client *http.Client, release *Release, binaryN
 	return replaceBinary(currentPath, newBinary)
 }
 
+// InstallPending verifies an explicit update and installs it with the same
+// pending-readiness lifecycle used by staged updates.
+func InstallPending(ctx context.Context, client *http.Client, release *Release, binaryName, internalName, serviceName, dataDir, currentPath, currentVersion string, expectedUID int) error {
+	resolvedPath, err := resolveInstallPath(currentPath)
+	if err != nil {
+		return installFailure("resolve_path", err)
+	}
+	if err := validateManualInstallTarget(resolvedPath, expectedUID); err != nil {
+		return installFailure("install_target", err)
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 2 * time.Minute}
+	}
+	tempDir, err := paths.CreateTempDir(internalName)
+	if err != nil {
+		return installFailure("workspace", fmt.Errorf("create updater workspace: %w", err))
+	}
+	defer func() { _ = os.RemoveAll(tempDir) }()
+	newBinary, _, err := downloadVerifiedBinary(ctx, client, release, binaryName, tempDir)
+	if err != nil {
+		return installFailure("download_verify", err)
+	}
+	if err := removeUpdateMarker(filepath.Join(dataDir, "update", release.TagName+".ready")); err != nil {
+		return installFailure("clear_readiness_marker", fmt.Errorf("clear stale update readiness marker: %w", err))
+	}
+	pending, err := preparePendingUpdate(resolvedPath, currentVersion, release.TagName)
+	if err != nil {
+		return installFailure("preserve_previous", err)
+	}
+	if err := replaceBinary(resolvedPath, newBinary); err != nil {
+		return installFailure("replace_binary", err)
+	}
+	if runtime.GOOS == "windows" {
+		if err := writeAttemptMarker(dataDir, pending.AttemptedVersion, expectedUID, serviceName); err != nil {
+			rollbackErr := rollbackPendingUpdate(dataDir, resolvedPath, pending)
+			return errors.Join(installFailure("attempt_marker", fmt.Errorf("write update attempt marker: %w", err)), rollbackErr)
+		}
+	}
+	return nil
+}
+
+// WritePerUserUpdateAttempt creates the one-shot handoff used when a per-user
+// Unix update has no service manager to supervise its readiness.
+func WritePerUserUpdateAttempt(dataDir, version string, expectedUID int) error {
+	return writeAttemptMarker(dataDir, version, expectedUID, "")
+}
+
 // Stage downloads a release into a private data directory without replacing
 // the running binary.
 func Stage(ctx context.Context, client *http.Client, release *Release, binaryName, internalName, dataDir string) error {
 	if release == nil {
 		return errors.New("release is unavailable")
 	}
+	if executable, err := os.Executable(); err != nil {
+		return fmt.Errorf("resolve executable before staging update: %w", err)
+	} else if pending, pendingErr := pendingUpdateExists(executable); pendingErr != nil {
+		return pendingErr
+	} else if pending {
+		return errors.New("cannot stage an update while a previous update is pending")
+	}
 	if isRollingVersion(release.TagName) && release.PublishedAt.IsZero() {
 		return errors.New("rolling release has no published timestamp")
 	}
 	if client == nil {
 		client = &http.Client{Timeout: 2 * time.Minute}
+	}
+	updateDir := filepath.Join(dataDir, "update")
+	if err := os.MkdirAll(updateDir, 0o700); err != nil {
+		return fmt.Errorf("create staged update directory: %w", err)
+	}
+	updateInfo, err := os.Lstat(updateDir)
+	if err != nil || !updateInfo.IsDir() || updateInfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("staged update path is not a safe directory: %s", updateDir)
+	}
+	if err := os.Chmod(updateDir, 0o700); err != nil {
+		return fmt.Errorf("secure staged update directory: %w", err)
+	}
+	if err := removeStagedArtifacts(updateDir); err != nil {
+		return fmt.Errorf("remove previous staged update: %w", err)
 	}
 	tempDir, err := paths.CreateTempDir(internalName)
 	if err != nil {
@@ -300,13 +626,6 @@ func Stage(ctx context.Context, client *http.Client, release *Release, binaryNam
 	newBinary, checksum, err := downloadVerifiedBinary(ctx, client, release, binaryName, tempDir)
 	if err != nil {
 		return err
-	}
-	updateDir := filepath.Join(dataDir, "update")
-	if err := os.MkdirAll(updateDir, 0o700); err != nil {
-		return fmt.Errorf("create staged update directory: %w", err)
-	}
-	if err := os.Chmod(updateDir, 0o700); err != nil {
-		return fmt.Errorf("secure staged update directory: %w", err)
 	}
 	stagedBinary := filepath.Join(updateDir, stagedBinaryName)
 	hashPath := filepath.Join(updateDir, stagedHashName)
@@ -363,22 +682,51 @@ func Stage(ctx context.Context, client *http.Client, release *Release, binaryNam
 	return nil
 }
 
+func pendingUpdateExists(currentPath string) (bool, error) {
+	resolvedPath, err := resolveInstallPath(currentPath)
+	if err != nil {
+		return false, fmt.Errorf("resolve installed executable before staging update: %w", err)
+	}
+	_, err = os.Lstat(resolvedPath + ".update-pending.json")
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect pending update before staging: %w", err)
+	}
+	return true, nil
+}
+
 // ApplyStaged validates and installs a staged update when the process has
 // permission to replace the installed binary.
 func ApplyStaged(dataDir, currentPath, currentVersion string, currentBuildEpoch int64) (bool, error) {
-	return applyStaged(dataDir, currentPath, currentVersion, currentBuildEpoch, "")
+	return applyStaged(dataDir, currentPath, currentVersion, currentBuildEpoch, "", -1)
 }
 
 // ApplyStagedVerified applies a staged update only after validating its binary
 // against a checksum fetched from trusted release metadata by the caller.
 func ApplyStagedVerified(dataDir, currentPath, currentVersion string, currentBuildEpoch int64, trustedChecksum string) (bool, error) {
+	return ApplyStagedVerifiedAs(dataDir, currentPath, currentVersion, currentBuildEpoch, trustedChecksum, -1)
+}
+
+// ApplyStagedVerifiedAs requires staged metadata and binary to be owned by expectedUID.
+func ApplyStagedVerifiedAs(dataDir, currentPath, currentVersion string, currentBuildEpoch int64, trustedChecksum string, expectedUID int) (bool, error) {
+	return applyStagedVerifiedAs(dataDir, currentPath, currentVersion, currentBuildEpoch, trustedChecksum, expectedUID, false)
+}
+
+// ApplyStagedVerifiedOrderedAs applies a staged update after checksum and release-order validation against official metadata.
+func ApplyStagedVerifiedOrderedAs(dataDir, currentPath, currentVersion string, currentBuildEpoch int64, trustedChecksum string, expectedUID int) (bool, error) {
+	return applyStagedVerifiedAs(dataDir, currentPath, currentVersion, currentBuildEpoch, trustedChecksum, expectedUID, true)
+}
+
+func applyStagedVerifiedAs(dataDir, currentPath, currentVersion string, currentBuildEpoch int64, trustedChecksum string, expectedUID int, orderingVerified bool) (bool, error) {
 	if len(trustedChecksum) != sha256.Size*2 {
 		return false, discardStaged(filepath.Join(dataDir, "update"), errors.New("trusted staged update checksum is invalid"))
 	}
 	if _, err := hex.DecodeString(trustedChecksum); err != nil {
 		return false, discardStaged(filepath.Join(dataDir, "update"), errors.New("trusted staged update checksum is invalid"))
 	}
-	return applyStaged(dataDir, currentPath, currentVersion, currentBuildEpoch, trustedChecksum)
+	return applyStagedWithOrdering(dataDir, currentPath, currentVersion, currentBuildEpoch, trustedChecksum, expectedUID, orderingVerified)
 }
 
 // DiscardStaged removes staged update artifacts after trusted metadata cannot
@@ -390,17 +738,42 @@ func DiscardStaged(dataDir string, cause error) error {
 	return discardStaged(filepath.Join(dataDir, "update"), cause)
 }
 
-func applyStaged(dataDir, currentPath, currentVersion string, currentBuildEpoch int64, trustedChecksum string) (bool, error) {
+func applyStaged(dataDir, currentPath, currentVersion string, currentBuildEpoch int64, trustedChecksum string, expectedUID int) (bool, error) {
+	return applyStagedWithOrdering(dataDir, currentPath, currentVersion, currentBuildEpoch, trustedChecksum, expectedUID, false)
+}
+
+func applyStagedWithOrdering(dataDir, currentPath, currentVersion string, currentBuildEpoch int64, trustedChecksum string, expectedUID int, orderingVerified bool) (bool, error) {
 	if !CanApplyStaged() {
 		return false, nil
 	}
+	resolvedPath, err := resolveInstallPath(currentPath)
+	if err != nil {
+		return false, fmt.Errorf("resolve installed executable: %w", err)
+	}
+	currentPath = resolvedPath
 	updateDir := filepath.Join(dataDir, "update")
-	versionBytes, err := os.ReadFile(filepath.Join(updateDir, stagedVersion))
+	versionFile, err := openStagedFile(filepath.Join(updateDir, stagedVersion), expectedUID)
 	if os.IsNotExist(err) {
+		staged, inspectErr := stagedArtifactsExist(updateDir)
+		if inspectErr != nil {
+			return false, fmt.Errorf("inspect incomplete staged update: %w", inspectErr)
+		}
+		if staged {
+			return false, discardStaged(updateDir, errors.New("incomplete staged update has no version selector"))
+		}
 		return false, nil
 	}
 	if err != nil {
 		return false, discardStaged(updateDir, fmt.Errorf("read staged update version: %w", err))
+	}
+	versionBytes, readErr := io.ReadAll(io.LimitReader(versionFile, 65))
+	closeErr := versionFile.Close()
+	if readErr != nil || closeErr != nil || len(versionBytes) > 64 {
+		versionErr := errors.Join(readErr, closeErr)
+		if len(versionBytes) > 64 {
+			versionErr = errors.Join(versionErr, errors.New("staged update version exceeds 64 bytes"))
+		}
+		return false, discardStaged(updateDir, versionErr)
 	}
 	metadataVersion := strings.TrimSpace(string(versionBytes))
 	if metadataVersion == "" {
@@ -408,7 +781,7 @@ func applyStaged(dataDir, currentPath, currentVersion string, currentBuildEpoch 
 	}
 	checksum := trustedChecksum
 	if checksum == "" {
-		hashBytes, err := os.ReadFile(filepath.Join(updateDir, stagedHashName))
+		hashBytes, err := readStagedContents(filepath.Join(updateDir, stagedHashName), expectedUID, 256)
 		if err != nil {
 			return false, discardStaged(updateDir, fmt.Errorf("read staged update checksum: %w", err))
 		}
@@ -418,25 +791,66 @@ func applyStaged(dataDir, currentPath, currentVersion string, currentBuildEpoch 
 		}
 	}
 	if isRollingVersion(metadataVersion) {
-		publishedBytes, publishedErr := os.ReadFile(filepath.Join(updateDir, stagedPublished))
+		publishedBytes, publishedErr := readStagedContents(filepath.Join(updateDir, stagedPublished), expectedUID, 64)
 		publishedAt, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(publishedBytes)))
 		if publishedErr != nil || parseErr != nil || publishedAt.Unix() <= currentBuildEpoch {
 			return false, discardStaged(updateDir, errors.New("staged rolling release is not newer than the running build"))
 		}
-	} else if compareVersions(metadataVersion, currentVersion) <= 0 {
+	} else if !orderingVerified && compareVersions(metadataVersion, currentVersion) <= 0 {
 		return false, discardStaged(updateDir, fmt.Errorf("staged version %q is not newer than %q", metadataVersion, currentVersion))
 	}
 	stagedBinary := filepath.Join(updateDir, stagedBinaryName)
-	if err := verifyChecksum(stagedBinary, checksum); err != nil {
+	stagedFile, err := openStagedFile(stagedBinary, expectedUID)
+	if err != nil {
+		return false, discardStaged(updateDir, fmt.Errorf("open staged update binary: %w", err))
+	}
+	protected, err := os.CreateTemp(filepath.Dir(currentPath), ".countries-update-verified-*")
+	if err != nil {
+		_ = stagedFile.Close()
+		return false, discardStaged(updateDir, fmt.Errorf("create protected update copy: %w", err))
+	}
+	protectedPath := protected.Name()
+	defer func() { _ = os.Remove(protectedPath) }()
+	if err := protected.Chmod(0o600); err != nil {
+		_ = stagedFile.Close()
+		_ = protected.Close()
+		return false, discardStaged(updateDir, fmt.Errorf("secure protected update copy: %w", err))
+	}
+	_, copyErr := io.Copy(protected, stagedFile)
+	stageCloseErr := stagedFile.Close()
+	syncErr := protected.Sync()
+	protectedCloseErr := protected.Close()
+	if copyErr != nil || stageCloseErr != nil || syncErr != nil || protectedCloseErr != nil {
+		return false, discardStaged(updateDir, errors.Join(copyErr, stageCloseErr, syncErr, protectedCloseErr))
+	}
+	if err := verifyChecksum(protectedPath, checksum); err != nil {
 		return false, discardStaged(updateDir, err)
 	}
-	if err := replaceBinary(currentPath, stagedBinary); err != nil {
+	if err := removeUpdateMarker(filepath.Join(updateDir, metadataVersion+".ready")); err != nil {
+		return false, discardStaged(updateDir, fmt.Errorf("clear stale update readiness marker: %w", err))
+	}
+	_, err = preparePendingUpdate(currentPath, currentVersion, metadataVersion)
+	if err != nil {
 		return false, discardStaged(updateDir, err)
 	}
-	if err := os.RemoveAll(updateDir); err != nil {
+	if err := replaceBinary(currentPath, protectedPath); err != nil {
+		return false, discardStaged(updateDir, err)
+	}
+	if err := removeStagedArtifacts(updateDir); err != nil {
 		return false, fmt.Errorf("remove applied staged update: %w", err)
 	}
 	return true, nil
+}
+
+func stagedArtifactsExist(updateDir string) (bool, error) {
+	for _, name := range []string{stagedBinaryName, stagedHashName, stagedPublished} {
+		if _, err := os.Lstat(filepath.Join(updateDir, name)); err == nil {
+			return true, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 func isRollingVersion(version string) bool {
@@ -445,7 +859,13 @@ func isRollingVersion(version string) bool {
 
 // StagedVersion returns the staged release identifier when one is present.
 func StagedVersion(dataDir string) (string, error) {
-	content, err := os.ReadFile(filepath.Join(dataDir, "update", stagedVersion))
+	return StagedVersionAs(dataDir, -1)
+}
+
+// StagedVersionAs reads the bounded version selector only from a regular file
+// owned by expectedUID.
+func StagedVersionAs(dataDir string, expectedUID int) (string, error) {
+	content, err := readStagedContents(filepath.Join(dataDir, "update", stagedVersion), expectedUID, 64)
 	if err != nil {
 		return "", err
 	}
@@ -454,6 +874,56 @@ func StagedVersion(dataDir string) (string, error) {
 		return "", errors.New("staged version metadata is invalid")
 	}
 	return version, nil
+}
+
+func readStagedContents(path string, expectedUID, maximum int) ([]byte, error) {
+	file, err := openStagedFile(path, expectedUID)
+	if err != nil {
+		return nil, err
+	}
+	content, readErr := io.ReadAll(io.LimitReader(file, int64(maximum+1)))
+	closeErr := file.Close()
+	if readErr != nil || closeErr != nil {
+		return nil, errors.Join(readErr, closeErr)
+	}
+	if len(content) > maximum {
+		return nil, fmt.Errorf("staged metadata exceeds %d bytes", maximum)
+	}
+	return content, nil
+}
+
+func openStagedFile(path string, expectedUID int) (*os.File, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("staged update entry is not a regular file")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		_ = file.Close()
+		return nil, errors.New("staged update entry changed while opening")
+	}
+	if err := verifyStagedOwner(opened, expectedUID); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+func removeStagedArtifacts(updateDir string) error {
+	var failures []error
+	for _, name := range []string{stagedBinaryName, stagedHashName, stagedVersion, stagedPublished} {
+		if err := os.Remove(filepath.Join(updateDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func writePrivateAtomic(path string, contents []byte) error {
@@ -482,7 +952,7 @@ func writePrivateAtomic(path string, contents []byte) error {
 }
 
 func discardStaged(updateDir string, cause error) error {
-	if err := os.RemoveAll(updateDir); err != nil {
+	if err := removeStagedArtifacts(updateDir); err != nil {
 		return errors.Join(cause, fmt.Errorf("remove invalid staged update: %w", err))
 	}
 	return cause

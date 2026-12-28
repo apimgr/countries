@@ -21,14 +21,12 @@ var (
 	status         *bool
 	shellCmd       *string
 	daemon         *bool
-	i2pFlag        *bool
 	help           *bool
 	serviceCmd     *string
 	maintenanceCmd *string
 	modeFlag       *string
 	updateCmd      optionalUpdateFlag
 	debugFlagSet   bool
-	i2pFlagSet     bool
 )
 
 func applyCommandOptions(options config.CommandOptions) {
@@ -38,7 +36,7 @@ func applyCommandOptions(options config.CommandOptions) {
 	pidFileFlag, color, shellCmd = &options.PIDFile, &options.Color, &options.Shell
 	serviceCmd, maintenanceCmd, modeFlag = &options.Service, &options.Maintenance, &options.Mode
 	version, debug, status = &options.Version, &options.Debug, &options.Status
-	daemon, i2pFlag, help = &options.Daemon, &options.I2P, &options.Help
+	daemon, help = &options.Daemon, &options.Help
 	updateCmd = optionalUpdateFlag{value: options.Update, set: options.UpdateSet}
-	debugFlagSet, i2pFlagSet = options.DebugSet, options.I2PSet
+	debugFlagSet = options.DebugSet
 }

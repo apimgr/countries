@@ -62,9 +62,12 @@ var complianceStandardNames = []string{
 	"gdpr", "ccpa", "hipaa", "soc2", "pci_dss", "iso27001", "fedramp", "lgpd", "pipeda", "appi", "pdpa",
 }
 
-func runMaintenanceOps(command string, args []string, configDir, dataDir, logsDir, configPath string) (bool, error) {
-	if command != "token" && command != "data" && command != "security" && command != "compliance" && command != "scheduler" {
+func runMaintenanceOps(command string, args []string, configDir, dataDir, logsDir, configPath string, options config.CommandOptions) (bool, error) {
+	if command != "token" && command != "data" && command != "security" && command != "compliance" && command != "scheduler" && command != "config" && command != "tor" {
 		return false, nil
+	}
+	if command == "config" {
+		return true, maintenanceConfigCommand(args, configPath, options)
 	}
 	cfg, err := config.LoadConfigFromFile(configPath)
 	if err != nil {
@@ -72,6 +75,9 @@ func runMaintenanceOps(command string, args []string, configDir, dataDir, logsDi
 	}
 	if err := authorizeMaintenance(cfg, privilege.IsElevated()); err != nil {
 		return true, err
+	}
+	if command == "tor" {
+		return true, maintenanceTorCommand(args, cfg, configDir, dataDir, options)
 	}
 	db, err := openMaintenanceDatabase(context.Background(), cfg, dataDir)
 	if err != nil {
@@ -253,22 +259,18 @@ func maintenanceDataCommand(ctx context.Context, db *sql.DB, cfg *config.Config,
 	if err := confirmMaintenance("Type owner id to confirm: ", ownerID, yes); err != nil {
 		return err
 	}
-	anonymousID, err := randomMaintenanceID()
-	if err != nil {
-		return err
-	}
 	requestID, err := randomMaintenanceID()
 	if err != nil {
 		return err
 	}
-	if err := writeMaintenanceAudit(logsDir, "compliance.data_deletion_requested", "compliance", "medium", map[string]any{"request_id": requestID}, anonymousID); err != nil {
+	if err := writeMaintenanceAudit(logsDir, "compliance.data_deletion_requested", "compliance", "medium", map[string]any{"request_id": requestID}, ownerID); err != nil {
 		return err
 	}
 	deleted, err := deleteOwnerTransaction(ctx, db, ownerID, resourceTables)
 	if err != nil {
 		return err
 	}
-	if err := writeMaintenanceAudit(logsDir, "compliance.data_deletion_completed", "compliance", "medium", map[string]any{"request_id": requestID, "deleted_count": deleted.tokens + deleted.resources, "anonymized_count": 0}, anonymousID); err != nil {
+	if err := writeMaintenanceAudit(logsDir, "compliance.data_deletion_completed", "compliance", "medium", map[string]any{"request_id": requestID, "deleted_count": deleted.tokens + deleted.resources, "anonymized_count": 0}, ownerID); err != nil {
 		return err
 	}
 	fmt.Printf("Owner data deleted: %d items deleted, 0 anonymized.\n", deleted.tokens+deleted.resources)

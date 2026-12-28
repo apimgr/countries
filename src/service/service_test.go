@@ -2,10 +2,12 @@ package service
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/apimgr/countries/src/testutil"
 )
@@ -95,6 +97,8 @@ func TestRemoveServiceDataUsesResolvedDirectories(t *testing.T) {
 }
 
 func TestSystemdServiceContentMatchesPrivilegeStartupRules(t *testing.T) {
+	t.Setenv("DOCS_URL", "")
+	t.Setenv("DATA_DIR", "/srv/data/with space%dir")
 	content := systemdServiceContent("/usr/local/bin/countries")
 	for _, forbidden := range []string{"User=root", "Group=root", "NoNewPrivileges=true", "ProtectSystem=strict"} {
 		if strings.Contains(content, forbidden) {
@@ -103,7 +107,8 @@ func TestSystemdServiceContentMatchesPrivilegeStartupRules(t *testing.T) {
 	}
 	for _, required := range []string{
 		"ExecStart=/usr/local/bin/countries",
-		"Documentation=https://apimgr.github.io/countries",
+		"Documentation=https://github.com/apimgr/countries/tree/main/docs",
+		`Environment="HOME=/srv/data/with space%%dir"`,
 		"ProtectSystem=true",
 		"ProtectHome=yes",
 		"ReadWritePaths=-/var/cache/apimgr/countries",
@@ -119,10 +124,27 @@ func TestSystemdServiceContentMatchesPrivilegeStartupRules(t *testing.T) {
 	}
 }
 
+func TestServiceDocsURLUsesConfiguredValidURLOnly(t *testing.T) {
+	t.Setenv("DOCS_URL", "https://docs.example.test/project/")
+	if got := serviceDocsURL(); got != "https://docs.example.test/project" {
+		t.Fatalf("serviceDocsURL() = %q, want configured canonical URL", got)
+	}
+	t.Setenv("DOCS_URL", "https://docs.example.test/project?token=secret")
+	if got := serviceDocsURL(); got != "https://github.com/apimgr/countries/tree/main/docs" {
+		t.Fatalf("serviceDocsURL() invalid URL fallback = %q", got)
+	}
+	t.Setenv("DOCS_URL", "")
+	if got := serviceDocsURL(); got != "https://github.com/apimgr/countries/tree/main/docs" {
+		t.Fatalf("serviceDocsURL() fallback = %q", got)
+	}
+}
+
 func TestOpenRCUsesSeparateSupervisorPIDFile(t *testing.T) {
+	t.Setenv("DATA_DIR", "/srv/data/with space%dir")
 	content := openRCServiceContent("/usr/local/bin/countries")
 	for _, required := range []string{
 		"command=\"/usr/local/bin/countries\"",
+		"export HOME='/srv/data/with space%dir'",
 		"pidfile=\"/var/run/apimgr-countries.pid\"",
 		"command_background=true",
 		"retry=\"TERM/60/KILL/5\"",
@@ -210,6 +232,46 @@ func TestS6ScanHelpersHandleMissingProcDirectory(t *testing.T) {
 	}
 }
 
+func TestRunitScanDirUsesRunningSupervisorAndDocumentedFallbacks(t *testing.T) {
+	procDir := testutil.TempDir(t)
+	scanDir := filepath.Join(testutil.TempDir(t), "custom-service-scan")
+	if err := os.MkdirAll(scanDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pidDir := filepath.Join(procDir, "202")
+	if err := os.MkdirAll(pidDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pidDir, "cmdline"), []byte("/usr/bin/runsvdir\x00-P\x00"+scanDir+"\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stat := func(path string) (os.FileInfo, error) {
+		if path == "/etc/service" {
+			return os.Stat(scanDir)
+		}
+		return nil, os.ErrNotExist
+	}
+	if got := runitScanDirIn(procDir, os.ReadDir, os.ReadFile, stat); got != scanDir {
+		t.Fatalf("runitScanDirIn() = %q, want running scan directory %q", got, scanDir)
+	}
+	if got := runitScanDirIn(filepath.Join(procDir, "missing"), os.ReadDir, os.ReadFile, stat); got != "/etc/service" {
+		t.Fatalf("runitScanDirIn() fallback = %q, want /etc/service", got)
+	}
+}
+
+func TestWaitForRunitSupervisionAcceptsSupervisorMarker(t *testing.T) {
+	marker := filepath.Join(testutil.TempDir(t), "supervise", "ok")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForRunitSupervision(marker, time.Second, os.Stat); err != nil {
+		t.Fatalf("waitForRunitSupervision() error = %v", err)
+	}
+}
+
 func TestLaunchdUsesDerivedStableLabel(t *testing.T) {
 	if got, want := plistName(), "io.github.apimgr.countries"; got != want {
 		t.Errorf("plistName() = %q, want %q", got, want)
@@ -232,8 +294,8 @@ func TestServicePathsAndUnsupportedManager(t *testing.T) {
 		"reload":    Reload,
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := operation(); err == nil {
-				t.Errorf("%s() returned nil for an unsupported service manager", name)
+			if err := operation(); !errors.Is(err, ErrManagerUnavailable) {
+				t.Errorf("%s() error = %v, want ErrManagerUnavailable", name, err)
 			}
 		})
 	}
@@ -288,7 +350,13 @@ func TestServiceControlDispatchesToAvailableManagers(t *testing.T) {
 		{
 			name: "runit", manager: ServiceRunit,
 			operations: []func() error{Start, Stop, Restart, Reload, Status},
-			want:       []string{"sv start countries", "sv stop countries", "sv restart countries", "sv hup countries", "sv status countries"},
+			want: []string{
+				"sv start " + filepath.Join(runitScanDir(), appName),
+				"sv stop " + filepath.Join(runitScanDir(), appName),
+				"sv restart " + filepath.Join(runitScanDir(), appName),
+				"sv hup " + filepath.Join(runitScanDir(), appName),
+				"sv status " + filepath.Join(runitScanDir(), appName),
+			},
 		},
 		{
 			name: "s6", manager: ServiceS6,

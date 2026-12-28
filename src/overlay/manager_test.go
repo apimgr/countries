@@ -141,8 +141,8 @@ func TestI2PKeyParsing(t *testing.T) {
 		t.Fatalf("i2pDestination(valid) = %d bytes, %v", len(destination), err)
 	}
 	hostname, err := i2pHostname(encoded)
-	if err != nil || !strings.HasSuffix(hostname, ".b32.i2p") || len(hostname) != 60 {
-		t.Fatalf("i2pHostname(valid) = %q, %v", hostname, err)
+	if err != nil || hostname != "gem7z2yovuoqqbg3sd5qzb5dhaiit6osezfdo3cbuonanzjsuzaq.b32.i2p" {
+		t.Fatalf("i2pHostname(known destination vector) = %q, %v", hostname, err)
 	}
 }
 
@@ -162,6 +162,28 @@ func TestManagerStatusAndNoProviderClose(t *testing.T) {
 		t.Fatal("HealthCheckI2P() succeeded without an I2P provider")
 	}
 	manager.Close()
+}
+
+func TestDisabledTorDoesNotResolveOrStartProvider(t *testing.T) {
+	cfg := config.DefaultConfig()
+	binary := filepath.Join(testutil.TempDir(t), "tor")
+	if err := os.WriteFile(binary, []byte("unused"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Server.Tor.Binary = binary
+	cfg.Server.Tor.Enabled = false
+	root := testutil.TempDir(t)
+	manager := NewManager(Options{Config: *cfg, ConfigDir: filepath.Join(root, "config"), DataDir: filepath.Join(root, "data")})
+	if manager.TorBinaryFound() {
+		t.Fatal("TorBinaryFound() returned true while Tor is disabled")
+	}
+	manager.startTor(context.Background())
+	if status := manager.TorStatus(); status.Enabled || status.Status != "disabled" || status.State != "disabled" {
+		t.Fatalf("disabled Tor status = %+v", status)
+	}
+	if _, err := os.Stat(filepath.Join(root, "config", "tor")); !os.IsNotExist(err) {
+		t.Fatalf("disabled Tor created its config directory: %v", err)
+	}
 }
 
 func TestTorStartupFailureCleansBackend(t *testing.T) {
@@ -289,4 +311,38 @@ func TestI2PNoProviderAndDisabledRestart(t *testing.T) {
 	}
 	disabled.Start(context.Background())
 	disabled.Close()
+}
+
+func TestI2PManagedSAMStartupRetryPolicy(t *testing.T) {
+	policy := i2pStartupRetryPolicy{}
+	for attempt, want := range []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second} {
+		got, retry := policy.recordSAMStartupTimeout()
+		if !retry || got != want {
+			t.Fatalf("SAM startup failure %d: backoff=%s retry=%t; want %s, true", attempt+1, got, retry, want)
+		}
+	}
+	if backoff, retry := policy.recordSAMStartupTimeout(); retry || backoff != 0 {
+		t.Fatalf("fourth SAM startup failure: backoff=%s retry=%t; want 0, false", backoff, retry)
+	}
+	policy.reset()
+	if backoff, retry := policy.recordSAMStartupTimeout(); !retry || backoff != 30*time.Second {
+		t.Fatalf("scheduled restart did not reset retry policy: backoff=%s retry=%t", backoff, retry)
+	}
+}
+
+func TestTorUnexpectedExitRetryPolicy(t *testing.T) {
+	policy := torRestartRetryPolicy{}
+	for attempt, want := range []time.Duration{5 * time.Second, 15 * time.Second, 45 * time.Second} {
+		got, retry := policy.recordUnexpectedExit()
+		if !retry || got != want {
+			t.Fatalf("Tor unexpected exit %d: backoff=%s retry=%t; want %s, true", attempt+1, got, retry, want)
+		}
+	}
+	if backoff, retry := policy.recordUnexpectedExit(); retry || backoff != 0 {
+		t.Fatalf("fourth Tor unexpected exit: backoff=%s retry=%t; want 0, false", backoff, retry)
+	}
+	policy.reset()
+	if backoff, retry := policy.recordUnexpectedExit(); !retry || backoff != 5*time.Second {
+		t.Fatalf("explicit restart did not reset Tor retry policy: backoff=%s retry=%t", backoff, retry)
+	}
 }

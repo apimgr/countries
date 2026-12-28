@@ -1,28 +1,36 @@
 {{define "theme-preference"}}
-<form class="theme-toggle-form" method="post" action="{{path .URLPrefix "/server/preferences"}}">
+{{if ne .Path "/server/preferences"}}<form class="theme-toggle-form" method="post" action="{{path .URLPrefix "/server/preferences"}}">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <input type="hidden" name="theme" value="{{nextTheme .Theme}}">
-  <input type="hidden" name="redirect" value="{{path .URLPrefix .Path}}">
-  <button class="btn btn-secondary" type="submit" aria-label="{{t .Lang "theme.switch"}}" title="{{t .Lang "theme.switch"}}">{{themeName .Lang (nextTheme .Theme)}}</button>
-</form>
+  <button class="btn btn-secondary theme-button" type="submit" aria-label="{{t .Lang "theme.switch"}}" title="{{t .Lang "theme.switch"}}">{{themeName .Lang (nextTheme .Theme)}}</button>
+</form>{{end}}
 {{end}}
 {{define "site-header"}}
-<input type="checkbox" id="nav-toggle" class="nav-checkbox" hidden>
-<header class="header">
-  <a href="{{path .URLPrefix "/"}}" class="nav-brand">{{.AppName}}</a>
+<input type="checkbox" id="nav-toggle" class="nav-checkbox" aria-label="{{t .Lang "nav.toggle"}}">
+<header class="site-header">
+  <a href="{{path .URLPrefix "/"}}" class="site-brand">{{.AppName}}</a>
   {{template "application-nav" .}}
-  <label for="nav-toggle" class="nav-toggle" aria-label="{{t .Lang "nav.toggle"}}">☰</label>
-  <div class="header-actions">
-    <a href="{{path .URLPrefix "/server/preferences"}}" class="header-link">{{t .Lang "preferences.title"}}</a>
+  <label for="nav-toggle" class="nav-toggle">☰</label>
+  <div class="site-header-actions">
+    <a href="{{path .URLPrefix "/server/preferences"}}" class="site-header-link" aria-label="{{t .Lang "preferences.title"}}" title="{{t .Lang "preferences.title"}}">⚙</a>
     {{template "theme-preference" .}}
   </div>
   {{with operatorHTML .Request "header"}}{{.}}{{end}}
 </header>
+{{end}}
+{{define "site-navigation-drawer"}}
 <div class="nav-panel" id="nav-panel">
-  <label for="nav-toggle" class="nav-close" aria-label="{{t .Lang "nav.close"}}">✕</label>
+  <label for="nav-toggle" class="nav-close">{{t .Lang "nav.close"}}</label>
   <a class="nav-link" href="{{path .URLPrefix "/"}}"{{if eq .Path "/"}} aria-current="page"{{end}}>{{t .Lang "nav.home"}}</a>
   <a class="nav-link" href="{{path .URLPrefix "/search"}}"{{if eq .Path "/search"}} aria-current="page"{{end}}>{{t .Lang "nav.search"}}</a>
   <a class="nav-link" href="{{path .URLPrefix "/coordinates"}}"{{if eq .Path "/coordinates"}} aria-current="page"{{end}}>{{t .Lang "nav.location"}}</a>
 </div>
-<label for="nav-toggle" class="nav-overlay" aria-label="{{t .Lang "nav.close"}}"></label>
+<label for="nav-toggle" class="nav-overlay"></label>
+{{end}}
+{{define "application-nav"}}
+<nav class="nav-links" id="navigation" aria-label="{{t .Lang "nav.primary"}}">
+  <a href="{{path .URLPrefix "/"}}" class="nav-link"{{if eq .Path "/"}} aria-current="page"{{end}}>{{t .Lang "nav.home"}}</a>
+  <a href="{{path .URLPrefix "/search"}}" class="nav-link"{{if eq .Path "/search"}} aria-current="page"{{end}}>{{t .Lang "nav.search"}}</a>
+  <a href="{{path .URLPrefix "/coordinates"}}" class="nav-link"{{if eq .Path "/coordinates"}} aria-current="page"{{end}}>{{t .Lang "nav.location"}}</a>
+</nav>
 {{end}}

@@ -1,0 +1,4656 @@
+{
+  "components": {
+    "schemas": {
+      "CLIVersion": {
+        "properties": {
+          "sha256": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "sha256"
+        ],
+        "type": "object"
+      },
+      "Count": {
+        "properties": {
+          "count": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "type": "object"
+      },
+      "Country": {
+        "properties": {
+          "area": {
+            "minimum": 0,
+            "type": "number"
+          },
+          "borders": {
+            "items": {
+              "maxLength": 3,
+              "minLength": 3,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "capital": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cca2": {
+            "maxLength": 2,
+            "minLength": 2,
+            "type": "string"
+          },
+          "cca3": {
+            "maxLength": 3,
+            "minLength": 3,
+            "type": "string"
+          },
+          "ccn3": {
+            "maxLength": 3,
+            "minLength": 3,
+            "type": "string"
+          },
+          "currencies": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Currency"
+            },
+            "type": "object"
+          },
+          "flag": {
+            "type": "string"
+          },
+          "flag_svg_url": {
+            "format": "uri",
+            "type": "string"
+          },
+          "languages": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "latlng": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "name": {
+            "properties": {
+              "common": {
+                "type": "string"
+              },
+              "official": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "common",
+              "official"
+            ],
+            "type": "object"
+          },
+          "population": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "population_year": {
+            "format": "int32",
+            "maximum": 2024,
+            "minimum": 2019,
+            "type": "integer"
+          },
+          "region": {
+            "type": "string"
+          },
+          "subregion": {
+            "type": "string"
+          },
+          "timezones": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tld": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "cca2",
+          "cca3",
+          "ccn3",
+          "capital",
+          "region",
+          "subregion",
+          "currencies",
+          "languages",
+          "area",
+          "flag",
+          "flag_svg_url",
+          "latlng",
+          "borders",
+          "timezones",
+          "tld"
+        ],
+        "type": "object"
+      },
+      "CountryDistance": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Country"
+          },
+          {
+            "properties": {
+              "distance": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "distance"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Currency": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "symbol": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "symbol"
+        ],
+        "type": "object"
+      },
+      "Discovery": {
+        "properties": {
+          "api": {
+            "$ref": "#/components/schemas/DiscoveryAPI"
+          },
+          "cli_min_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cli_versions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CLIVersion"
+            },
+            "type": "object"
+          },
+          "i2p": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "onion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "urls": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version",
+          "api",
+          "urls",
+          "cli_versions"
+        ],
+        "type": "object"
+      },
+      "DiscoveryAPI": {
+        "properties": {
+          "current_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "current_version"
+        ],
+        "type": "object"
+      },
+      "Error": {
+        "properties": {
+          "details": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "error": {
+            "pattern": "^[A-Z][A-Z0-9_]*$",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "ok": {
+            "const": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "error",
+          "message"
+        ],
+        "type": "object"
+      },
+      "Health": {
+        "properties": {
+          "build": {
+            "$ref": "#/components/schemas/HealthBuild"
+          },
+          "checks": {
+            "$ref": "#/components/schemas/HealthChecks"
+          },
+          "db_locality": {
+            "type": "string"
+          },
+          "db_type": {
+            "type": "string"
+          },
+          "degraded_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "features": {
+            "$ref": "#/components/schemas/HealthFeatures"
+          },
+          "go_version": {
+            "type": "string"
+          },
+          "maintenance": {
+            "$ref": "#/components/schemas/HealthMaintenance"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "pending_restart": {
+            "type": "boolean"
+          },
+          "project": {
+            "$ref": "#/components/schemas/HealthProject"
+          },
+          "restart_reason": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/HealthStats"
+          },
+          "status": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "uptime": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "status",
+          "version",
+          "go_version",
+          "build",
+          "uptime",
+          "mode",
+          "timestamp",
+          "features",
+          "checks",
+          "stats",
+          "db_type",
+          "db_locality"
+        ],
+        "type": "object"
+      },
+      "HealthBuild": {
+        "properties": {
+          "commit": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "commit",
+          "date"
+        ],
+        "type": "object"
+      },
+      "HealthCache": {
+        "properties": {
+          "fallback": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "fallback"
+        ],
+        "type": "object"
+      },
+      "HealthChecks": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "properties": {
+          "cache": {
+            "type": "string"
+          },
+          "database": {
+            "type": "string"
+          },
+          "disk": {
+            "type": "string"
+          },
+          "i2p": {
+            "type": "string"
+          },
+          "scheduler": {
+            "type": "string"
+          },
+          "tor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "database",
+          "cache",
+          "disk",
+          "scheduler",
+          "tor",
+          "i2p"
+        ],
+        "type": "object"
+      },
+      "HealthDatabase": {
+        "properties": {
+          "fallback": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "fallback"
+        ],
+        "type": "object"
+      },
+      "HealthFeatures": {
+        "properties": {
+          "cache": {
+            "$ref": "#/components/schemas/HealthCache"
+          },
+          "database": {
+            "$ref": "#/components/schemas/HealthDatabase"
+          },
+          "geoip": {
+            "type": "boolean"
+          },
+          "i2p": {
+            "$ref": "#/components/schemas/HealthI2P"
+          },
+          "tor": {
+            "$ref": "#/components/schemas/HealthOverlay"
+          }
+        },
+        "required": [
+          "database",
+          "tor",
+          "i2p",
+          "geoip",
+          "cache"
+        ],
+        "type": "object"
+      },
+      "HealthI2P": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "running",
+          "status",
+          "state",
+          "hostname",
+          "provider"
+        ],
+        "type": "object"
+      },
+      "HealthMaintenance": {
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "self_healing": {
+            "$ref": "#/components/schemas/HealthSelfHealing"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "message",
+          "since",
+          "self_healing"
+        ],
+        "type": "object"
+      },
+      "HealthOverlay": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "running",
+          "state",
+          "status",
+          "hostname"
+        ],
+        "type": "object"
+      },
+      "HealthProject": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "tagline": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "tagline",
+          "description"
+        ],
+        "type": "object"
+      },
+      "HealthSelfHealing": {
+        "properties": {
+          "attempts": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "exhausted": {
+            "type": "boolean"
+          },
+          "last_attempt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_attempt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "enabled",
+          "exhausted",
+          "attempts",
+          "last_attempt",
+          "next_attempt"
+        ],
+        "type": "object"
+      },
+      "HealthStats": {
+        "additionalProperties": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "properties": {
+          "active_connections": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "requests_24h": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "requests_total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "requests_total",
+          "requests_24h",
+          "active_connections"
+        ],
+        "type": "object"
+      },
+      "Homepage": {
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/HomepageAction"
+            },
+            "type": "array"
+          },
+          "badge": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HomepageBadge"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "lead_component": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/HomepageSection"
+            },
+            "type": "array"
+          },
+          "stats": {
+            "items": {
+              "$ref": "#/components/schemas/HomepageStat"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "description",
+          "actions",
+          "stats",
+          "sections"
+        ],
+        "type": "object"
+      },
+      "HomepageAction": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "primary": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "url",
+          "primary"
+        ],
+        "type": "object"
+      },
+      "HomepageBadge": {
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "status"
+        ],
+        "type": "object"
+      },
+      "HomepageCommand": {
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lang": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "lang",
+          "command"
+        ],
+        "type": "object"
+      },
+      "HomepageItem": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "description"
+        ],
+        "type": "object"
+      },
+      "HomepageSection": {
+        "properties": {
+          "commands": {
+            "items": {
+              "$ref": "#/components/schemas/HomepageCommand"
+            },
+            "type": "array"
+          },
+          "component": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HomepageItem"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "description"
+        ],
+        "type": "object"
+      },
+      "HomepageStat": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "value"
+        ],
+        "type": "object"
+      },
+      "PGPInfo": {
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "available",
+          "url",
+          "fingerprint"
+        ],
+        "type": "object"
+      },
+      "Pagination": {
+        "properties": {
+          "limit": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "page": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "pages": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "page",
+          "limit",
+          "total",
+          "pages"
+        ],
+        "type": "object"
+      },
+      "Privacy": {
+        "properties": {
+          "ccpa": {
+            "properties": {
+              "applicable": {
+                "type": "boolean"
+              },
+              "opt_out_url": {
+                "type": "string"
+              },
+              "user_opted_out": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "applicable",
+              "opt_out_url",
+              "user_opted_out"
+            ],
+            "type": "object"
+          },
+          "content": {
+            "properties": {
+              "consent_message": {
+                "type": "string"
+              },
+              "data_collection": {
+                "type": "string"
+              },
+              "data_security": {
+                "type": "string"
+              },
+              "data_usage": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "consent_message",
+              "data_collection",
+              "data_usage",
+              "data_security"
+            ],
+            "type": "object"
+          },
+          "cookies": {
+            "properties": {
+              "analytics": {
+                "$ref": "#/components/schemas/PrivacyCookie"
+              },
+              "essential": {
+                "$ref": "#/components/schemas/PrivacyCookie"
+              },
+              "preferences": {
+                "$ref": "#/components/schemas/PrivacyCookie"
+              }
+            },
+            "required": [
+              "essential",
+              "preferences",
+              "analytics"
+            ],
+            "type": "object"
+          },
+          "data": {
+            "properties": {
+              "sharing": {
+                "items": {
+                  "$ref": "#/components/schemas/PrivacySharing"
+                },
+                "type": "array"
+              },
+              "sold": {
+                "type": "boolean"
+              },
+              "stored_on_server": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "sold",
+              "stored_on_server",
+              "sharing"
+            ],
+            "type": "object"
+          },
+          "retention": {
+            "$ref": "#/components/schemas/PrivacyRetention"
+          },
+          "summary": {
+            "properties": {
+              "data_sold": {
+                "type": "boolean"
+              },
+              "data_stored_on_server": {
+                "type": "boolean"
+              },
+              "user_control": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "data_stored_on_server",
+              "data_sold",
+              "user_control"
+            ],
+            "type": "object"
+          },
+          "third_party": {
+            "properties": {
+              "services": {
+                "items": {
+                  "$ref": "#/components/schemas/PrivacyThirdPartyService"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "services"
+            ],
+            "type": "object"
+          },
+          "tracking": {
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "type": {
+                "type": "string"
+              },
+              "type_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "enabled",
+              "type",
+              "type_name"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "summary",
+          "cookies",
+          "data",
+          "tracking",
+          "retention",
+          "third_party",
+          "ccpa",
+          "content"
+        ],
+        "type": "object"
+      },
+      "PrivacyCookie": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "description"
+        ],
+        "type": "object"
+      },
+      "PrivacyRetention": {
+        "properties": {
+          "deletion_available": {
+            "type": "boolean"
+          },
+          "export_available": {
+            "type": "boolean"
+          },
+          "period": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "period",
+          "export_available",
+          "deletion_available"
+        ],
+        "type": "object"
+      },
+      "PrivacySharing": {
+        "properties": {
+          "condition": {
+            "type": "string"
+          },
+          "data": {
+            "type": "string"
+          },
+          "when": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "condition",
+          "when",
+          "data"
+        ],
+        "type": "object"
+      },
+      "PrivacyThirdPartyService": {
+        "properties": {
+          "data_sent": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "policy_url": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "purpose",
+          "data_sent",
+          "policy_url"
+        ],
+        "type": "object"
+      },
+      "PublicInfo": {
+        "properties": {
+          "contacts": {
+            "items": {
+              "$ref": "#/components/schemas/SecurityContact"
+            },
+            "type": "array"
+          },
+          "content": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/SecurityThanksEntry"
+            },
+            "type": "array"
+          },
+          "expires": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/PublicInfoPage"
+            },
+            "type": "array"
+          },
+          "pgp": {
+            "$ref": "#/components/schemas/PGPInfo"
+          },
+          "policy": {
+            "type": "string"
+          },
+          "policy_url": {
+            "type": "string"
+          },
+          "privacy_url": {
+            "type": "string"
+          },
+          "report_url": {
+            "type": "string"
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/PublicInfoSection"
+            },
+            "type": "array"
+          },
+          "thanks_url": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": null,
+        "type": "object"
+      },
+      "PublicInfoPage": {
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "title"
+        ],
+        "type": "object"
+      },
+      "PublicInfoSection": {
+        "properties": {
+          "bullet_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "bullets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "text_key": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "title_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "text"
+        ],
+        "type": "object"
+      },
+      "SecurityContact": {
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "value"
+        ],
+        "type": "object"
+      },
+      "SecurityThanksEntry": {
+        "properties": {
+          "credit": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "credit",
+          "date",
+          "severity"
+        ],
+        "type": "object"
+      },
+      "Stats": {
+        "properties": {
+          "data_source": {
+            "type": "string"
+          },
+          "total_countries": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "total_countries",
+          "version",
+          "data_source"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "BearerAuth": {
+        "description": "Use the owner bearer token or operator bearer token required by the operation.",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "Country data REST API and server operations. JSON is the default; API GET routes also support plain text using Accept: text/plain or a .txt suffix.",
+    "title": "Countries API",
+    "version": "generated"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/autodiscover": {
+      "get": {
+        "operationId": "getAutodiscover",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Discovery"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "API and CLI discovery metadata"
+          }
+        },
+        "summary": "Discover API and CLI versions"
+      }
+    },
+    "/api/autodiscover.txt": {
+      "get": {
+        "operationId": "getAutodiscoverText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/graphql": {
+      "get": {
+        "deprecated": true,
+        "operationId": "getGraphql",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "variables",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "operationName",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "GraphQL result"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid GraphQL request"
+          }
+        },
+        "summary": "GraphQL discovery alias"
+      },
+      "post": {
+        "deprecated": true,
+        "operationId": "postGraphql",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "GraphQL result"
+          }
+        },
+        "summary": "GraphQL discovery alias"
+      }
+    },
+    "/api/graphql.txt": {
+      "get": {
+        "operationId": "getGraphqlText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/healthz": {
+      "get": {
+        "deprecated": true,
+        "operationId": "getHealthz",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Service health"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Service is unhealthy"
+          }
+        },
+        "summary": "Health check compatibility alias"
+      }
+    },
+    "/api/mcp": {
+      "post": {
+        "deprecated": true,
+        "operationId": "postMcp",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "MCP response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "MCP discovery alias"
+      }
+    },
+    "/api/swagger": {
+      "get": {
+        "deprecated": true,
+        "operationId": "getSwagger",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OpenAPI document"
+          }
+        },
+        "summary": "OpenAPI discovery alias"
+      }
+    },
+    "/api/swagger.txt": {
+      "get": {
+        "operationId": "getSwaggerText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1": {
+      "get": {
+        "operationId": "get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Discovery"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "API and CLI discovery metadata"
+          }
+        },
+        "summary": "Discover API and CLI versions"
+      }
+    },
+    "/api/v1/cli/binaries/{filename}": {
+      "get": {
+        "operationId": "getCliBinariesFilename",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Verified CLI executable"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Operator token required when downloads are private"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "CLI binary not found"
+          }
+        },
+        "summary": "Download a verified static CLI binary"
+      }
+    },
+    "/api/v1/coordinates": {
+      "get": {
+        "operationId": "getCoordinates",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "lat",
+            "required": true,
+            "schema": {
+              "maximum": 90,
+              "minimum": -90,
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lon",
+            "required": true,
+            "schema": {
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/CountryDistance"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Nearest country and distance"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid coordinates"
+          }
+        },
+        "summary": "Find nearest country"
+      },
+      "post": {
+        "operationId": "postCoordinates",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "lat": {
+                    "maximum": 90,
+                    "minimum": -90,
+                    "type": "number"
+                  },
+                  "lon": {
+                    "maximum": 180,
+                    "minimum": -180,
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "lat",
+                  "lon"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/CountryDistance"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Nearest country and distance"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid coordinates"
+          }
+        },
+        "summary": "Find nearest country from JSON coordinates"
+      }
+    },
+    "/api/v1/coordinates.txt": {
+      "get": {
+        "operationId": "getCoordinatesText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/count": {
+      "get": {
+        "operationId": "getCount",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Count"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Country count"
+          }
+        },
+        "summary": "Read the country count"
+      }
+    },
+    "/api/v1/count.txt": {
+      "get": {
+        "operationId": "getCountText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Country count"
+          }
+        },
+        "summary": "Read the plain-text country count"
+      }
+    },
+    "/api/v1/countries": {
+      "get": {
+        "operationId": "getCountries",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 250,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "region",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "language",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "items": {
+                        "$ref": "#/components/schemas/Country"
+                      },
+                      "type": "array"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    },
+                    "pagination": {
+                      "$ref": "#/components/schemas/Pagination"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "pagination"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Paginated country records"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid filters or pagination"
+          }
+        },
+        "summary": "List and filter countries"
+      }
+    },
+    "/api/v1/countries.txt": {
+      "get": {
+        "operationId": "getCountriesText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/countries/search": {
+      "get": {
+        "operationId": "getCountriesSearch",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "region",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "language",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "items": {
+                        "$ref": "#/components/schemas/Country"
+                      },
+                      "type": "array"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    },
+                    "pagination": {
+                      "$ref": "#/components/schemas/Pagination"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "pagination"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Matching countries"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "At least one valid filter is required"
+          }
+        },
+        "summary": "Search countries by any supported field"
+      }
+    },
+    "/api/v1/countries/search.txt": {
+      "get": {
+        "operationId": "getCountriesSearchText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/countries/{code}": {
+      "get": {
+        "operationId": "getCountriesCode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "pattern": "^([A-Za-z]{2}|[A-Za-z]{3}|[0-9]{3})$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Country"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Country record"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Country code not found"
+          }
+        },
+        "summary": "Read a country by ISO alpha-2, alpha-3, or numeric code"
+      }
+    },
+    "/api/v1/countries/{code}.txt": {
+      "get": {
+        "operationId": "getCountriesCodeText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/homepage": {
+      "get": {
+        "operationId": "getHomepage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "lang",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Homepage"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Localized homepage content"
+          }
+        },
+        "summary": "Read localized homepage content"
+      }
+    },
+    "/api/v1/homepage.txt": {
+      "get": {
+        "operationId": "getHomepageText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/nearby": {
+      "get": {
+        "operationId": "getNearby",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "lat",
+            "required": true,
+            "schema": {
+              "maximum": 90,
+              "minimum": -90,
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lon",
+            "required": true,
+            "schema": {
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "radius",
+            "required": false,
+            "schema": {
+              "default": 500,
+              "maximum": 20038,
+              "minimum": 0,
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "count": {
+                      "format": "int32",
+                      "type": "integer"
+                    },
+                    "data": {
+                      "items": {
+                        "$ref": "#/components/schemas/CountryDistance"
+                      },
+                      "type": "array"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data",
+                    "count"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Nearby countries"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid coordinates or radius"
+          }
+        },
+        "summary": "Find country centroids within a radius"
+      }
+    },
+    "/api/v1/nearby.txt": {
+      "get": {
+        "operationId": "getNearbyText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/about": {
+      "get": {
+        "operationId": "getAbout",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/PublicInfo"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Read service information"
+          }
+        },
+        "summary": "Read service information"
+      }
+    },
+    "/api/v1/server/about.txt": {
+      "get": {
+        "operationId": "getAboutText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/auth/check": {
+      "get": {
+        "operationId": "getAuthCheck",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Owner token validity and scopes"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Owner bearer token required"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Check owner token validity and scopes"
+      }
+    },
+    "/api/v1/server/auth/check.txt": {
+      "get": {
+        "operationId": "getAuthCheckText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/contact": {
+      "get": {
+        "operationId": "getContact",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "security_id",
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Contact/report fields, CAPTCHA challenge and single-use form token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Report form is disabled"
+          }
+        },
+        "summary": "Read the public report form descriptor"
+      },
+      "post": {
+        "operationId": "postContact",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "captcha_answer": {
+                    "type": "string"
+                  },
+                  "captcha_id": {
+                    "type": "string"
+                  },
+                  "captcha_response": {
+                    "type": "string"
+                  },
+                  "confirmed": {
+                    "type": "boolean"
+                  },
+                  "email": {
+                    "format": "email",
+                    "maxLength": 254,
+                    "type": "string"
+                  },
+                  "form_token": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "maxLength": 5000,
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 100,
+                    "type": "string"
+                  },
+                  "review_token": {
+                    "type": "string"
+                  },
+                  "step": {
+                    "enum": [
+                      "submit",
+                      "confirm",
+                      "edit"
+                    ],
+                    "type": "string"
+                  },
+                  "subject": {
+                    "maxLength": 200,
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "abuse",
+                      "dmca",
+                      "privacy",
+                      "security"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "form_token"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Review or accepted report result"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid form or CAPTCHA proof"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Report form is disabled"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Report rate limit exceeded"
+          }
+        },
+        "summary": "Submit or confirm a contact/security report"
+      }
+    },
+    "/api/v1/server/contact.txt": {
+      "get": {
+        "operationId": "getContactText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/dpo": {
+      "get": {
+        "operationId": "getDpo",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "properties": {
+                        "email": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "privacy_url": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "email",
+                        "privacy_url"
+                      ],
+                      "type": "object"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Data protection contact information"
+          }
+        },
+        "summary": "Read data protection contact information"
+      }
+    },
+    "/api/v1/server/dpo.txt": {
+      "get": {
+        "operationId": "getDpoText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/graphql": {
+      "get": {
+        "operationId": "getGraphqlAtapiv1servergraphql",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "variables",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "operationName",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "GraphQL result"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid GraphQL request"
+          }
+        },
+        "summary": "Execute a read-only GraphQL query"
+      },
+      "post": {
+        "operationId": "postGraphqlAtapiv1servergraphql",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "GraphQL result"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid GraphQL request"
+          }
+        },
+        "summary": "Execute a read-only GraphQL query"
+      }
+    },
+    "/api/v1/server/graphql.txt": {
+      "get": {
+        "operationId": "getGraphqlTextAtapiv1servergraphqlTexttxt",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/healthz": {
+      "get": {
+        "operationId": "getHealthzAtapiv1serverhealthz",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Service health"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Service is unhealthy"
+          }
+        },
+        "summary": "Read service health"
+      }
+    },
+    "/api/v1/server/healthz.txt": {
+      "get": {
+        "operationId": "getHealthzText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Flattened service health"
+          },
+          "503": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Service is unhealthy"
+          }
+        },
+        "summary": "Read plain-text service health"
+      }
+    },
+    "/api/v1/server/help": {
+      "get": {
+        "operationId": "getHelp",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/PublicInfo"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Read API usage help"
+          }
+        },
+        "summary": "Read API usage help"
+      }
+    },
+    "/api/v1/server/help.txt": {
+      "get": {
+        "operationId": "getHelpText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/help/mcp": {
+      "get": {
+        "operationId": "getHelpMcp",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/PublicInfo"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Read MCP connection help"
+          }
+        },
+        "summary": "Read MCP connection help"
+      }
+    },
+    "/api/v1/server/help/mcp.txt": {
+      "get": {
+        "operationId": "getHelpMcpText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/mcp": {
+      "post": {
+        "operationId": "postMcpAtapiv1servermcp",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "MCP JSON-RPC response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid protocol version or headers"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Bearer token required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin rejected"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "MCP method not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "POST required"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Call the Model Context Protocol endpoint"
+      }
+    },
+    "/api/v1/server/preferences": {
+      "get": {
+        "operationId": "getPreferences",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Effective theme, language, and guest preferences"
+          }
+        },
+        "summary": "Read browser preferences"
+      },
+      "post": {
+        "operationId": "postPreferences",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied preferences"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "No supplied preference value was valid"
+          }
+        },
+        "summary": "Save browser preferences"
+      }
+    },
+    "/api/v1/server/preferences.txt": {
+      "get": {
+        "operationId": "getPreferencesText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/preferences/sync": {
+      "get": {
+        "operationId": "getPreferencesSync",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Current preference state, share URL, and short code"
+          }
+        },
+        "summary": "Export guest preferences"
+      },
+      "post": {
+        "operationId": "postPreferencesSync",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "code": {
+                    "maxLength": 2048,
+                    "type": "string"
+                  },
+                  "lang": {
+                    "type": "string"
+                  },
+                  "theme": {
+                    "enum": [
+                      "dark",
+                      "light",
+                      "auto"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "properties": {
+                  "code": {
+                    "maxLength": 2048,
+                    "type": "string"
+                  },
+                  "lang": {
+                    "type": "string"
+                  },
+                  "theme": {
+                    "enum": [
+                      "dark",
+                      "light",
+                      "auto"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied preferences"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "No supported preference value was supplied"
+          }
+        },
+        "summary": "Import guest preferences from a code"
+      }
+    },
+    "/api/v1/server/preferences/sync.txt": {
+      "get": {
+        "operationId": "getPreferencesSyncText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/preferences/sync/import": {
+      "get": {
+        "operationId": "getPreferencesSyncImport",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Applied and ignored preference names"
+          }
+        },
+        "summary": "Import guest preferences from a share link"
+      }
+    },
+    "/api/v1/server/preferences/sync/import.txt": {
+      "get": {
+        "operationId": "getPreferencesSyncImportText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/preferences/tokens": {
+      "get": {
+        "operationId": "getPreferencesTokens",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Primary and linked token metadata, including scopes"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Primary owner bearer token required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Global token-management scope required"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "List masked owner tokens"
+      },
+      "post": {
+        "operationId": "postPreferencesTokens",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expires": {
+                    "default": "never",
+                    "enum": [
+                      "never",
+                      "7d",
+                      "30d",
+                      "90d",
+                      "1y"
+                    ],
+                    "type": "string"
+                  },
+                  "expires_on": {
+                    "description": "UTC date, valid through that date",
+                    "format": "date",
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "scope": {
+                    "default": "read-write",
+                    "enum": [
+                      "read",
+                      "read-write"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Created linked token and raw linked_token value"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid token request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Primary owner bearer token required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Global token-management scope required"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Token name already exists or linked-token limit reached"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Create a linked owner token"
+      }
+    },
+    "/api/v1/server/preferences/tokens.txt": {
+      "get": {
+        "operationId": "getPreferencesTokensText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/preferences/tokens/primary": {
+      "delete": {
+        "operationId": "deletePreferencesTokensPrimary",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "confirm": {
+                    "description": "The last four characters of the primary token",
+                    "maxLength": 4,
+                    "minLength": 4,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "confirm"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Revoked primary owner and deleted its tokens and resources"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Confirmation must match the last four characters of the primary token"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Primary owner bearer token required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Primary owner token required; linked tokens cannot manage tokens"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Revoke the primary owner token and delete the owner, linked tokens, and resources"
+      },
+      "post": {
+        "operationId": "postPreferencesTokensPrimary",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Issued primary token in owner_token"
+          }
+        },
+        "summary": "Issue the primary owner token"
+      }
+    },
+    "/api/v1/server/preferences/tokens/primary/reveal": {
+      "post": {
+        "operationId": "postPreferencesTokensPrimaryReveal",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Primary token"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Primary owner bearer token required"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Reveal the primary owner token"
+      }
+    },
+    "/api/v1/server/preferences/tokens/primary/rotate": {
+      "post": {
+        "operationId": "postPreferencesTokensPrimaryRotate",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Rotated primary token"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Primary owner bearer token required"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Rotate the primary owner token"
+      }
+    },
+    "/api/v1/server/preferences/tokens/{id}": {
+      "delete": {
+        "operationId": "deletePreferencesTokensId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Revoked token"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Primary owner bearer token required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Token not found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Revoke a linked token"
+      },
+      "patch": {
+        "operationId": "patchPreferencesTokensId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expires": {
+                    "default": "never",
+                    "enum": [
+                      "never",
+                      "7d",
+                      "30d",
+                      "90d",
+                      "1y"
+                    ],
+                    "type": "string"
+                  },
+                  "expires_on": {
+                    "description": "UTC date, valid through that date",
+                    "format": "date",
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": null,
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Updated token metadata"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid token request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Primary owner bearer token required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Global token-management scope required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Token not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Token name already exists"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Update a linked token"
+      }
+    },
+    "/api/v1/server/preferences/tokens/{id}/reveal": {
+      "post": {
+        "operationId": "postPreferencesTokensIdReveal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Linked token"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Primary owner bearer token required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Token not found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Reveal a linked token"
+      }
+    },
+    "/api/v1/server/preferences/tokens/{id}/rotate": {
+      "post": {
+        "operationId": "postPreferencesTokensIdRotate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Rotated linked token"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Primary owner bearer token required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Token not found"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Rotate a linked token"
+      }
+    },
+    "/api/v1/server/privacy": {
+      "get": {
+        "operationId": "getPrivacy",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Privacy"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Privacy notice and cookie-dependent opt-out state"
+          }
+        },
+        "summary": "Read the privacy notice"
+      }
+    },
+    "/api/v1/server/privacy.txt": {
+      "get": {
+        "operationId": "getPrivacyText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/reports/{name}": {
+      "post": {
+        "operationId": "postReportsName",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "enum": [
+                "default",
+                "csp",
+                "nel"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/csp-report": {
+              "schema": {
+                "type": "object"
+              }
+            },
+            "application/reports+json": {
+              "schema": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Report accepted"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Report body is too large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Unsupported report media type"
+          }
+        },
+        "summary": "Submit a browser security report"
+      }
+    },
+    "/api/v1/server/security": {
+      "get": {
+        "operationId": "getSecurity",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/PublicInfo"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Read security reporting information"
+          }
+        },
+        "summary": "Read security reporting information"
+      }
+    },
+    "/api/v1/server/security.txt": {
+      "get": {
+        "operationId": "getSecurityText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/security/policy": {
+      "get": {
+        "operationId": "getSecurityPolicy",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "properties": {
+                        "policy": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "policy"
+                      ],
+                      "type": "object"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Security policy"
+          }
+        },
+        "summary": "Read security policy"
+      }
+    },
+    "/api/v1/server/security/policy.txt": {
+      "get": {
+        "operationId": "getSecurityPolicyText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/security/thanks": {
+      "get": {
+        "operationId": "getSecurityThanks",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "properties": {
+                        "entries": {
+                          "items": {
+                            "$ref": "#/components/schemas/SecurityThanksEntry"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "entries"
+                      ],
+                      "type": "object"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Security acknowledgments"
+          }
+        },
+        "summary": "Read security acknowledgments"
+      }
+    },
+    "/api/v1/server/security/thanks.txt": {
+      "get": {
+        "operationId": "getSecurityThanksText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/swagger": {
+      "get": {
+        "operationId": "getSwaggerAtapiv1serverswagger",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Read the OpenAPI document"
+          }
+        },
+        "summary": "Read the OpenAPI document"
+      }
+    },
+    "/api/v1/server/swagger.txt": {
+      "get": {
+        "operationId": "getSwaggerTextAtapiv1serverswaggerTexttxt",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/server/terms": {
+      "get": {
+        "operationId": "getTerms",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/PublicInfo"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Read the service terms"
+          }
+        },
+        "summary": "Read the service terms"
+      }
+    },
+    "/api/v1/server/terms.txt": {
+      "get": {
+        "operationId": "getTermsText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain-text response"
+          }
+        },
+        "summary": "Plain-text response"
+      }
+    },
+    "/api/v1/stats": {
+      "get": {
+        "operationId": "getStats",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Stats"
+                    },
+                    "ok": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Dataset statistics"
+          }
+        },
+        "summary": "Read dataset statistics"
+      }
+    },
+    "/api/v1/stats.txt": {
+      "get": {
+        "operationId": "getStatsText",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Dataset statistics"
+          }
+        },
+        "summary": "Read plain-text dataset statistics"
+      }
+    },
+    "/mcp": {
+      "post": {
+        "deprecated": true,
+        "operationId": "postMcpAtmcp",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "MCP response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "MCP root alias"
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ]
+}

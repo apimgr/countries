@@ -41,11 +41,11 @@ PROJECT_TMP_MOUNT = -v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR)
 GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
-	--tmpfs /tmp:rw,size=4g \
+	--tmpfs /tmp:rw,exec,nosuid,nodev,size=4g \
 	-v $(PWD):/app $(PROJECT_TMP_MOUNT) $(BUILD_OUTPUT_MOUNTS) \
 	-v $(GO_CACHE):/usr/local/share/go/pkg/mod \
 	-v $(GO_BUILD):/usr/local/share/go/cache \
-	-w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false
+	-w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false -e PROJECT_TMP_DIR=$(PROJECT_TMP_DIR)
 GO_DOCKER := $(GO_DOCKER_RUN) casjaysdev/go:latest
 
 .DEFAULT_GOAL := help
@@ -58,38 +58,37 @@ build: clean
 	set -e; \
 	platform_cache_base=$(PROJECT_TMP_DIR)/runs; mkdir -p "$$platform_cache_base"; \
 	platform_cache_root=$$(mktemp -d "$$platform_cache_base/$(INTERNAL_NAME)-XXXXXX"); \
-	trap '\''rm -rf "$$platform_cache_root"'\'' EXIT; \
+	trap '\''rm -r -- "$$platform_cache_root"'\'' EXIT; \
 	go mod tidy; \
 	go mod download; \
+	bash ./scripts/verify-generated-api.sh; \
 	go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME) ./src; \
 	if [ -d src/client ]; then go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-cli ./src/client; fi; \
 	for platform in $$(echo "$(PLATFORMS)" | tr "," " "); do \
 	  os=$${platform%/*}; arch=$${platform#*/}; suffix=""; [ "$$os" != windows ] || suffix=.exe; platform_cache=$$(mktemp -d "$$platform_cache_root/$$os-$$arch-XXXXXX"); \
 	  GOCACHE=$$platform_cache GOOS=$$os GOARCH=$$arch go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-$$os-$$arch$$suffix ./src; \
 	  if [ -d src/client ]; then GOCACHE=$$platform_cache GOOS=$$os GOARCH=$$arch go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-cli-$$os-$$arch$$suffix ./src/client; fi; \
-	  rm -rf "$$platform_cache"; \
+	  rm -r -- "$$platform_cache"; \
 	done'
 	@echo "Build complete: $(BINDIR)/"
 
 # Run analysis, vulnerability checks, Go tests and the basic binary tier.
 test:
 	@mkdir -p $(PROJECT_TMP_DIR)/runs $(GO_CACHE) $(GO_BUILD)
-	TEST_SOURCE="" COVERAGE_DIR="" TEST_NETWORK="" && \
-	trap 'if [ -n "$$TEST_NETWORK" ]; then docker network rm "$$TEST_NETWORK" >/dev/null 2>&1 || true; fi; if [ -n "$$TEST_SOURCE" ]; then rm -rf "$$TEST_SOURCE"; fi; if [ -n "$$COVERAGE_DIR" ]; then rm -rf "$$COVERAGE_DIR"; fi' EXIT && \
+	TEST_SOURCE="" COVERAGE_DIR="" && \
+	trap 'if [ -n "$$TEST_SOURCE" ]; then rm -r -- "$$TEST_SOURCE"; fi; if [ -n "$$COVERAGE_DIR" ]; then rm -r -- "$$COVERAGE_DIR"; fi' EXIT && \
 	TEST_SOURCE=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX") && \
 	COVERAGE_DIR=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX") && \
-	TEST_NETWORK="$(PROJECT_NAME)-$$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" && \
-	docker network create --driver bridge "$$TEST_NETWORK" >/dev/null && \
 	tar --exclude=.git --exclude=binaries --exclude=releases -cf - . | tar -xf - -C "$$TEST_SOURCE" && \
-	timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck --network "$$TEST_NETWORK" \
+	timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 	--name $(PROJECT_NAME)-$$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n') \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
-	--tmpfs /tmp:rw,size=4g \
+	--tmpfs /tmp:rw,exec,nosuid,nodev,size=4g \
 	-v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR) \
 	-v "$$TEST_SOURCE:/app:ro" -v "$$COVERAGE_DIR:/coverage" \
 	-v $(GO_CACHE):/usr/local/share/go/pkg/mod -v $(GO_BUILD):/usr/local/share/go/cache \
-	-w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false casjaysdev/go:latest \
-	sh -c 'go mod download && go vet ./... && staticcheck -checks=all ./... && govulncheck ./... && if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi && mkdir -p /coverage/data && TMPDIR=/coverage go test -v -cover ./... -args -test.gocoverdir=/coverage/data && go tool covdata textfmt -i=/coverage/data -o=/coverage/coverage.out && go tool cover -func=/coverage/coverage.out && coverage=$$(go tool cover -func=/coverage/coverage.out | awk "/^total:/ {print \$$3}") && awk -v coverage="$$coverage" "BEGIN { if (coverage+0 < 60) exit 1 }"' && \
+	-w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false -e PROJECT_TMP_DIR=$(PROJECT_TMP_DIR) casjaysdev/go:latest \
+	sh -c 'go mod download && bash ./scripts/verify-generated-api.sh && go vet ./... && staticcheck -checks=all ./... && GOMEMLIMIT=4GiB govulncheck ./... && if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi && mkdir -p /coverage/data && TMPDIR=/coverage go test -p 1 -v -cover ./... -args -test.gocoverdir=/coverage/data && go tool covdata textfmt -i=/coverage/data -o=/coverage/coverage.out && go tool cover -func=/coverage/coverage.out && coverage=$$(go tool cover -func=/coverage/coverage.out | awk "/^total:/ {print \$$3}") && echo "Coverage: $$coverage%" && if awk -v coverage="$$coverage" "BEGIN { exit !(coverage+0 >= 60) }"; then echo "Tests complete - Coverage: $$coverage% (>= 60% required)"; else echo "ERROR: Coverage is $$coverage%, must be >= 60%"; exit 1; fi' && \
 	echo "Running the binary checks (start, --help, --version, CLI)..." && \
 	./tests/run_tests.sh
 
@@ -97,7 +96,7 @@ test:
 release:
 	@mkdir -p $(RELDIR) $(GO_CACHE) $(GO_BUILD)
 	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(LDFLAGS)" casjaysdev/go:latest sh -c '\
-	set -e; go mod tidy; go mod download; \
+	set -e; go mod tidy; go mod download; bash ./scripts/verify-generated-api.sh; \
 	for platform in $$(echo "$(PLATFORMS)" | tr "," " "); do \
 	  os=$${platform%/*}; arch=$${platform#*/}; suffix=""; [ "$$os" != windows ] || suffix=.exe; \
 	  GOOS=$$os GOARCH=$$arch go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(RELDIR)/$(PROJECT_NAME)-$$os-$$arch$$suffix ./src; \
@@ -122,7 +121,7 @@ docker:
 
 # Remove local build and release artifacts.
 clean:
-	@rm -rf -- $(BINDIR) $(RELDIR)
+	@for path in "$(PROJECT_TMP_DIR)/go/bin" "$(PROJECT_TMP_DIR)/go/release"; do if [ -d "$$path" ]; then rm -r -- "$$path"; fi; done
 
 # List the only supported Makefile targets.
 help:

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -326,8 +327,8 @@ func TestRateLimitMiddlewareReturnsCanonical429(t *testing.T) {
 func TestRateLimiterUsesValidBearerTokenInsteadOfClientIP(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Token = "adm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	cfg.Server.RateLimit.Read = config.RateLimitRuleConfig{Requests: 1, Window: 60}
-	cfg.Server.RateLimit.GlobalBurst = 10
+	cfg.Limit.Read = config.RateLimitRuleConfig{Requests: 1, Window: 60}
+	cfg.Limit.GlobalBurst = 10
 	s := newTestServerWithConfig(t, cfg)
 
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/countries", nil)
@@ -366,10 +367,60 @@ func TestRateLimiterUsesValidBearerTokenInsteadOfClientIP(t *testing.T) {
 	}
 }
 
+func TestRateLimiterAuthFailurePrefixAndGlobalBudgets(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		prefixLimit int
+		globalLimit int
+		prefix      string
+		blockedOn   int
+	}{
+		{name: "existing token prefix", prefixLimit: 2, globalLimit: 100, prefix: "known-prefix", blockedOn: 3},
+		{name: "server wide", prefixLimit: 100, globalLimit: 2, blockedOn: 3},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			limiter := newRateLimiter(config.RateLimitConfig{
+				Read:         config.RateLimitRuleConfig{Requests: 100, Window: 60},
+				AuthFailures: config.RateLimitRuleConfig{Requests: 100, Window: 60, PrefixRequests: test.prefixLimit, GlobalRequests: test.globalLimit},
+				GlobalBurst:  100,
+			})
+			limiter.now = func() time.Time { return time.Unix(100, 0) }
+			valid := false
+			limiter.authRequired = func(*http.Request) bool { return true }
+			limiter.authValid = func(*http.Request) bool { return valid }
+			limiter.authPrefix = func(*http.Request) (string, error) { return test.prefix, nil }
+			next := limiter.middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			for attempt := 1; attempt <= test.blockedOn; attempt++ {
+				request := httptest.NewRequest(http.MethodGet, "/api/v1/server/auth/check", nil)
+				request.RemoteAddr = fmt.Sprintf("192.0.2.%d:1234", attempt)
+				recorder := httptest.NewRecorder()
+				next.ServeHTTP(recorder, request)
+				want := http.StatusNoContent
+				if attempt == test.blockedOn {
+					want = http.StatusTooManyRequests
+				}
+				if recorder.Code != want {
+					t.Fatalf("failed attempt %d status = %d, want %d", attempt, recorder.Code, want)
+				}
+			}
+			valid = true
+			validRequest := httptest.NewRequest(http.MethodGet, "/api/v1/server/auth/check", nil)
+			validRequest.RemoteAddr = "192.0.2.99:1234"
+			validRecorder := httptest.NewRecorder()
+			next.ServeHTTP(validRecorder, validRequest)
+			if validRecorder.Code != http.StatusNoContent {
+				t.Fatalf("valid credential status = %d, want %d", validRecorder.Code, http.StatusNoContent)
+			}
+		})
+	}
+}
+
 func TestFailedMCPAuthenticationLocksOutClientIP(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Token = "adm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	cfg.Server.RateLimit.AuthFailures = config.RateLimitRuleConfig{Requests: 2, Window: 900}
+	cfg.Limit.AuthFailures = config.RateLimitRuleConfig{Requests: 2, Window: 900}
 	s := newTestServerWithConfig(t, cfg)
 	request := func(token string) *httptest.ResponseRecorder {
 		payload := mcpPayload("tools/list", map[string]interface{}{})

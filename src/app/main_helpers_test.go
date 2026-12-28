@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -91,33 +90,25 @@ func TestMainHelpers(t *testing.T) {
 		}
 	})
 
-	t.Run("persist detected SMTP", func(t *testing.T) {
-		path := filepath.Join(testutil.TempDir(t), "server.yml")
-		if err := os.WriteFile(path, []byte("server:\n  mode: production\n"), 0o600); err != nil {
-			t.Fatal(err)
+	t.Run("detected SMTP stays runtime-only", func(t *testing.T) {
+		configured := config.SMTPConfig{Port: 587, TLS: "auto", Username: "operator"}
+		calls := 0
+		resolved := resolveSMTPConfig(configured, func(candidate config.SMTPConfig) (string, int, bool) {
+			calls++
+			if candidate.Host != "" || candidate.Port != 587 || candidate.Username != "operator" {
+				t.Fatalf("detector received configured SMTP settings %+v", candidate)
+			}
+			return "smtp.example", 465, true
+		})
+		if calls != 1 || resolved.Host != "smtp.example" || resolved.Port != 465 || configured.Host != "" || configured.Port != 587 {
+			t.Fatalf("resolved SMTP = %+v, configured SMTP = %+v, detector calls = %d", resolved, configured, calls)
 		}
-		if err := persistDetectedSMTP(path, "smtp.example", 587); err != nil {
-			t.Fatal(err)
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var values map[string]any
-		if err := yaml.Unmarshal(data, &values); err != nil {
-			t.Fatal(err)
-		}
-		serverValues := values["server"].(map[string]any)
-		smtp := serverValues["notifications"].(map[string]any)["email"].(map[string]any)["smtp"].(map[string]any)
-		if smtp["host"] != "smtp.example" || smtp["port"] != 587 || serverValues["mode"] != "production" {
-			t.Fatalf("persisted SMTP/config values = %#v", values)
-		}
-		info, err := os.Stat(path)
-		if err != nil || info.Mode().Perm() != 0o600 {
-			t.Fatalf("server.yml permissions = %v, err = %v", info.Mode().Perm(), err)
-		}
-		if err := persistDetectedSMTP(filepath.Join(filepath.Dir(path), "missing.yml"), "smtp.example", 25); err == nil {
-			t.Fatal("persistDetectedSMTP() accepted a missing config")
+		explicit := config.SMTPConfig{Host: "configured.example", Port: 587}
+		if got := resolveSMTPConfig(explicit, func(config.SMTPConfig) (string, int, bool) {
+			t.Fatal("explicit SMTP configuration ran autodetection")
+			return "", 0, false
+		}); got != explicit {
+			t.Fatalf("explicit SMTP config changed to %+v", got)
 		}
 	})
 
@@ -183,7 +174,7 @@ func TestMainHelpers(t *testing.T) {
 				t.Errorf("parseSizeLimit(%q) = %d, want %d", value, got, want)
 			}
 		}
-		if got := backupLimits(config.RestoreConfig{MaxArchiveSize: "10MB", MaxFiles: 4, MaxRatio: 3}); got.MaxArchiveSize != 10_000_000 || got.MaxFiles != 4 || got.MaxRatio != 3 {
+		if got := backupLimits(config.RestoreConfig{MaxArchiveSize: "10MB", MaxExpandedSize: "20MB", MaxFiles: 4, MaxPathLength: 2048}); got.MaxArchiveSize != 10_000_000 || got.MaxExpandedSize != 20_000_000 || got.MaxFiles != 4 || got.MaxFileSize != 20_000_000 || got.MaxPathLength != 2048 {
 			t.Fatalf("backupLimits() = %+v", got)
 		}
 	})
@@ -328,4 +319,28 @@ func TestMainHelpers(t *testing.T) {
 			t.Fatalf("waitForListener(canceled) = %t, %v", ready, err)
 		}
 	})
+}
+
+func TestResolveBackupDirectoryPrecedence(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		flagDir    string
+		envDir     string
+		configDir  string
+		defaultDir string
+		want       string
+		explicit   bool
+	}{
+		{name: "flag", flagDir: "/flag", envDir: "/env", configDir: "/config", defaultDir: "/default", want: "/flag", explicit: true},
+		{name: "environment", envDir: "/env", configDir: "/config", defaultDir: "/default", want: "/env", explicit: true},
+		{name: "configuration", configDir: "/config", defaultDir: "/default", want: "/config", explicit: true},
+		{name: "default", defaultDir: "/default", want: "/default"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, explicit := resolveBackupDirectory(test.flagDir, test.envDir, test.configDir, test.defaultDir)
+			if got != test.want || explicit != test.explicit {
+				t.Fatalf("resolveBackupDirectory() = (%q, %t), want (%q, %t)", got, explicit, test.want, test.explicit)
+			}
+		})
+	}
 }

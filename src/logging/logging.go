@@ -131,6 +131,66 @@ func Open(dir string, cfg config.LoggingConfig, mode string) (*Manager, error) {
 	return m, nil
 }
 
+// OpenSingleFile opens one owner-only rotating audit log at an explicit path.
+func OpenSingleFile(path, level, rotate, keep string) (*Manager, error) {
+	if !filepath.IsAbs(path) || filepath.Base(path) == "." || filepath.Base(path) == string(filepath.Separator) {
+		return nil, errors.New("single log path must be an absolute file path")
+	}
+	if _, err := parseRotation(rotate); err != nil {
+		return nil, err
+	}
+	if err := validRetention(keep); err != nil {
+		return nil, err
+	}
+	level = strings.ToLower(strings.TrimSpace(level))
+	if _, ok := ranks[level]; !ok {
+		return nil, fmt.Errorf("invalid log level %q", level)
+	}
+	handle, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	opened := time.Now()
+	if info, err := handle.Stat(); err == nil {
+		opened = info.ModTime()
+	}
+	return &Manager{level: level, files: map[string]*file{"client": {path: path, kind: "client", format: "audit", rotate: rotate, keep: keep, handle: handle, opened: opened}}}, nil
+}
+
+// Audit writes an append-only event with the client's audit line shape.
+func (m *Manager) Audit(event string, fields map[string]any) error {
+	if m == nil {
+		return errors.New("log manager is nil")
+	}
+	cleanFields := make(map[string]any, len(fields))
+	for key, value := range fields {
+		if !sensitive(key) {
+			cleanFields[key] = clean(fmt.Sprint(value))
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return os.ErrClosed
+	}
+	f := m.files["client"]
+	if f == nil {
+		return errors.New("client audit log is unavailable")
+	}
+	now := time.Now().UTC()
+	if err := m.rotate(f, now); err != nil {
+		return err
+	}
+	line, err := json.Marshal(map[string]any{"timestamp": now.Format(time.RFC3339Nano), "event": clean(event), "fields": cleanFields})
+	if err != nil {
+		return err
+	}
+	if _, err := f.handle.Write(append(line, '\n')); err != nil {
+		return fmt.Errorf("write client audit log: %w", err)
+	}
+	return nil
+}
+
 // Write accepts standard-library logger output and classifies it for file output.
 func (m *Manager) Write(p []byte) (int, error) {
 	line := clean(strings.TrimSpace(string(p)))

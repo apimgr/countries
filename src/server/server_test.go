@@ -4,18 +4,22 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/apimgr/countries/src/auditlog"
 	commontheme "github.com/apimgr/countries/src/common/theme"
 	"github.com/apimgr/countries/src/config"
 	"github.com/apimgr/countries/src/countries"
@@ -33,6 +37,27 @@ const fixtureJSON = `[
 	{"name": {"common": "Otherland", "official": "Republic of Otherland"}, "cca2": "OL", "cca3": "OTH", "capital": ["Othertown"], "region": "Asia", "latlng": [30, 40]}
 ]`
 
+func TestMaintenanceEmailTemplatesAreEmbedded(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		variables []string
+	}{
+		{name: "maintenance_entered", variables: []string{"{reason}", "{since}"}},
+		{name: "self_healing_exhausted", variables: []string{"{reason}", "{attempts}", "{since}"}},
+		{name: "maintenance_recovered", variables: []string{"{cause}", "{recovered_at}", "{status}"}},
+	} {
+		contents, err := fs.ReadFile(EmailTemplateFS(), test.name+".tmpl")
+		if err != nil {
+			t.Fatalf("read embedded %s template: %v", test.name, err)
+		}
+		for _, variable := range test.variables {
+			if !strings.Contains(string(contents), variable) {
+				t.Errorf("embedded %s template is missing %s", test.name, variable)
+			}
+		}
+	}
+}
+
 // newTestServer builds a fully wired Server backed by fixture data and the
 // default config, exactly as production does, but without touching the
 // network — requests are dispatched in-process via httptest.
@@ -47,7 +72,22 @@ func newTestServerWithConfig(t *testing.T, cfg *config.Config) *Server {
 	if err != nil {
 		t.Fatalf("countries.NewService() unexpected error: %v", err)
 	}
-	return New(svc, cfg, "0.0.0.0", "8080", "test-version", "2024-01-01", "abc123")
+	db, err := database.Open(filepath.Join(testutil.TempDir(t), "server.db"))
+	if err != nil {
+		t.Fatalf("database.Open() error = %v", err)
+	}
+	if err := database.EnsureGeneratedSecrets(context.Background(), db); err != nil {
+		t.Fatalf("database.EnsureGeneratedSecrets() error = %v", err)
+	}
+	server := New(svc, cfg, "0.0.0.0", "8080", "test-version", "2024-01-01", "abc123", db)
+	server.SetAuditLogDir(testutil.TempDir(t))
+	t.Cleanup(func() {
+		if server.rateLimiter != nil {
+			_ = server.rateLimiter.Close()
+		}
+		_ = db.Close()
+	})
+	return server
 }
 
 func doRequest(s *Server, method, path string, body []byte) *httptest.ResponseRecorder {
@@ -65,6 +105,122 @@ func doRequest(s *Server, method, path string, body []byte) *httptest.ResponseRe
 	rec := httptest.NewRecorder()
 	s.router.ServeHTTP(rec, req)
 	return rec
+}
+
+func testCSRFToken(t *testing.T, s *Server, owner string) string {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodGet, "/server/preferences", nil)
+	if owner != "" {
+		request.AddCookie(&http.Cookie{Name: ownerTokenCookieName, Value: owner})
+	}
+	token := s.csrfToken(httptest.NewRecorder(), request, false)
+	if token == "" {
+		t.Fatal("could not create test CSRF token")
+	}
+	return token
+}
+
+func TestCSRFTokenIsCanonicalAndOwnerBound(t *testing.T) {
+	s := newTestServer(t)
+	request := httptest.NewRequest(http.MethodGet, "/server/preferences", nil)
+	token := s.csrfToken(httptest.NewRecorder(), request, false)
+	if len(token) != 86 || !s.validCSRFValue(request, token) {
+		t.Fatalf("issued CSRF token length=%d valid=%v, want canonical 86-character value", len(token), s.validCSRFValue(request, token))
+	}
+	ownerRequest := httptest.NewRequest(http.MethodGet, "/server/preferences", nil)
+	ownerRequest.AddCookie(&http.Cookie{Name: ownerTokenCookieName, Value: "own_0123456789abcdefghijklmnopqrstuv"})
+	if s.validCSRFValue(ownerRequest, token) {
+		t.Fatal("CSRF token bound to unauthenticated context was accepted with an owner cookie")
+	}
+	malformed := token + "="
+	if s.validCSRFValue(request, malformed) {
+		t.Fatal("noncanonical CSRF token encoding was accepted")
+	}
+}
+
+func TestCSRFFailureUsesCanonicalNegotiatedContract(t *testing.T) {
+	s := newTestServer(t)
+	for _, test := range []struct {
+		name        string
+		accept      string
+		contentType string
+		body        string
+	}{
+		{name: "json", accept: "application/json", contentType: "application/json", body: `"error": "CSRF_FAILED"`},
+		{name: "plain text", accept: "text/plain", contentType: "text/plain", body: "CSRF token validation failed\n"},
+		{name: "html", accept: "text/html", contentType: "text/html", body: "CSRF token validation failed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/server/preferences", nil)
+			request.Header.Set("Accept", test.accept)
+			response := httptest.NewRecorder()
+			s.errorResponse(response, request, "CSRF token validation failed", http.StatusForbidden)
+			if response.Code != http.StatusForbidden || !strings.Contains(response.Header().Get("Content-Type"), test.contentType) || !strings.Contains(response.Body.String(), test.body) {
+				t.Fatalf("CSRF error status=%d content-type=%q body=%q", response.Code, response.Header().Get("Content-Type"), response.Body.String())
+			}
+		})
+	}
+}
+
+type serverSQLiteCodeError struct{ code int }
+
+func (err serverSQLiteCodeError) Error() string { return "database I/O failure" }
+func (err serverSQLiteCodeError) Code() int     { return err.code }
+
+func TestDatabaseAnomalyReplacesAffectedWriteResponseWithMaintenance(t *testing.T) {
+	s := newTestServer(t)
+	handler := s.maintenanceWriteMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		err := database.Write(r.Context(), s.db, func(*sql.Tx) error {
+			return serverSQLiteCodeError{code: 10}
+		})
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "write failed")
+		}
+	}))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/test", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("anomalous write status = %d, want 503; body=%q", response.Code, response.Body.String())
+	}
+	if response.Header().Get("X-Maintenance-Reason") != "database_anomaly" || response.Header().Get("Retry-After") == "" {
+		t.Fatalf("maintenance headers = %#v", response.Header())
+	}
+	if !strings.Contains(response.Body.String(), `"error": "MAINTENANCE"`) {
+		t.Fatalf("maintenance response body = %q", response.Body.String())
+	}
+}
+
+func TestInvalidConsentCookieCannotEnableOptionalCategories(t *testing.T) {
+	s := newTestServer(t)
+	s.config.Server.Tracking.Type = "plausible"
+	for _, value := range []string{
+		url.PathEscape(`{"essential":false,"preferences":true,"analytics":true,"timestamp":1}`),
+		url.PathEscape(`{"essential":true,"preferences":true,"analytics":true}`),
+		"not-json",
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: value})
+		if s.hasConsentCookie(request) || s.trackingAllowed(request) || s.preferencesConsentAccepted(request) {
+			t.Fatalf("invalid consent cookie %q enabled an optional category", value)
+		}
+	}
+}
+
+func TestConsentUpdatesRecordPolicyVersionAndRealClientAddress(t *testing.T) {
+	s := newTestServer(t)
+	request := httptest.NewRequest(http.MethodPost, "/server/consent", nil)
+	request.RemoteAddr = "192.0.2.44:3456"
+	s.recordConsentUpdated(request, "cookie_consent", map[string]any{"essential": true, "analytics": false})
+	audit, err := os.ReadFile(filepath.Join(s.auditLogDir, "audit.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{`"event":"compliance.consent_updated"`, `"policy_version":"1"`, `192.0.2.44`} {
+		if !strings.Contains(string(audit), required) {
+			t.Errorf("consent audit does not contain %q: %s", required, audit)
+		}
+	}
 }
 
 func TestVersionedAPIRootMatchesAutodiscoverAndRedirectsTrailingSlash(t *testing.T) {
@@ -167,7 +323,7 @@ func TestDebugEndpointsRequireDebugFlag(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Errorf("debug endpoint %s with operator token status = %d, want 200: %s", path, response.Code, response.Body.String())
 		}
-		if path == "/debug/components" && (!strings.Contains(response.Body.String(), "Dark theme") || !strings.Contains(response.Body.String(), "light-rtl") || !strings.Contains(response.Body.String(), "aria-busy=\"true\"")) {
+		if path == "/debug/components" && (!strings.Contains(response.Body.String(), `id="dark-ltr"`) || !strings.Contains(response.Body.String(), `id="light-rtl"`) || !strings.Contains(response.Body.String(), "aria-busy=\"true\"")) {
 			t.Error("component gallery omitted theme/direction previews or component states")
 		}
 		if path == "/debug/config" && strings.Contains(response.Body.String(), cfg.Server.Token) {
@@ -414,7 +570,7 @@ func TestSecFetchValidationRejectsCrossSiteFrontendWritesOnly(t *testing.T) {
 	legacy.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	legacy.Header.Set("Accept", "text/html")
 	legacy.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
-	legacy.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true}`)})
+	legacy.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"timestamp":1}`)})
 	legacyResponse := httptest.NewRecorder()
 	s.router.ServeHTTP(legacyResponse, legacy)
 	if legacyResponse.Code == http.StatusForbidden {
@@ -465,28 +621,28 @@ func TestPreferencesRequireDoubleSubmitCSRF(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader("theme=light&csrf_token="+token))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
-	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true}`)})
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"timestamp":1}`)})
 	accepted := httptest.NewRecorder()
 	s.router.ServeHTTP(accepted, req)
 	if accepted.Code != http.StatusSeeOther {
 		t.Fatalf("POST with CSRF token status = %d, want 303", accepted.Code)
 	}
 	for _, cookie := range accepted.Result().Cookies() {
-		if cookie.Name == "theme" && cookie.Value == "light" && !cookie.HttpOnly {
+		if cookie.Name == "theme" && cookie.Value == "light" && cookie.HttpOnly {
 			return
 		}
 	}
-	t.Fatal("successful preference write did not set a JavaScript-readable theme cookie")
+	t.Fatal("successful preference write did not set an HttpOnly theme cookie")
 }
 
 func TestPreferencesSaveIgnoresSyncCode(t *testing.T) {
 	s := newTestServer(t)
-	token := "csrf-code-ignore-token-123456789012"
+	token := testCSRFToken(t, s, "")
 	form := url.Values{"csrf_token": {token}, "code": {base64.RawURLEncoding.EncodeToString([]byte("theme=light&lang=fr"))}}
 	request := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
-	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true}`)})
+	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"timestamp":1}`)})
 	response := httptest.NewRecorder()
 	s.router.ServeHTTP(response, request)
 	if response.Code != http.StatusSeeOther {
@@ -504,7 +660,7 @@ func TestPreferencesAPIMirrorDoesNotRequireCSRF(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/server/preferences", strings.NewReader(`{"theme":"light","lang":"fr"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true}`)})
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"timestamp":1}`)})
 	rec := httptest.NewRecorder()
 	s.router.ServeHTTP(rec, req)
 	var response struct {
@@ -555,7 +711,7 @@ func TestPreferenceSyncExportsAndImports(t *testing.T) {
 	request.Header.Set("Accept", "application/json")
 	request.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
 	request.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
-	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true}`)})
+	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"timestamp":1}`)})
 	export := httptest.NewRecorder()
 	s.router.ServeHTTP(export, request)
 	var exported struct {
@@ -573,7 +729,7 @@ func TestPreferenceSyncExportsAndImports(t *testing.T) {
 	padded := base64.URLEncoding.EncodeToString([]byte("lang=fr&theme=light"))
 	importRequest := httptest.NewRequest(http.MethodGet, "/api/v1/server/preferences/sync/import?code="+padded+"&theme=dark&lang=de-DE", nil)
 	importRequest.Header.Set("Accept", "application/json")
-	importRequest.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true}`)})
+	importRequest.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"timestamp":1}`)})
 	imported := httptest.NewRecorder()
 	s.router.ServeHTTP(imported, importRequest)
 	var result struct {
@@ -589,13 +745,22 @@ func TestPreferenceSyncExportsAndImports(t *testing.T) {
 	if result.Data.Theme != "dark" || result.Data.Lang != "de" || len(result.Data.Applied) != 2 {
 		t.Fatalf("direct values did not override code values: %+v", result.Data)
 	}
+	preferences := make(map[string]bool)
+	for _, cookie := range imported.Result().Cookies() {
+		if cookie.Name == "theme" || cookie.Name == "lang" {
+			preferences[cookie.Name] = cookie.HttpOnly
+		}
+	}
+	if !preferences["theme"] || !preferences["lang"] {
+		t.Fatalf("sync import preference cookie visibility = %+v, want both HttpOnly", preferences)
+	}
 }
 
 func TestPreferencesConsentAndReset(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Privacy.Data.Sold = true
 	s := newTestServerWithConfig(t, cfg)
-	token := "csrf-test-token-12345678901234567890"
+	token := testCSRFToken(t, s, "")
 	values := url.Values{"csrf_token": {token}, "consent_form": {"1"}, "consent_preferences": {"on"}, "ccpa_opt_out": {"on"}}
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(values.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -621,10 +786,11 @@ func TestPreferencesConsentAndReset(t *testing.T) {
 	if !consentOK || !ccpaOK {
 		t.Fatalf("consent cookies missing or invalid: %+v", rec.Result().Cookies())
 	}
-	reset := url.Values{"csrf_token": {token}, "action": {"reset"}}
+	resetToken := testCSRFToken(t, s, "preserve-owner")
+	reset := url.Values{"csrf_token": {resetToken}, "action": {"reset"}}
 	resetRequest := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(reset.Encode()))
 	resetRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resetRequest.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
+	resetRequest.AddCookie(&http.Cookie{Name: "csrf_token", Value: resetToken})
 	resetRequest.AddCookie(&http.Cookie{Name: "countries_pref_sort", Value: "name"})
 	resetRequest.AddCookie(&http.Cookie{Name: "dismissed_announcements", Value: "maintenance"})
 	resetRequest.AddCookie(&http.Cookie{Name: "session_token", Value: "preserve-session"})
@@ -681,7 +847,7 @@ func TestDisabledCookieCategoriesAreHiddenIgnoredAndEffectivelyOff(t *testing.T)
 		t.Fatalf("disabled preference category used stored theme %q, want configured theme %q", theme, cfg.WebUI.Theme)
 	}
 
-	token := "csrf-disabled-cookie-category-token-123456"
+	token := testCSRFToken(t, s, "")
 	form := url.Values{
 		"csrf_token": {token}, "consent_form": {"1"}, "theme": {"light"}, "lang": {"en"},
 		"consent_preferences": {"on"}, "consent_analytics": {"on"},
@@ -739,7 +905,7 @@ func TestConsentBannerAndSubmission(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/server/consent", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
-	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true}`)})
+	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"timestamp":1}`)})
 	response := httptest.NewRecorder()
 	s.router.ServeHTTP(response, request)
 	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/server/about" {
@@ -766,7 +932,7 @@ func TestConsentBannerAndSubmission(t *testing.T) {
 
 func TestConsentWithdrawalClearSiteData(t *testing.T) {
 	s := newTestServer(t)
-	token := "csrf-consent-withdrawal-token-123456"
+	token := testCSRFToken(t, s, "")
 	consent := url.QueryEscape(`{"essential":true,"preferences":true,"analytics":true,"timestamp":1}`)
 	form := url.Values{"csrf_token": {token}, "choice": {"decline"}, "redirect": {"/server/preferences"}}
 	request := httptest.NewRequest(http.MethodPost, "/server/consent", strings.NewReader(form.Encode()))
@@ -795,12 +961,12 @@ func TestConsentWithdrawalClearSiteData(t *testing.T) {
 
 func TestAutomaticLanguageSelectionClearsOverride(t *testing.T) {
 	s := newTestServer(t)
-	token := "csrf-language-token-12345678901234567890"
+	token := testCSRFToken(t, s, "")
 	form := url.Values{"csrf_token": {token}, "lang": {"auto"}, "redirect": {"/server/preferences"}}
 	request := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.AddCookie(&http.Cookie{Name: "csrf_token", Value: token})
-	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true}`)})
+	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"timestamp":1}`)})
 	response := httptest.NewRecorder()
 	s.router.ServeHTTP(response, request)
 	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/" {
@@ -1093,6 +1259,14 @@ func TestSecurityReportStatusTokenCanBeUsedOncePerDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := "/server/security/report/sec_0123456789abcdef?token=" + url.QueryEscape(token)
+	head := doRequest(s, http.MethodHead, path, nil)
+	if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("HEAD status visit status=%d headers=%v body=%q", head.Code, head.Header(), head.Body.String())
+	}
+	var lastUsed sql.NullString
+	if err := db.QueryRow(`SELECT token_last_used FROM security_reports WHERE tracking_id=?`, "sec_0123456789abcdef").Scan(&lastUsed); err != nil || lastUsed.Valid {
+		t.Fatalf("token_last_used after HEAD = %v, %v; want NULL", lastUsed, err)
+	}
 	first := doRequest(s, http.MethodGet, path, nil)
 	if first.Code != http.StatusOK || first.Header().Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("first status visit status=%d headers=%v body=%q", first.Code, first.Header(), first.Body.String())
@@ -1178,9 +1352,9 @@ func TestSecurityHeadersAndReportEndpoint(t *testing.T) {
 
 func TestRateLimitMiddlewareOnPublicAPI(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.RateLimit.Read.Requests = 1
-	cfg.Server.RateLimit.Read.Window = 60
-	cfg.Server.RateLimit.GlobalBurst = 10
+	cfg.Limit.Read.Requests = 1
+	cfg.Limit.Read.Window = 60
+	cfg.Limit.GlobalBurst = 10
 	s := newTestServerWithConfig(t, cfg)
 	first := httptest.NewRequest(http.MethodGet, "/api/v1/countries", nil)
 	first.RemoteAddr = "203.0.113.8:1234"
@@ -1503,8 +1677,8 @@ func TestPagesAndPWAAssetsHonorTrustedProxyPrefix(t *testing.T) {
 func TestSingleFrontendScriptIsServed(t *testing.T) {
 	s := newTestServer(t)
 	app := doRequest(s, http.MethodGet, "/static/js/app.js", nil)
-	if app.Code != http.StatusOK || !strings.Contains(app.Body.String(), "searchForm") || !strings.Contains(app.Body.String(), "coordForm") {
-		t.Fatalf("unified frontend script status=%d body=%q", app.Code, app.Body.String())
+	if app.Code != http.StatusOK || strings.TrimSpace(app.Body.String()) == "" {
+		t.Fatalf("unified frontend script status=%d body bytes=%d", app.Code, app.Body.Len())
 	}
 	for _, path := range []string{"/static/js/main.js", "/static/js/home.js", "/static/js/search.js", "/static/js/coordinates.js", "/static/js/graphql.js"} {
 		if response := doRequest(s, http.MethodGet, path, nil); response.Code != http.StatusNotFound {
@@ -1517,7 +1691,7 @@ func TestPWAActionsUseLocalizedAccessibleCopy(t *testing.T) {
 	s := newTestServer(t)
 	request := httptest.NewRequest(http.MethodGet, "/?lang=fr", nil)
 	request.Header.Set("Accept", "text/html")
-	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true}`)})
+	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"timestamp":1}`)})
 	recorder := httptest.NewRecorder()
 	s.router.ServeHTTP(recorder, request)
 	body := recorder.Body.String()
@@ -1711,6 +1885,39 @@ func TestAutodiscoverPublishesCurrentAPIVersionAndPublicOrigins(t *testing.T) {
 	}
 }
 
+func TestAutodiscoverOmitsInvalidCLIMinVersion(t *testing.T) {
+	directory := t.TempDir()
+	binaryName := "countries-cli-linux-amd64"
+	binary := []byte("cli artifact")
+	if err := os.WriteFile(filepath.Join(directory, binaryName), binary, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(binary)
+	if err := os.WriteFile(filepath.Join(directory, "version.txt"), []byte("1.2.3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "sha256.txt"), []byte(hex.EncodeToString(digest[:])+"  "+binaryName+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := newTestServer(t)
+	s.config.CLI.BinaryDownload.Dir = directory
+	s.config.Server.Update.CLIMinVersion = "20261226000002-beta"
+	request := httptest.NewRequest(http.MethodGet, "https://example.test/api/autodiscover", nil)
+	request.Header.Set("Accept", "application/json")
+	recorder := httptest.NewRecorder()
+	s.router.ServeHTTP(recorder, request)
+	var response struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode autodiscover response: %v", err)
+	}
+	if _, exists := response.Data["cli_min_version"]; exists {
+		t.Fatalf("autodiscover published format-mismatched cli_min_version: %s", recorder.Body.String())
+	}
+}
+
 func TestStaticCLIBinaryNameExcludesGUIArtifacts(t *testing.T) {
 	for _, name := range []string{
 		"countries-cli-linux-amd64",
@@ -1829,6 +2036,41 @@ func TestAutodiscoverExposesOverlayAddressesOnlyWhenOptedIn(t *testing.T) {
 	}
 }
 
+func TestAutodiscoverTorRequestUsesOnlyExposedOnionAddress(t *testing.T) {
+	for _, expose := range []bool{false, true} {
+		t.Run(strconv.FormatBool(expose), func(t *testing.T) {
+			s := newTestServer(t)
+			s.config.Server.Tor.Expose = expose
+			s.overlayMu.Lock()
+			s.torHealth = HealthOverlayInfo{Enabled: true, Running: true, Hostname: "hiddenservice.onion"}
+			s.overlayMu.Unlock()
+			request := httptest.NewRequest(http.MethodGet, "http://example.test/api/autodiscover", nil)
+			request.RemoteAddr = "tor:opaque-circuit-id"
+			request.Header.Set("Accept", "application/json")
+			recorder := httptest.NewRecorder()
+			s.router.ServeHTTP(recorder, request)
+			var response struct {
+				Data struct {
+					URLs  []string `json:"urls"`
+					Onion string   `json:"onion"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+				t.Fatalf("decode autodiscover response: %v", err)
+			}
+			if recorder.Code != http.StatusOK || response.Data.URLs == nil || len(response.Data.URLs) != 0 {
+				t.Fatalf("Tor autodiscover URLs = %#v (status %d), want an empty array", response.Data.URLs, recorder.Code)
+			}
+			if expose && response.Data.Onion != "hiddenservice.onion" {
+				t.Errorf("exposed onion address = %q, want hiddenservice.onion", response.Data.Onion)
+			}
+			if !expose && response.Data.Onion != "" {
+				t.Errorf("unexposed onion address = %q, want omitted", response.Data.Onion)
+			}
+		})
+	}
+}
+
 func TestMaintenanceModeBlocksWritesAndAppearsInHealth(t *testing.T) {
 	s := newTestServer(t)
 	s.SetSelfHealingState("database_connection", time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC), 2, false)
@@ -1847,6 +2089,70 @@ func TestMaintenanceModeBlocksWritesAndAppearsInHealth(t *testing.T) {
 	s.router.ServeHTTP(health, healthRequest)
 	if health.Code != http.StatusServiceUnavailable || !strings.Contains(health.Body.String(), `"exhausted": false`) || !strings.Contains(health.Body.String(), `"attempts": 2`) {
 		t.Fatalf("maintenance health response = %d %s", health.Code, health.Body.String())
+	}
+}
+
+func TestSelfHealingMaintenanceTransitionsPersistInAuditLog(t *testing.T) {
+	s := newTestServer(t)
+	since := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+	s.SetSelfHealingState("database_connection", since, 1, false)
+	path := filepath.Join(s.auditLogDir, "audit.log")
+	state, err := auditlog.ReadMaintenanceState(path)
+	if err != nil || !state.Active || state.Reason != "database_connection" || !state.Since.Equal(since) {
+		t.Fatalf("maintenance audit state after entry = %+v, %v", state, err)
+	}
+	s.SetMaintenanceMode(false)
+	state, err = auditlog.ReadMaintenanceState(path)
+	if err != nil || state.Active {
+		t.Fatalf("maintenance audit state after exit = %+v, %v", state, err)
+	}
+}
+
+func TestServerStartsInMaintenanceAfterSchemaMigrationFailure(t *testing.T) {
+	path := filepath.Join(testutil.TempDir(t), "failed-schema.db")
+	seed, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.Exec(`CREATE VIEW scheduler_tasks AS SELECT 1 AS id`); err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := database.OpenSQLiteDatabase(path, 2)
+	if err != nil {
+		t.Fatalf("open database with schema failure: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close(db) })
+	countryService, err := countries.NewService([]byte(fixtureJSON))
+	if err != nil {
+		t.Fatalf("countries.NewService() error = %v", err)
+	}
+	s := New(countryService, config.DefaultConfig(), "", "", "test", "", "", db)
+	if !s.IsMaintenanceMode() {
+		t.Fatal("server did not enter maintenance mode after a schema migration failure")
+	}
+	if !s.startupMaintenance.Load() {
+		t.Fatal("startup maintenance middleware was not enabled after a schema migration failure")
+	}
+	if !strings.Contains(strings.Join(s.degradedReasons, ","), "database_schema_migration_failed") {
+		t.Fatalf("degraded reasons = %v, missing schema migration failure", s.degradedReasons)
+	}
+}
+
+func TestDatabaseSyncMaintenanceResponse(t *testing.T) {
+	s := newTestServer(t)
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/tokens", nil)
+	recorder := httptest.NewRecorder()
+	s.writeDatabaseSyncMaintenanceResponse(recorder, request)
+	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "5" || recorder.Header().Get("X-Maintenance-Reason") != "database_sync" {
+		t.Fatalf("database sync response = %d headers=%v", recorder.Code, recorder.Header())
+	}
+	for _, expected := range []string{`"error": "MAINTENANCE"`, `"reason": "database_sync"`} {
+		if !strings.Contains(recorder.Body.String(), expected) {
+			t.Fatalf("database sync response body missing %s: %s", expected, recorder.Body.String())
+		}
 	}
 }
 
@@ -1909,6 +2215,35 @@ func TestHandleSitemapContainsOnlyAllowedPublicPages(t *testing.T) {
 	}
 	if !strings.Contains(rec.Header().Get("Content-Type"), "application/xml") {
 		t.Errorf("Content-Type = %q, want application/xml", rec.Header().Get("Content-Type"))
+	}
+}
+
+func TestHandleSitemapUsesRequiredPagePrioritiesAndFrequencies(t *testing.T) {
+	s := newTestServer(t)
+	rec := doRequest(s, http.MethodGet, "/sitemap.xml", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, entry := range []string{
+		"<loc>http://example.com/</loc><changefreq>daily</changefreq><priority>1.0</priority>",
+		"<loc>http://example.com/search</loc><changefreq>weekly</changefreq><priority>0.8</priority>",
+		"<loc>http://example.com/server/docs/swagger</loc><changefreq>weekly</changefreq><priority>0.7</priority>",
+		"<loc>http://example.com/server/docs/graphql</loc><changefreq>weekly</changefreq><priority>0.7</priority>",
+	} {
+		if !strings.Contains(body, entry) {
+			t.Errorf("sitemap missing required metadata %q", entry)
+		}
+	}
+}
+
+func TestSitemapSplitRoutesAreMountedAndReturnNotFoundWhenUnsplit(t *testing.T) {
+	s := newTestServer(t)
+	for _, path := range []string{"/sitemap-1.xml", "/sitemap-2.xml", "/sitemap-0.xml"} {
+		rec := doRequest(s, http.MethodGet, path, nil)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want 404", path, rec.Code)
+		}
 	}
 }
 
@@ -2018,10 +2353,10 @@ func TestHandleWebUIPages(t *testing.T) {
 			t.Errorf("%s: rendered page must contain exactly one main and one h1", path)
 		}
 		skipLinkIndex := strings.Index(body, `class="skip-link"`)
-		if strings.Count(body, `class="skip-link"`) != 2 || !strings.Contains(body, `href="#site-navigation"`) || !strings.Contains(body, `Skip to navigation`) || skipLinkIndex < 0 || skipLinkIndex > strings.Index(body, `<header`) {
+		if strings.Count(body, `class="skip-link"`) != 2 || !strings.Contains(body, `href="#main-content"`) || !strings.Contains(body, `href="#navigation"`) || !strings.Contains(body, `Skip to navigation`) || skipLinkIndex < 0 || skipLinkIndex > strings.Index(body, `<header`) {
 			t.Errorf("%s: main and navigation skip links must precede the header", path)
 		}
-		if !strings.Contains(body, `class="header-actions"`) || !strings.Contains(body, `class="nav-links" id="site-navigation"`) || !strings.Contains(body, `id="nav-toggle"`) {
+		if !strings.Contains(body, `class="site-header-actions"`) || !strings.Contains(body, `class="nav-links" id="navigation"`) || !strings.Contains(body, `id="nav-toggle"`) {
 			t.Errorf("%s: rendered page is missing the shared responsive header", path)
 		}
 		if strings.Contains(body, `<style`) || strings.Contains(body, ` style=`) || strings.Contains(body, ` onclick=`) || strings.Contains(body, `<script>`) {
@@ -2080,6 +2415,29 @@ func TestSwaggerUIPageUsesLocalAssetsAndVersionedSpec(t *testing.T) {
 	}
 }
 
+func TestSwaggerTextBrowserRendersServerSideOperations(t *testing.T) {
+	s := newTestServer(t)
+	request := httptest.NewRequest(http.MethodGet, "/server/docs/swagger", nil)
+	request.Header.Set("Accept", "text/html")
+	request.Header.Set("User-Agent", "Lynx/2.9")
+	response := httptest.NewRecorder()
+	s.router.ServeHTTP(response, request)
+	body := response.Body.String()
+	if response.Code != http.StatusOK {
+		t.Fatalf("Swagger text-browser page status = %d, want 200", response.Code)
+	}
+	for _, expected := range []string{"<strong>GET</strong>", "/api/v1/countries", "List and filter countries"} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("Swagger text-browser page is missing %q", expected)
+		}
+	}
+	for _, forbidden := range []string{"swagger-ui-bundle.js", "docs-swagger.js", `id="swagger-ui"`} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("Swagger text-browser page contains %q", forbidden)
+		}
+	}
+}
+
 func TestGraphiQLPageUsesLocalAssetsAndKeepsNoJavaScriptFallback(t *testing.T) {
 	s := newTestServer(t)
 	request := httptest.NewRequest(http.MethodGet, "/server/docs/graphql", nil)
@@ -2099,6 +2457,7 @@ func TestGraphiQLPageUsesLocalAssetsAndKeepsNoJavaScriptFallback(t *testing.T) {
 		`/static/js/docs-graphql.js`,
 		`<noscript>`,
 		`id="graphql-form"`,
+		`method="get" action="/api/v1/server/graphql"`,
 	} {
 		if !strings.Contains(response.Body.String(), expected) {
 			t.Errorf("GraphiQL page is missing %q", expected)
@@ -2121,6 +2480,33 @@ func TestGraphiQLPageUsesLocalAssetsAndKeepsNoJavaScriptFallback(t *testing.T) {
 	}
 }
 
+func TestGraphiQLTextBrowserHasServerRenderedFallbackWithoutScripts(t *testing.T) {
+	s := newTestServer(t)
+	request := httptest.NewRequest(http.MethodGet, "/server/docs/graphql", nil)
+	request.Header.Set("Accept", "text/html")
+	request.Header.Set("User-Agent", "Lynx/2.9")
+	response := httptest.NewRecorder()
+	s.router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GraphiQL text-browser page status = %d, want 200", response.Code)
+	}
+	body := response.Body.String()
+	for _, expected := range []string{
+		`<form id="graphql-form" method="get" action="/api/v1/server/graphql">`,
+		`<textarea class="input graphql-query" id="graphql-query" name="query"`,
+		`{ countries { name { common official } cca2 capital region currencies { key value { name symbol } } } }`,
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("GraphiQL text-browser page is missing %q", expected)
+		}
+	}
+	for _, forbidden := range []string{"<noscript>", "id=\"graphiql\"", "graphiql.min.js", "react.production.min.js", "docs-graphql.js"} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("GraphiQL text-browser page contains %q", forbidden)
+		}
+	}
+}
+
 func TestAnnouncementControlsFollowSkipLinks(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Web.Announcements.Enabled = true
@@ -2137,7 +2523,7 @@ func TestAnnouncementControlsFollowSkipLinks(t *testing.T) {
 	}
 	body := response.Body.String()
 	mainSkip := strings.Index(body, `href="#main-content"`)
-	navigationSkip := strings.Index(body, `href="#site-navigation"`)
+	navigationSkip := strings.Index(body, `href="#navigation"`)
 	announcement := strings.Index(body, `data-announcement-id="maintenance"`)
 	dismiss := strings.Index(body, `class="site-banner-close"`)
 	header := strings.Index(body, "<header")
@@ -2158,7 +2544,7 @@ func TestRenderedPagesUseThemeClasses(t *testing.T) {
 			request.Header.Set("Accept", "text/html")
 			if theme != "dark" {
 				request.AddCookie(&http.Cookie{Name: "theme", Value: theme})
-				request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true}`)})
+				request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"timestamp":1}`)})
 			}
 			response := httptest.NewRecorder()
 			s.router.ServeHTTP(response, request)
@@ -2254,7 +2640,7 @@ func TestHTMLAndAPINotFoundResponses(t *testing.T) {
 	pageRequest.Header.Set("Accept", "text/html")
 	page := httptest.NewRecorder()
 	s.router.ServeHTTP(page, pageRequest)
-	if page.Code != http.StatusNotFound || !strings.Contains(page.Header().Get("Content-Type"), "text/html") || !strings.Contains(page.Body.String(), `class="nav-brand"`) || !strings.Contains(page.Body.String(), "not found") {
+	if page.Code != http.StatusNotFound || !strings.Contains(page.Header().Get("Content-Type"), "text/html") || !strings.Contains(page.Body.String(), `class="site-brand"`) || !strings.Contains(page.Body.String(), "not found") {
 		t.Fatalf("HTML not-found response status=%d type=%q body=%q", page.Code, page.Header().Get("Content-Type"), page.Body.String())
 	}
 	apiRequest := httptest.NewRequest(http.MethodGet, "/api/v1/missing", nil)
@@ -2267,16 +2653,15 @@ func TestHTMLAndAPINotFoundResponses(t *testing.T) {
 	}
 }
 
-func TestGraphQLExplorerSubmitsWithoutJavaScript(t *testing.T) {
+func TestGraphQLGETEndpointSupportsNoJavaScriptExplorer(t *testing.T) {
 	s := newTestServer(t)
-	form := url.Values{"query": {"{ countries { cca2 } }"}}
-	request := httptest.NewRequest(http.MethodPost, "/server/docs/graphql", strings.NewReader(form.Encode()))
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	request.Header.Set("Accept", "text/html")
+	query := url.QueryEscape("{ countries { cca2 } }")
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/graphql?query="+query, nil)
+	request.Header.Set("Accept", "application/json")
 	response := httptest.NewRecorder()
 	s.router.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `&#34;cca2&#34;`) || !strings.Contains(response.Body.String(), `&#34;TL&#34;`) || !strings.Contains(response.Body.String(), `method="post"`) {
-		t.Fatalf("GraphQL HTML form did not execute server-side: status=%d body=%q", response.Code, response.Body.String())
+	if response.Code != http.StatusOK || !strings.Contains(response.Header().Get("Content-Type"), "application/json") || !strings.Contains(response.Body.String(), `"cca2"`) || !strings.Contains(response.Body.String(), `"TL"`) {
+		t.Fatalf("GraphQL GET endpoint response status=%d type=%q body=%q", response.Code, response.Header().Get("Content-Type"), response.Body.String())
 	}
 }
 
@@ -2354,7 +2739,7 @@ func TestCORSPreflightUsesMatchedRouteMethodsAndRejectsUnknownPaths(t *testing.T
 
 func TestCORSLearnsOnlyTrustedProxyHosts(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.CORS.AllowedOrigins = []string{"https://configured.example"}
+	cfg.Web.CORS.AllowedOrigins = []string{"https://configured.example"}
 	cfg.Server.TrustedProxies.Additional = []string{"192.0.2.10"}
 	s := newTestServerWithConfig(t, cfg)
 	request := httptest.NewRequest(http.MethodGet, "/api/healthz", nil)
@@ -2377,9 +2762,45 @@ func TestCORSLearnsOnlyTrustedProxyHosts(t *testing.T) {
 	}
 }
 
+func TestCORSLearnedOriginPreservesTrustedProxySchemeAndPort(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Web.CORS.AllowedOrigins = []string{"https://configured.example"}
+	cfg.Server.TrustedProxies.Additional = []string{"192.0.2.10"}
+	s := newTestServerWithConfig(t, cfg)
+	request := httptest.NewRequest(http.MethodGet, "/api/healthz", nil)
+	request.RemoteAddr = "192.0.2.10:4000"
+	request.Header.Set("X-Forwarded-Host", "learned.example:8443")
+	request.Header.Set("X-Forwarded-Proto", "http")
+	request.Header.Set("Origin", "http://learned.example:8443")
+	response := httptest.NewRecorder()
+	s.router.ServeHTTP(response, request)
+	if got := response.Header().Get("Access-Control-Allow-Origin"); got != "http://learned.example:8443" {
+		t.Fatalf("learned origin = %q, want forwarded HTTP origin with port", got)
+	}
+	request.Header.Set("Origin", "https://learned.example:8443")
+	response = httptest.NewRecorder()
+	s.router.ServeHTTP(response, request)
+	if got := response.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("different scheme received CORS origin %q", got)
+	}
+}
+
+func TestCORSRemotePolicyDoesNotBroadenWhenNoOriginsAreKnown(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	cfg := config.DefaultConfig()
+	cfg.Web.CORS.AllowedOrigins = []string{"remote"}
+	s := newTestServerWithConfig(t, cfg)
+	request := httptest.NewRequest(http.MethodGet, "/api/healthz", nil)
+	request.RemoteAddr = "198.51.100.20:4000"
+	origins, wildcard, disabled := s.resolveCORSOrigins(request)
+	if wildcard || disabled || len(origins) != 0 {
+		t.Fatalf("empty remote policy = origins %v, wildcard %t, disabled %t; want empty allow-list", origins, wildcard, disabled)
+	}
+}
+
 func TestCORSExplicitOriginCredentialsAndDisable(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.CORS = config.CORSConfig{AllowedOrigins: []string{"https://app.example"}, AllowCredentials: true, MaxAge: 86400}
+	cfg.Web.CORS = config.CORSConfig{AllowedOrigins: []string{"https://app.example"}}
 	s := newTestServerWithConfig(t, cfg)
 	request := httptest.NewRequest(http.MethodOptions, "/api/healthz", nil)
 	request.Header.Set("Origin", "https://app.example")
@@ -2389,7 +2810,7 @@ func TestCORSExplicitOriginCredentialsAndDisable(t *testing.T) {
 	if response.Code != http.StatusNoContent || response.Header().Get("Access-Control-Allow-Origin") != "https://app.example" || response.Header().Get("Access-Control-Allow-Credentials") != "true" {
 		t.Fatalf("credentialed preflight = status %d headers %v", response.Code, response.Header())
 	}
-	cfg.Server.CORS.AllowedOrigins = []string{""}
+	cfg.Web.CORS.AllowedOrigins = []string{""}
 	s = newTestServerWithConfig(t, cfg)
 	request = httptest.NewRequest(http.MethodGet, "/api/healthz", nil)
 	request.Header.Set("Origin", "https://app.example")

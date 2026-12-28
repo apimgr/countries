@@ -30,3 +30,14 @@ func (env *DisplayEnv) detectPlatformDisplay() {
 	}
 	env.DisplayType = "none"
 }
+
+func platformSupportsUTF8() bool {
+	for _, name := range []string{"LC_ALL", "LC_CTYPE", "LANG"} {
+		value := strings.ToUpper(strings.TrimSpace(os.Getenv(name)))
+		if value == "" {
+			continue
+		}
+		return strings.Contains(value, "UTF-8") || strings.Contains(value, "UTF8")
+	}
+	return false
+}

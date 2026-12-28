@@ -1,4 +1,4 @@
-name: countries
+name: ${TEST_RUN_NAME:?set by the test script}
 
 x-logging: &default-logging
   options:
@@ -10,7 +10,7 @@ services:
   countries:
     image: ghcr.io/apimgr/countries:devel
     pull_policy: always
-    container_name: countries-app
+    container_name: ${TEST_RUN_NAME:?}-app
     hostname: countries
     restart: "no"
     logging: *default-logging
@@ -25,7 +25,7 @@ services:
       - ./volumes/config:/config:z
       - ./volumes/data:/data:z
     ports:
-      - "172.17.0.1:64581:80"
+      - "172.17.0.1:${TEST_HOST_PORT:?set by the test script}:80"
     healthcheck:
       test: ["CMD", "/usr/local/bin/countries", "--port", "80", "--status"]
       interval: 10s
@@ -41,7 +41,7 @@ services:
   countries-cache:
     image: valkey/valkey:alpine
     pull_policy: always
-    container_name: countries-cache
+    container_name: ${TEST_RUN_NAME:?}-cache
     restart: "no"
     logging: *default-logging
     tmpfs:
@@ -57,5 +57,5 @@ services:
 
 networks:
   countries:
-    name: countries
+    name: ${TEST_RUN_NAME:?set by the test script}
     external: false

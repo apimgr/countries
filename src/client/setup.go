@@ -63,7 +63,7 @@ func runInlineSetup(serverURL string, cfg *cliConfig, configPath string, input i
 	reader := bufio.NewReader(input)
 	if strings.TrimSpace(serverURL) == "" {
 		if _, err := fmt.Fprint(output, clientText(cfg.Lang, "tui.server_url")+": "); err != nil {
-			return err
+			return withClientExitCode(74, err)
 		}
 		value, err := reader.ReadString('\n')
 		if err != nil && len(value) == 0 {
@@ -76,7 +76,7 @@ func runInlineSetup(serverURL string, cfg *cliConfig, configPath string, input i
 		return err
 	}
 	if _, err := fmt.Fprint(output, clientText(cfg.Lang, "gui.optional_token")+": "); err != nil {
-		return err
+		return withClientExitCode(74, err)
 	}
 	inputFile, ok := input.(*os.File)
 	if !ok {
@@ -84,7 +84,7 @@ func runInlineSetup(serverURL string, cfg *cliConfig, configPath string, input i
 	}
 	secret, err := term.ReadPassword(int(inputFile.Fd()))
 	if _, writeErr := fmt.Fprintln(output); writeErr != nil {
-		return writeErr
+		return withClientExitCode(74, writeErr)
 	}
 	if err != nil {
 		return err
@@ -107,7 +107,7 @@ func runInlineSetup(serverURL string, cfg *cliConfig, configPath string, input i
 	}
 	cfg.Server.Primary, cfg.Server.Token, cfg.Auth.Token = server, token, token
 	if _, err := fmt.Fprintln(output, clientTextFormat(cfg.Lang, "gui.connected", map[string]string{"server": clientSetupInfoText(info)})); err != nil {
-		return err
+		return withClientExitCode(74, err)
 	}
 	return nil
 }
@@ -194,7 +194,7 @@ func validateClientSetup(serverURL, token, lang string) (clientSetupInfo, error)
 
 func askInlineYesNo(reader *bufio.Reader, output io.Writer, prompt string, defaultYes bool) (bool, error) {
 	if _, err := fmt.Fprint(output, prompt); err != nil {
-		return false, err
+		return false, withClientExitCode(74, err)
 	}
 	value, err := reader.ReadString('\n')
 	if err != nil && len(value) == 0 {

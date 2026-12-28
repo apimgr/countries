@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -22,9 +23,20 @@ import (
 	"github.com/apimgr/countries/src/paths"
 )
 
-var i2pBase64 = base64.NewEncoding("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-~")
+const i2pBootstrapTimeout = 300 * time.Second
 
-func (m *Manager) startI2P(ctx context.Context) {
+var i2pBase64 = base64.NewEncoding("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-~")
+var errI2PSAMStartupTimeout = errors.New("i2pd SAM port startup timeout")
+
+type i2pStartResult uint8
+
+const (
+	i2pStartFailed i2pStartResult = iota
+	i2pStartSAMTimeout
+	i2pStartWasRunning
+)
+
+func (m *Manager) startI2P(ctx context.Context) i2pStartResult {
 	cfg := m.opts.Config.Server.I2P
 	binaryPath := resolveBinary(cfg.Binary, "i2pd", []string{"/usr/bin/i2pd", "/usr/sbin/i2pd", "/usr/local/bin/i2pd", "/opt/homebrew/bin/i2pd"})
 	provider, samAddress := "sam", cfg.SAMAddress
@@ -33,16 +45,16 @@ func (m *Manager) startI2P(ctx context.Context) {
 	} else if !samReachable(ctx, samAddress) {
 		log.Print("I2P enabled but no i2pd binary or SAM provider is available")
 		m.setI2P(I2PStatus{Status: "disabled", State: "no_provider", Provider: "none"})
-		return
+		return i2pStartFailed
 	}
 	configRoot, dataRoot := filepath.Join(m.opts.ConfigDir, "i2p"), filepath.Join(m.opts.DataDir, "i2p")
 	if err := paths.EnsurePrivateTree(configRoot); err != nil {
 		m.failI2P(provider, "secure config directory", err)
-		return
+		return i2pStartFailed
 	}
 	if err := paths.EnsurePrivateTree(filepath.Join(dataRoot, "site")); err != nil {
 		m.failI2P(provider, "secure data directory", err)
-		return
+		return i2pStartFailed
 	}
 	if provider == "i2pd" {
 		certsDir, certsErr := firstI2PCertificateDir([]string{
@@ -52,19 +64,22 @@ func (m *Manager) startI2P(ctx context.Context) {
 		})
 		if certsErr != nil {
 			m.failI2P(provider, "reseed certificates", certsErr)
-			return
+			return i2pStartFailed
 		}
 		var err error
 		samAddress, err = m.startI2PD(ctx, binaryPath, configRoot, dataRoot, certsDir)
 		if err != nil {
 			m.failI2P(provider, "start i2pd", err)
-			return
+			if errors.Is(err, errI2PSAMStartupTimeout) {
+				return i2pStartSAMTimeout
+			}
+			return i2pStartFailed
 		}
 	}
 	backend, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		m.failI2P(provider, "backend listener", err)
-		return
+		return i2pStartFailed
 	}
 	m.mu.Lock()
 	m.i2pBackend = backend
@@ -83,7 +98,7 @@ func (m *Manager) startI2P(ctx context.Context) {
 	if err != nil {
 		_ = backendServer.Close()
 		m.failI2P(provider, "SAM control", err)
-		return
+		return i2pStartFailed
 	}
 	m.mu.Lock()
 	m.i2pControl = controlConn
@@ -94,13 +109,10 @@ func (m *Manager) startI2P(ctx context.Context) {
 		_ = controlConn.Close()
 		_ = backendServer.Close()
 		m.failI2P(provider, "destination key", err)
-		return
+		return i2pStartFailed
 	}
 	sessionID := fmt.Sprintf("countries-%d-%d", os.Getpid(), time.Now().UnixNano())
-	buildTimeout := time.Duration(cfg.BootstrapTimeout) * time.Second
-	if buildTimeout < 30*time.Second || buildTimeout > 600*time.Second {
-		buildTimeout = 300 * time.Second
-	}
+	buildTimeout := i2pBootstrapTimeout
 	m.setI2P(I2PStatus{Enabled: true, Status: "starting", State: "building", Provider: provider})
 	options := fmt.Sprintf("i2cp.leaseSetEncType=4 inbound.length=%d outbound.length=%d inbound.quantity=%d outbound.quantity=%d", cfg.InboundLength, cfg.OutboundLength, cfg.InboundQuantity, cfg.OutboundQuantity)
 	if err = ensureSAMReply(controlConn, controlReader, buildTimeout, "SESSION CREATE STYLE=STREAM ID=%s DESTINATION=%s %s", sessionID, priv, options); err != nil {
@@ -113,7 +125,7 @@ func (m *Manager) startI2P(ctx context.Context) {
 		_ = controlConn.Close()
 		_ = backendServer.Close()
 		m.failI2P(provider, "SAM session", err)
-		return
+		return i2pStartFailed
 	}
 	forwardConn, forwardReader, err := samDial(ctx, samAddress)
 	if err == nil {
@@ -129,7 +141,7 @@ func (m *Manager) startI2P(ctx context.Context) {
 		_ = controlConn.Close()
 		_ = backendServer.Close()
 		m.failI2P(provider, "SAM forward", err)
-		return
+		return i2pStartFailed
 	}
 	hostname, err := i2pHostname(priv)
 	if err != nil {
@@ -137,7 +149,14 @@ func (m *Manager) startI2P(ctx context.Context) {
 		_ = controlConn.Close()
 		_ = backendServer.Close()
 		m.failI2P(provider, "destination address", err)
-		return
+		return i2pStartFailed
+	}
+	if err := writeI2PPublicHostname(filepath.Join(dataRoot, "site", "hostname"), hostname); err != nil {
+		_ = forwardConn.Close()
+		_ = controlConn.Close()
+		_ = backendServer.Close()
+		m.failI2P(provider, "public hostname", err)
+		return i2pStartFailed
 	}
 	m.setI2P(I2PStatus{Enabled: true, Running: true, Status: "healthy", State: "running", Hostname: hostname, Provider: provider})
 	log.Printf("I2P eepsite started (%s): %s", provider, hostname)
@@ -149,13 +168,13 @@ func (m *Manager) startI2P(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return i2pStartWasRunning
 		case <-closed:
 			m.failI2P(provider, "SAM session", fmt.Errorf("control socket closed"))
-			return
+			return i2pStartWasRunning
 		case <-forwardClosed:
 			m.failI2P(provider, "SAM forward", fmt.Errorf("forward socket closed"))
-			return
+			return i2pStartWasRunning
 		case <-probeTicker.C:
 			if provider == "sam" {
 				if samReachable(ctx, samAddress) {
@@ -166,11 +185,53 @@ func (m *Manager) startI2P(ctx context.Context) {
 				if probeFailures >= 3 {
 					m.failI2P(provider, "SAM liveness", fmt.Errorf("three consecutive probes failed"))
 					_ = controlConn.Close()
-					return
+					return i2pStartWasRunning
 				}
 			}
 		}
 	}
+}
+
+func writeI2PPublicHostname(path, hostname string) (resultErr error) {
+	if !strings.HasSuffix(hostname, ".b32.i2p") || strings.ContainsAny(hostname, "\r\n") {
+		return fmt.Errorf("invalid I2P public hostname")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create I2P site directory: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".hostname-*")
+	if err != nil {
+		return fmt.Errorf("create I2P hostname file: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		if err := os.Remove(tmpName); err != nil && !errors.Is(err, os.ErrNotExist) {
+			resultErr = errors.Join(resultErr, fmt.Errorf("remove temporary I2P hostname file: %w", err))
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("secure temporary I2P hostname file: %w", err)
+	}
+	if _, err := io.WriteString(tmp, hostname+"\n"); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write I2P hostname file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync I2P hostname file: %w", err)
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("set I2P hostname permissions: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close I2P hostname file: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("install I2P hostname file: %w", err)
+	}
+	return nil
 }
 
 func (m *Manager) failI2P(provider, action string, err error) {
@@ -281,7 +342,7 @@ func loadOrCreateI2PKey(conn net.Conn, reader *bufio.Reader, path string, signat
 		}
 	}()
 	if err = tmp.Chmod(0o600); err == nil {
-		_, err = tmp.WriteString(priv + "\n")
+		_, err = tmp.WriteString(priv)
 	}
 	if err == nil {
 		err = tmp.Sync()
@@ -354,6 +415,9 @@ func (m *Manager) startI2PD(ctx context.Context, binaryPath, configRoot, dataRoo
 	if err = os.MkdirAll(tunnelDir, 0o700); err != nil {
 		return "", err
 	}
+	if err = os.MkdirAll(m.opts.LogsDir, 0o700); err != nil {
+		return "", err
+	}
 	logFile, err := os.OpenFile(filepath.Join(m.opts.LogsDir, "i2pd.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return "", err
@@ -372,6 +436,7 @@ func (m *Manager) startI2PD(ctx context.Context, binaryPath, configRoot, dataRoo
 	}
 	if err = os.WriteFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o600); err != nil {
 		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 		_ = logFile.Close()
 		return "", err
 	}
@@ -396,7 +461,7 @@ func (m *Manager) startI2PD(ctx context.Context, binaryPath, configRoot, dataRoo
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
-	return "", fmt.Errorf("i2pd SAM port startup timeout")
+	return "", fmt.Errorf("%w; see %s", errI2PSAMStartupTimeout, filepath.Join(m.opts.LogsDir, "i2pd.log"))
 }
 
 func renderI2PDConfig(samPort int, logPath, certsDir string) string {

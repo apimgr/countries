@@ -51,12 +51,12 @@ func TestOpenCreatesSecureSchema(t *testing.T) {
 		t.Fatalf("existing rate limit rows after reopen = %d, want 1", rateLimitCount)
 	}
 
-	var triggerCount int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'config_version_bump_%'`).Scan(&triggerCount); err != nil {
-		t.Fatalf("count config triggers: %v", err)
+	var configTables int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('config', 'config_meta')`).Scan(&configTables); err != nil {
+		t.Fatalf("count legacy config tables: %v", err)
 	}
-	if triggerCount != 3 {
-		t.Fatalf("config trigger count = %d, want 3", triggerCount)
+	if configTables != 0 {
+		t.Fatalf("fresh schema contains %d legacy config tables, want none", configTables)
 	}
 	var tokenIDType string
 	if err := db.QueryRowContext(ctx, `SELECT type FROM pragma_table_info('api_tokens') WHERE name = 'id'`).Scan(&tokenIDType); err != nil {
@@ -71,6 +71,156 @@ func TestOpenCreatesSecureSchema(t *testing.T) {
 	}
 	if publicIDColumnCount != 0 {
 		t.Fatalf("fresh schema has public_id column count %d, want 0", publicIDColumnCount)
+	}
+}
+
+func TestEnsureSchemaLeavesLegacyConfigurationTablesUntouched(t *testing.T) {
+	db, err := OpenSQLiteDatabase(filepath.Join(testutil.TempDir(t), "legacy.db"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = Close(db) }()
+	if _, err := db.Exec(`CREATE TABLE config (key TEXT PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE config_meta (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO config(key, value) VALUES ('operator.setting', 'preserved')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSchema(context.Background(), db); err != nil {
+		t.Fatalf("EnsureSchema() error = %v", err)
+	}
+	var value string
+	if err := db.QueryRow(`SELECT value FROM config WHERE key = 'operator.setting'`).Scan(&value); err != nil {
+		t.Fatal(err)
+	}
+	if value != "preserved" {
+		t.Fatalf("legacy config value = %q, want preserved", value)
+	}
+}
+
+func TestEnsureSchemaAddsIPBlockColumnsBeforeCreatingItsIndex(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(testutil.TempDir(t), "legacy-ip-blocks.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(`CREATE TABLE ip_blocks (ip TEXT PRIMARY KEY, type TEXT NOT NULL, reason TEXT NOT NULL, blocked_at INTEGER NOT NULL, expires_at INTEGER)`); err != nil {
+		t.Fatalf("create previous IP block table shape: %v", err)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := EnsureSchema(context.Background(), db); err != nil {
+			t.Fatalf("EnsureSchema() attempt %d: %v", attempt+1, err)
+		}
+	}
+	for _, column := range []string{"cidr", "expires_at", "offense_count", "auto_blocked"} {
+		if exists, err := hasColumn(context.Background(), db, "ip_blocks", column); err != nil || !exists {
+			t.Errorf("ip_blocks.%s exists = %t, error = %v; want true", column, exists, err)
+		}
+	}
+	var indexCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_ip_blocks_expiry'`).Scan(&indexCount); err != nil || indexCount != 1 {
+		t.Fatalf("IP block expiry index count = %d, error = %v; want 1", indexCount, err)
+	}
+}
+
+func TestEnsureSchemaAddsAPIAbuseThrottleColumnsIdempotently(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(testutil.TempDir(t), "legacy-rate-limits.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(`CREATE TABLE rate_limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 1, prev_count INTEGER NOT NULL DEFAULT 0, window_start INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)`); err != nil {
+		t.Fatalf("create previous rate-limit table shape: %v", err)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := EnsureSchema(context.Background(), db); err != nil {
+			t.Fatalf("EnsureSchema() attempt %d: %v", attempt+1, err)
+		}
+	}
+	for _, column := range []string{"blocked_until", "alerted_at"} {
+		if exists, err := hasColumn(context.Background(), db, "rate_limits", column); err != nil || !exists {
+			t.Errorf("rate_limits.%s exists = %t, error = %v; want true", column, exists, err)
+		}
+	}
+}
+
+func TestEnsureSchemaMigratesLegacySchedulerColumnsIdempotently(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(testutil.TempDir(t), "legacy-scheduler.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	for _, statement := range []string{
+		`CREATE TABLE scheduler_tasks (task_id TEXT PRIMARY KEY, task_name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, schedule TEXT NOT NULL, last_run INTEGER, next_run INTEGER, last_status TEXT, last_error TEXT, run_count INTEGER NOT NULL DEFAULT 0, fail_count INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE TABLE scheduler_history (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, ran_at INTEGER NOT NULL, status TEXT NOT NULL, error TEXT, duration_ms INTEGER)`,
+		`INSERT INTO scheduler_tasks(task_id, task_name, schedule) VALUES ('backup_daily', 'Daily backup', '@daily')`,
+		`INSERT INTO scheduler_history(id, task_id, ran_at, status) VALUES ('history-a', 'backup_daily', 123, 'success')`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("prepare legacy scheduler schema: %v", err)
+		}
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := EnsureSchema(context.Background(), db); err != nil {
+			t.Fatalf("EnsureSchema() attempt %d: %v", attempt+1, err)
+		}
+	}
+	for table, columns := range map[string][]string{
+		"scheduler_tasks":   {"id", "name", "locked_by", "locked_at"},
+		"scheduler_history": {"task_id", "started_at", "finished_at"},
+	} {
+		for _, column := range columns {
+			if exists, err := hasColumn(context.Background(), db, table, column); err != nil || !exists {
+				t.Errorf("%s.%s exists = %t, error = %v; want true", table, column, exists, err)
+			}
+		}
+	}
+	for table, columns := range map[string][]string{
+		"scheduler_tasks":   {"task_id", "task_name"},
+		"scheduler_history": {"ran_at"},
+	} {
+		for _, column := range columns {
+			if exists, err := hasColumn(context.Background(), db, table, column); err != nil || exists {
+				t.Errorf("legacy %s.%s exists = %t, error = %v; want false", table, column, exists, err)
+			}
+		}
+	}
+	var taskName string
+	if err := db.QueryRow(`SELECT name FROM scheduler_tasks WHERE id = 'backup_daily'`).Scan(&taskName); err != nil || taskName != "Daily backup" {
+		t.Fatalf("renamed scheduler task name = %q, error = %v", taskName, err)
+	}
+	var startedAt int64
+	if err := db.QueryRow(`SELECT started_at FROM scheduler_history WHERE id = 'history-a'`).Scan(&startedAt); err != nil || startedAt != 123 {
+		t.Fatalf("renamed scheduler history started_at = %d, error = %v", startedAt, err)
+	}
+	var historyIDType string
+	if err := db.QueryRow(`SELECT type FROM pragma_table_info('scheduler_history') WHERE name = 'id'`).Scan(&historyIDType); err != nil || !strings.EqualFold(historyIDType, "TEXT") {
+		t.Fatalf("scheduler_history.id type = %q, error = %v; want TEXT", historyIDType, err)
+	}
+}
+
+func TestOpenSQLiteDatabaseKeepsHandleWhenSchemaMigrationFails(t *testing.T) {
+	path := filepath.Join(testutil.TempDir(t), "broken-schema.db")
+	seed, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.Exec(`CREATE VIEW scheduler_tasks AS SELECT 1 AS id`); err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenSQLiteDatabase(path, 2)
+	if err != nil {
+		t.Fatalf("OpenSQLiteDatabase() error = %v; schema failure should leave the server available in maintenance mode", err)
+	}
+	t.Cleanup(func() { _ = Close(db) })
+	if !IsSchemaDegraded(db) || !IsDegraded(db) {
+		t.Fatal("schema migration failure did not mark the database degraded")
 	}
 }
 
@@ -319,7 +469,7 @@ func TestOpenMigratesLegacySecurityReportWindowAndErasesIdentifier(t *testing.T)
 	}
 }
 
-func TestOpenRejectsUnparseableLegacySecurityReportWindow(t *testing.T) {
+func TestOpenKeepsHandleForUnparseableLegacySecurityReportWindow(t *testing.T) {
 	databasePath := filepath.Join(testutil.TempDir(t), "legacy-security-invalid.db")
 	db, err := Open(databasePath)
 	if err != nil {
@@ -334,7 +484,12 @@ func TestOpenRejectsUnparseableLegacySecurityReportWindow(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(databasePath); err == nil || !strings.Contains(err.Error(), "cannot be parsed") {
-		t.Fatalf("Open() malformed legacy database error = %v, want unparseable timestamp error", err)
+	reopened, err := Open(databasePath)
+	if err != nil {
+		t.Fatalf("Open() error after migration failure = %v, want a usable handle in maintenance mode", err)
+	}
+	defer func() { _ = Close(reopened) }()
+	if !IsSchemaDegraded(reopened) {
+		t.Fatal("Open() did not retain the failed migration as degraded schema state")
 	}
 }

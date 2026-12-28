@@ -80,7 +80,7 @@ func TestReadYAMLConfigSourcesOrderFilterAndPermissions(t *testing.T) {
 	}
 }
 
-func TestReadYAMLConfigSourcesSymlinkBoundary(t *testing.T) {
+func TestReadYAMLConfigSourcesReadsSymlinksWithoutChangingTargets(t *testing.T) {
 	directory := testutil.TempDir(t)
 	configPath := filepath.Join(directory, "server.yml")
 	dropInDirectory := filepath.Join(directory, "server.d")
@@ -95,20 +95,45 @@ func TestReadYAMLConfigSourcesSymlinkBoundary(t *testing.T) {
 	if err := os.WriteFile(outsideTarget, []byte("web:\n  title: outside\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	unsafeTarget := filepath.Join(directory, "unsafe.yml")
+	if err := os.WriteFile(unsafeTarget, []byte("web:\n  title: unsafe\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(insideTarget, filepath.Join(dropInDirectory, "10-inside.yml")); err != nil {
 		t.Skipf("symlinks are unavailable: %v", err)
 	}
 	if err := os.Symlink(outsideTarget, filepath.Join(dropInDirectory, "20-outside.yaml")); err != nil {
 		t.Skipf("symlinks are unavailable: %v", err)
 	}
+	if err := os.Symlink(unsafeTarget, filepath.Join(dropInDirectory, "30-unsafe.yml")); err != nil {
+		t.Skipf("symlinks are unavailable: %v", err)
+	}
 
 	sources, issues := readYAMLConfigSources(configPath)
 	insideLink := filepath.Join(dropInDirectory, "10-inside.yml")
-	if len(sources) != 1 || sources[0].Path != insideLink {
-		t.Fatalf("drop-in sources = %+v, want only in-directory symlink %s", sources, insideLink)
+	outsideLink := filepath.Join(dropInDirectory, "20-outside.yaml")
+	unsafeLink := filepath.Join(dropInDirectory, "30-unsafe.yml")
+	if len(sources) != 3 || sources[0].Path != insideLink || sources[1].Path != outsideLink || sources[2].Path != unsafeLink || sources[2].Err == nil {
+		t.Fatalf("drop-in sources = %+v, want readable symlinks %s and %s plus a rejected unsafe target %s", sources, insideLink, outsideLink, unsafeLink)
 	}
-	if len(issues) != 1 || !strings.Contains(issues[0].Error(), "outside server.d") {
-		t.Fatalf("symlink issues = %v, want outside-target rejection", issues)
+	if len(issues) != 0 {
+		t.Fatalf("symlink issues = %v, want no rejected targets", issues)
+	}
+	for _, target := range []string{insideTarget, outsideTarget} {
+		info, err := os.Stat(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("symlink target %s mode = %04o, want 0600", target, info.Mode().Perm())
+		}
+	}
+	unsafeInfo, err := os.Stat(unsafeTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unsafeInfo.Mode().Perm() != 0o644 {
+		t.Errorf("unsafe symlink target mode = %04o, want unchanged 0644", unsafeInfo.Mode().Perm())
 	}
 }
 
@@ -125,6 +150,25 @@ func TestMergeYAMLConfigNodes(t *testing.T) {
 		gotYAML, _ := yaml.Marshal(destination)
 		wantYAML, _ := yaml.Marshal(want)
 		t.Fatalf("merged YAML =\n%s\nwant\n%s", gotYAML, wantYAML)
+	}
+}
+
+func TestNormalizeCanonicalConfigSections(t *testing.T) {
+	canonical := parseYAMLConfigTestNode(t, "server:\n  port: 64510\ndb:\n  driver: postgres\nnotify:\n  email:\n    smtp_host: mail.example.test\n    smtp_port: 587\n    from_email: sender@example.test\nlog:\n  access:\n    type: json\n")
+	normalized := normalizeYAMLConfigSource(canonical)
+	if mappingNodeValueAtPath(normalized, "server.port").Value != "64510" || mappingNodeValueAtPath(normalized, "server.database.driver").Value != "postgres" || mappingNodeValueAtPath(normalized, "server.notifications.email.smtp.host").Value != "mail.example.test" || mappingNodeValueAtPath(normalized, "server.notifications.email.smtp.port").Value != "587" || mappingNodeValueAtPath(normalized, "server.notifications.email.from.email").Value != "sender@example.test" || mappingNodeValueAtPath(normalized, "server.logs.access.type").Value != "json" {
+		t.Fatalf("canonical config did not normalize to runtime shape: %#v", normalized)
+	}
+}
+
+func TestMigrateGeneralServerSectionsToCanonicalLayout(t *testing.T) {
+	legacy := parseYAMLConfigTestNode(t, "server:\n  port: 64511\n  database:\n    driver: postgres\n  notifications:\n    email:\n      smtp:\n        host: mail.example.test\n        port: 587\n      from:\n        email: sender@example.test\n  logs:\n    access:\n      filename: access.log\n      format: json\n")
+	applyLegacyConfigMigrations(legacy)
+	if mappingNodeValueAtPath(legacy, "server.port").Value != "64511" || mappingNodeValueAtPath(legacy, "db.driver").Value != "postgres" || mappingNodeValueAtPath(legacy, "notify.email.smtp_host").Value != "mail.example.test" || mappingNodeValueAtPath(legacy, "notify.email.smtp_port").Value != "587" || mappingNodeValueAtPath(legacy, "notify.email.from_email").Value != "sender@example.test" || mappingNodeValueAtPath(legacy, "log.access.file").Value != "access.log" || mappingNodeValueAtPath(legacy, "log.access.type").Value != "json" {
+		t.Fatalf("legacy sections did not migrate to canonical layout: %#v", legacy)
+	}
+	if mappingNodeValueAtPath(legacy, "server.database") != nil || mappingNodeValueAtPath(legacy, "server.notifications") != nil || mappingNodeValueAtPath(legacy, "server.logs") != nil {
+		t.Fatalf("legacy server sections remain after migration: %#v", legacy)
 	}
 }
 
@@ -155,6 +199,34 @@ func TestReadYAMLConfigSourcesKeepsParseErrorSourceIdentity(t *testing.T) {
 	sources, _ := readYAMLConfigSources(configPath)
 	if len(sources) != 1 || sources[0].Path != configPath || sources[0].Err == nil {
 		t.Fatalf("sources = %+v, want parse failure retaining %s", sources, configPath)
+	}
+}
+
+func TestLoadDropInInvalidScalarFallsBackToLowerSource(t *testing.T) {
+	directory := testutil.TempDir(t)
+	configPath := filepath.Join(directory, "server.yml")
+	base := "server:\n  rate_limit:\n    read:\n      requests: 123\n    write:\n      requests: 12\n"
+	if err := os.WriteFile(configPath, []byte(base), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropInDirectory := filepath.Join(directory, "server.d")
+	if err := os.Mkdir(dropInDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dropIn := filepath.Join(dropInDirectory, "20-read.yml")
+	if err := os.WriteFile(dropIn, []byte("server:\n  rate_limit:\n    read:\n      requests: invalid\n    write:\n      requests: 7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadConfigFromFile(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfigFromFile() error = %v", err)
+	}
+	if got := cfg.Limit.Read.Requests; got != 123 {
+		t.Fatalf("read requests = %d, want lower-layer value 123", got)
+	}
+	if got := cfg.Limit.Write.Requests; got != 7 {
+		t.Fatalf("write requests = %d, want valid higher-layer value 7", got)
 	}
 }
 

@@ -18,16 +18,17 @@ const (
 )
 
 type DisplayEnv struct {
-	Mode         DisplayMode
-	HasDisplay   bool
-	DisplayType  string
-	IsTerminal   bool
-	IsSSH        bool
-	IsMosh       bool
-	IsScreen     bool
-	TerminalType string
-	Cols         int
-	Rows         int
+	Mode           DisplayMode
+	HasDisplay     bool
+	DisplayType    string
+	IsTerminal     bool
+	IsSSH          bool
+	IsMosh         bool
+	IsScreen       bool
+	TerminalType   string
+	UnicodeEnabled bool
+	Cols           int
+	Rows           int
 }
 
 func DetectDisplayEnv() DisplayEnv {
@@ -61,6 +62,11 @@ func (env DisplayEnv) autoDetectDisplayMode() DisplayMode {
 }
 
 func (env DisplayEnv) IsDumbTerminal() bool { return env.TerminalType == "dumb" }
+
+// SupportsUnicode reports whether configured Unicode symbols are safe for this terminal.
+func (env DisplayEnv) SupportsUnicode() bool {
+	return env.UnicodeEnabled && env.IsTerminal && !env.IsDumbTerminal() && platformSupportsUTF8()
+}
 
 func (env DisplayEnv) IsRemoteSession() bool { return env.IsSSH || env.IsMosh }
 

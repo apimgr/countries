@@ -211,7 +211,7 @@ code {
 
 @media print {
   body { background: var(--print-bg); color: var(--print-text); }
-  .header, .nav, .footer, .toast-container, .site-banner, .cookie-banner { display: none; }
+  .site-header, .nav-links, .site-footer, .toast-container, .site-banner, .cookie-banner { display: none; }
   a[href]::after { content: " (" attr(href) ")"; }
 }
 

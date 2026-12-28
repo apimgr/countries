@@ -2,12 +2,15 @@ package server
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/apimgr/countries/src/auditlog"
 	"github.com/apimgr/countries/src/common/i18n"
+	"github.com/apimgr/countries/src/database"
 )
 
 func (s *Server) handlePreferencesPage(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +75,7 @@ func (s *Server) handleSavePreferencesAPI(w http.ResponseWriter, r *http.Request
 				ignored = append(ignored, key)
 				continue
 			}
-			http.SetCookie(w, &http.Cookie{Name: "theme", Value: value, Path: "/", MaxAge: 365 * 24 * 60 * 60, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode})
+			http.SetCookie(w, &http.Cookie{Name: "theme", Value: value, Path: "/", MaxAge: 365 * 24 * 60 * 60, HttpOnly: true, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode})
 			theme = value
 			applied = append(applied, key)
 		case "lang":
@@ -85,7 +88,7 @@ func (s *Server) handleSavePreferencesAPI(w http.ResponseWriter, r *http.Request
 				ignored = append(ignored, key)
 				continue
 			}
-			http.SetCookie(w, &http.Cookie{Name: "lang", Value: value, Path: "/", MaxAge: 365 * 24 * 60 * 60, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode})
+			http.SetCookie(w, &http.Cookie{Name: "lang", Value: value, Path: "/", MaxAge: 365 * 24 * 60 * 60, HttpOnly: true, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode})
 			lang = value
 			applied = append(applied, key)
 		default:
@@ -131,17 +134,20 @@ func readCookieConsent(r *http.Request) storedCookieConsent {
 	if err := json.Unmarshal([]byte(value), &consent); err != nil {
 		return storedCookieConsent{}
 	}
+	if !consent.Essential || consent.Timestamp <= 0 {
+		return storedCookieConsent{}
+	}
 	return consent
 }
 
 func (s *Server) handleSavePreferences(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := r.ParseForm(); err != nil {
-		s.errorResponse(w, r, "Invalid CSRF token", http.StatusForbidden)
+		s.errorResponse(w, r, "CSRF token validation failed", http.StatusForbidden)
 		return
 	}
-	if !validCSRF(r) {
-		s.errorResponse(w, r, "Invalid CSRF token", http.StatusForbidden)
+	if !s.validCSRF(r) {
+		s.errorResponse(w, r, "CSRF token validation failed", http.StatusForbidden)
 		return
 	}
 	if r.FormValue("action") == "reset" {
@@ -156,7 +162,7 @@ func (s *Server) handleSavePreferences(w http.ResponseWriter, r *http.Request) {
 		}
 		secure := strings.HasPrefix(s.reportOrigin(r), "https://")
 		for name := range cookieNames {
-			http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, Secure: secure, SameSite: http.SameSiteLaxMode})
+			http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode})
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Clear-Site-Data", `"storage"`)
@@ -168,16 +174,16 @@ func (s *Server) handleSavePreferences(w http.ResponseWriter, r *http.Request) {
 	if validTheme(theme) && s.preferencesConsentAccepted(r) {
 		http.SetCookie(w, &http.Cookie{
 			Name: "theme", Value: theme, Path: "/", MaxAge: 365 * 24 * 60 * 60,
-			Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode,
+			HttpOnly: true, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode,
 		})
 	}
 	lang := strings.ToLower(strings.TrimSpace(r.FormValue("lang")))
 	if s.preferencesConsentAccepted(r) && lang == "auto" {
-		http.SetCookie(w, &http.Cookie{Name: "lang", Value: "", Path: "/", MaxAge: -1, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode})
+		http.SetCookie(w, &http.Cookie{Name: "lang", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode})
 	} else if s.preferencesConsentAccepted(r) && i18n.IsSupported(lang) {
 		http.SetCookie(w, &http.Cookie{
 			Name: "lang", Value: lang, Path: "/", MaxAge: 365 * 24 * 60 * 60,
-			Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode,
+			HttpOnly: true, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode,
 		})
 	}
 	if r.FormValue("consent_form") == "1" {
@@ -198,6 +204,7 @@ func (s *Server) handleSavePreferences(w http.ResponseWriter, r *http.Request) {
 			"analytics": analyticsConsent, "timestamp": time.Now().Unix(),
 		})
 		http.SetCookie(w, &http.Cookie{Name: "cookie_consent", Value: url.PathEscape(string(consent)), Path: "/", MaxAge: 31536000, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode})
+		s.recordConsentUpdated(r, "cookie_consent", map[string]any{"essential": true, "preferences": preferencesConsent, "analytics": analyticsConsent})
 		if s.config.Server.Privacy.Data.Sold {
 			s.setCCPAOptOut(w, r, r.Form.Has("ccpa_opt_out"))
 		}
@@ -224,8 +231,8 @@ func addConsentRequiredQuery(path string) string {
 
 func (s *Server) handleCCPAOptOut(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1024)
-	if err := r.ParseForm(); err != nil || !validCSRF(r) {
-		s.errorResponse(w, r, "Invalid CSRF token", http.StatusForbidden)
+	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
+		s.errorResponse(w, r, "CSRF token validation failed", http.StatusForbidden)
 		return
 	}
 	if !s.config.Server.Privacy.IsCCPAApplicable() {
@@ -251,12 +258,13 @@ func (s *Server) setCCPAOptOut(w http.ResponseWriter, r *http.Request, optedOut 
 		Name: "ccpa_opt_out", Value: value, Path: "/", MaxAge: maxAge,
 		Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode,
 	})
+	s.recordConsentUpdated(r, "ccpa_opt_out", map[string]any{"opted_out": optedOut})
 }
 
 func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1024)
-	if err := r.ParseForm(); err != nil || !validCSRF(r) {
-		s.errorResponse(w, r, "Invalid CSRF token", http.StatusForbidden)
+	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
+		s.errorResponse(w, r, "CSRF token validation failed", http.StatusForbidden)
 		return
 	}
 	choice := r.FormValue("choice")
@@ -282,6 +290,7 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request) {
 		Name: "cookie_consent", Value: url.PathEscape(string(consent)), Path: "/", MaxAge: 31536000,
 		Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode,
 	})
+	s.recordConsentUpdated(r, "cookie_consent", map[string]any{"essential": true, "preferences": preferencesConsent, "analytics": analyticsConsent})
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, s.preferencesRedirect(r, "/"), http.StatusSeeOther)
 }
@@ -299,10 +308,32 @@ func (s *Server) consentWithdrawn(r *http.Request, preferences, analytics bool) 
 		return false
 	}
 	var previous storedCookieConsent
-	if json.Unmarshal([]byte(value), &previous) != nil {
+	if json.Unmarshal([]byte(value), &previous) != nil || !previous.Essential || previous.Timestamp <= 0 {
 		return false
 	}
 	return previous.Preferences && !preferences || previous.Analytics && !analytics
+}
+
+func (s *Server) recordConsentUpdated(r *http.Request, consentType string, value map[string]any) {
+	if s.auditLogDir == "" {
+		return
+	}
+	details := map[string]any{"consent_type": consentType, "new_value": value, "policy_version": s.config.Server.Privacy.Consent.PolicyVersion}
+	actor := auditlog.Actor{Type: "anonymous"}
+	if r != nil {
+		ip := requestClientIP(r.RemoteAddr)
+		actor.IP = &ip
+		if raw := ownerCookieValue(r); raw != "" && s.db != nil {
+			if identity, err := database.LookupOwnerToken(r.Context(), s.db, raw, time.Now()); err == nil {
+				actor.Type = "owner"
+				actor.ID = identity.OwnerID
+			}
+		}
+	}
+	event := auditlog.Event{Event: "compliance.consent_updated", Category: "compliance", Severity: "info", Actor: actor, Details: details, Result: "success", Source: "web"}
+	if err := auditlog.WriteAndMirror(s.auditLogDir, s.db, event, time.Now().UTC()); err != nil {
+		log.Printf("audit.write_failed: event=%s error=%v", event.Event, err)
+	}
 }
 
 func (s *Server) preferencesRedirect(r *http.Request, fallback string) string {

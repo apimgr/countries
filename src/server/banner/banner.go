@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/apimgr/countries/src/common/i18n"
+	"github.com/apimgr/countries/src/config"
 	"golang.org/x/term"
 )
 
@@ -22,6 +23,8 @@ type ServerBannerInfo struct {
 	SMTPAddress     string
 	SetupToken      string
 	ForceColor      *bool
+	OutputColor     *bool
+	OutputEmoji     *bool
 	Lang            string
 }
 
@@ -31,15 +34,15 @@ func PrintServerStartupBanner(info ServerBannerInfo) {
 	if err != nil || width <= 0 {
 		width = 80
 	}
-	emojis := os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
-	colors := terminalColor(info.ForceColor)
+	emojis := emojiEnabled(info.OutputEmoji)
+	colors := terminalColor(info.ForceColor, info.OutputColor)
 	appMode := info.AppMode
 	started := info.StartupDatetime
 	if started == "" {
 		started = formatStartupTimestamp(time.Now())
 	}
 	if !emojis {
-		printPlain(info.AppName, info.Version, appMode, info.URLs, info.Lang, started, info.OnionAddress, info.I2PAddress, info.SMTPAddress)
+		printPlain(info.AppName, info.Version, appMode, info.URLs, info.Lang, started, info.OnionAddress, info.I2PAddress, info.SMTPAddress, colors)
 		printFirstRunToken(info.SetupToken)
 		return
 	}
@@ -55,13 +58,13 @@ func PrintServerStartupBanner(info ServerBannerInfo) {
 		printMode(appMode, info.Lang, true, colors)
 		fmt.Println("├──────────────────────────────────────────────────────────────┤")
 		printURLs(info.URLs, true)
-		printOptional(info)
+		printOptional(info, emojis)
 		fmt.Printf("│  ✅ Started: %s\n╰──────────────────────────────────────────────────────────────╯\n", started)
 	case width >= 60:
 		fmt.Printf("🚀 %s v%s\n", info.AppName, info.Version)
 		printMode(appMode, info.Lang, true, colors)
 		printURLs(info.URLs, true)
-		printOptional(info)
+		printOptional(info, emojis)
 		fmt.Printf("✅ Started: %s\n", started)
 	case width >= 40:
 		fmt.Printf("%s %s\n%s", info.AppName, info.Version, strings.TrimSuffix(appMode, " [debugging]"))
@@ -82,13 +85,21 @@ func PrintServerStartupBanner(info ServerBannerInfo) {
 	printFirstRunToken(info.SetupToken)
 }
 
-func printPlain(appName, version, appMode string, urls []string, lang, started, onion, i2p, smtp string) {
+func printPlain(appName, version, appMode string, urls []string, lang, started, onion, i2p, smtp string, color bool) {
 	fmt.Printf("%s v%s\n", appName, version)
-	fmt.Printf("%s: %s\n", i18n.Translate(lang, "cli.running_in_mode_label"), appMode)
+	printMode(appMode, lang, false, color)
 	for _, address := range urls {
-		fmt.Printf("%s: %s\n", i18n.Translate(lang, "cli.listening_label"), address)
+		line := fmt.Sprintf("%s: %s", i18n.Translate(lang, "cli.listening_label"), address)
+		if color {
+			line = "\x1b[36m" + line + "\x1b[0m"
+		}
+		fmt.Println(line)
 	}
-	fmt.Printf("%s: %s\n", i18n.Translate(lang, "cli.started_label"), started)
+	line := fmt.Sprintf("%s: %s", i18n.Translate(lang, "cli.started_label"), started)
+	if color {
+		line = "\x1b[32m" + line + "\x1b[0m"
+	}
+	fmt.Println(line)
 	if onion != "" {
 		fmt.Printf("Tor: http://%s\n", onion)
 	}
@@ -154,14 +165,48 @@ func printURLs(urls []string, emoji bool) {
 	}
 }
 
-func terminalColor(forceColor *bool) bool {
+func terminalColor(forceColor, configuredColor *bool) bool {
+	if !term.IsTerminal(int(os.Stdout.Fd())) {
+		return false
+	}
+	if os.Getenv("NO_COLOR") != "" {
+		return false
+	}
 	if forceColor != nil {
 		return *forceColor
 	}
-	if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
+	if os.Getenv("TERM") == "dumb" {
 		return false
 	}
-	return term.IsTerminal(int(os.Stdout.Fd()))
+	if configuredColor != nil {
+		return *configuredColor
+	}
+	if enabled, set := outputEnv("COUNTRIES_OUTPUT_COLOR"); set {
+		return enabled
+	}
+	return true
+}
+
+func emojiEnabled(configuredEmoji *bool) bool {
+	if !term.IsTerminal(int(os.Stdout.Fd())) || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
+		return false
+	}
+	if configuredEmoji != nil {
+		return *configuredEmoji
+	}
+	if enabled, set := outputEnv("COUNTRIES_OUTPUT_EMOJI"); set {
+		return enabled
+	}
+	return true
+}
+
+func outputEnv(name string) (bool, bool) {
+	value, exists := os.LookupEnv(name)
+	if !exists {
+		return false, false
+	}
+	enabled, err := config.ParseBool(value, true)
+	return enabled, err == nil
 }
 
 func hostPort(address string) string {
@@ -193,14 +238,26 @@ func formatStartupTimestamp(timestamp time.Time) string {
 	return timestamp.In(location).Format("January 02, 2006 at 15:04:05 MST")
 }
 
-func printOptional(info ServerBannerInfo) {
+func printOptional(info ServerBannerInfo, emojis bool) {
 	if info.OnionAddress != "" {
-		fmt.Printf("🧅 Tor: http://%s\n", info.OnionAddress)
+		icon := ""
+		if emojis {
+			icon = "🧅 "
+		}
+		fmt.Printf("%sTor: http://%s\n", icon, info.OnionAddress)
 	}
 	if info.I2PAddress != "" {
-		fmt.Printf("🔗 I2P: http://%s\n", info.I2PAddress)
+		icon := ""
+		if emojis {
+			icon = "🔗 "
+		}
+		fmt.Printf("%sI2P: http://%s\n", icon, info.I2PAddress)
 	}
 	if info.SMTPAddress != "" {
-		fmt.Printf("📧 SMTP: %s\n", info.SMTPAddress)
+		icon := ""
+		if emojis {
+			icon = "📧 "
+		}
+		fmt.Printf("%sSMTP: %s\n", icon, info.SMTPAddress)
 	}
 }

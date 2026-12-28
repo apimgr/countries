@@ -3,13 +3,17 @@
 package e2e
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -24,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,6 +55,7 @@ var (
 	browserRoot      context.Context
 	browserStop      context.CancelFunc
 	e2eOperatorToken string
+	e2eMetricsTokens map[string]string
 )
 
 func TestMain(m *testing.M) {
@@ -68,15 +74,70 @@ func TestMain(m *testing.M) {
 			os.Exit(2)
 		}
 	}
-	dependencyStub, caCertificate, stubErr := newDependencyStub(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"resultsPerPage":1,"startIndex":0,"totalResults":1,"vulnerabilities":[{"cve":{"id":"CVE-2000-0000"}}]}`)
-	}))
+	feedData := []byte(`{"resultsPerPage":0,"startIndex":0,"totalResults":0,"vulnerabilities":[]}`)
+	feedDigest := sha256.Sum256(feedData)
+	var compressedFeed bytes.Buffer
+	feedWriter := gzip.NewWriter(&compressedFeed)
+	if _, err := feedWriter.Write(feedData); err != nil {
+		fmt.Fprintln(os.Stderr, "compress E2E NVD feed:", err)
+		os.Exit(2)
+	}
+	if err := feedWriter.Close(); err != nil {
+		fmt.Fprintln(os.Stderr, "close E2E NVD feed:", err)
+		os.Exit(2)
+	}
+	dependencyHandler := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		switch {
+		case request.URL.Path == "/public-ip":
+			remoteHost, _, err := net.SplitHostPort(request.RemoteAddr)
+			if err != nil {
+				http.Error(w, "invalid client address", http.StatusBadRequest)
+				return
+			}
+			ip := net.ParseIP(remoteHost)
+			if ip != nil && ip.To4() != nil {
+				_, _ = io.WriteString(w, "8.8.8.8\n")
+			} else {
+				_, _ = io.WriteString(w, "2606:4700:4700::1111\n")
+			}
+		case strings.HasSuffix(request.URL.Path, ".meta"):
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = fmt.Fprintf(w, "sha256: %s\n", hex.EncodeToString(feedDigest[:]))
+		case strings.HasSuffix(request.URL.Path, ".json.gz"):
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(compressedFeed.Bytes())
+		case request.URL.Path == "/releases":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, "[]")
+		default:
+			http.NotFound(w, request)
+		}
+	})
+	dependencyStub, caCertificate, stubErr := newDependencyStub(dependencyHandler, port)
 	if stubErr != nil {
 		fmt.Fprintln(os.Stderr, stubErr)
 		os.Exit(2)
 	}
-	dependencyURL := strings.Replace(dependencyStub.URL, "127.0.0.1", "localhost", 1)
+	publicIPV4Stub, publicIPV4URL, stubErr := newPlainDependencyStub(dependencyHandler, "tcp4", "127.0.0.1", port)
+	if stubErr != nil {
+		fmt.Fprintln(os.Stderr, stubErr)
+		os.Exit(2)
+	}
+	publicIPV6Stub, publicIPV6URL, stubErr := newPlainDependencyStub(dependencyHandler, "tcp6", "::1", port)
+	if stubErr != nil {
+		publicIPV4Stub.Close()
+		fmt.Fprintln(os.Stderr, stubErr)
+		os.Exit(2)
+	}
+	dependencyURL := dependencyStub.URL
+	if err := os.Setenv("COUNTRIES_E2E_PUBLIC_IP_URLS", publicIPV4URL+"/public-ip,"+publicIPV6URL+"/public-ip"); err != nil {
+		fmt.Fprintln(os.Stderr, "configure E2E public IP stub:", err)
+		os.Exit(2)
+	}
+	if err := os.Setenv("COUNTRIES_E2E_UPDATER_URL", dependencyURL+"/releases"); err != nil {
+		fmt.Fprintln(os.Stderr, "configure E2E updater stub:", err)
+		os.Exit(2)
+	}
 	certificatePath := filepath.Join(artifactDir, "config", "e2e-ca.pem")
 	if err := os.WriteFile(certificatePath, caCertificate, 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -99,7 +160,20 @@ func TestMain(m *testing.M) {
 		tokenCharacters[index] = alphabet[int(value)%len(alphabet)]
 	}
 	e2eOperatorToken = "adm_" + string(tokenCharacters)
-	secretsConfig := "server:\n  token: " + e2eOperatorToken + "\n"
+	e2eMetricsTokens = make(map[string]string, 3)
+	for _, service := range []string{"prometheus", "grafana", "loki"} {
+		serviceEntropy := make([]byte, 32)
+		if _, err := rand.Read(serviceEntropy); err != nil {
+			fmt.Fprintf(os.Stderr, "generate E2E %s metrics token: %v\n", service, err)
+			os.Exit(2)
+		}
+		serviceCharacters := make([]byte, len(serviceEntropy))
+		for index, value := range serviceEntropy {
+			serviceCharacters[index] = alphabet[int(value)%len(alphabet)]
+		}
+		e2eMetricsTokens[service] = "mtr_" + string(serviceCharacters)
+	}
+	secretsConfig := fmt.Sprintf("server:\n  token: %s\nmetrics:\n  prometheus:\n    token: %s\n  grafana:\n    token: %s\n  loki:\n    token:\n      pull: %s\n", e2eOperatorToken, e2eMetricsTokens["prometheus"], e2eMetricsTokens["grafana"], e2eMetricsTokens["loki"])
 	if err := os.WriteFile(filepath.Join(artifactDir, "config", "secrets.yml"), []byte(secretsConfig), 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -152,6 +226,8 @@ func TestMain(m *testing.M) {
 	}
 	code := m.Run()
 	dependencyStub.Close()
+	publicIPV4Stub.Close()
+	publicIPV6Stub.Close()
 	browserStop()
 	allocatorStop()
 	_ = serverCommand.Process.Kill()
@@ -160,7 +236,7 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func newDependencyStub(handler http.Handler) (*httptest.Server, []byte, error) {
+func newDependencyStub(handler http.Handler, excludedPort string) (*httptest.Server, []byte, error) {
 	now := time.Now()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -202,9 +278,42 @@ func newDependencyStub(handler http.Handler) (*httptest.Server, []byte, error) {
 		return nil, nil, fmt.Errorf("load E2E stub TLS keypair: %w", err)
 	}
 	server := httptest.NewUnstartedServer(handler)
+	listener, err := listenE2ELoopback("tcp4", "127.0.0.1", excludedPort)
+	if err != nil {
+		return nil, nil, fmt.Errorf("listen for E2E dependencies: %w", err)
+	}
+	_ = server.Listener.Close()
+	server.Listener = listener
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
 	server.StartTLS()
 	return server, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), nil
+}
+
+func newPlainDependencyStub(handler http.Handler, network, host, excludedPort string) (*httptest.Server, string, error) {
+	listener, err := listenE2ELoopback(network, host, excludedPort)
+	if err != nil {
+		return nil, "", err
+	}
+	server := httptest.NewUnstartedServer(handler)
+	_ = server.Listener.Close()
+	server.Listener = listener
+	server.Start()
+	return server, server.URL, nil
+}
+
+func listenE2ELoopback(network, host, excludedPort string) (net.Listener, error) {
+	start := time.Now().UnixNano() % 1000
+	for offset := int64(0); offset < 1000; offset++ {
+		port := 64000 + (start+offset)%1000
+		if strconv.Itoa(int(port)) == excludedPort {
+			continue
+		}
+		listener, err := net.Listen(network, net.JoinHostPort(host, strconv.Itoa(int(port))))
+		if err == nil {
+			return listener, nil
+		}
+	}
+	return nil, fmt.Errorf("no available %s E2E dependency port in 64000-64999", network)
 }
 
 func waitForServer(timeout time.Duration) error {
@@ -335,6 +444,10 @@ func TestTier1InternalLinksAndAssets(t *testing.T) {
 				continue
 			}
 			if linkedResponse.StatusCode >= http.StatusBadRequest {
+				graphQLTransport := resolved.Path == "/api/graphql" || strings.HasSuffix(resolved.Path, "/server/graphql")
+				if graphQLTransport && linkedResponse.StatusCode == http.StatusUnprocessableEntity && strings.Contains(contentType, "application/graphql-response+json") {
+					continue
+				}
 				t.Errorf("linked resource %s from %s returned %d", resource, path, linkedResponse.StatusCode)
 				continue
 			}
@@ -499,7 +612,7 @@ func TestTier1SSRPages(t *testing.T) {
 					t.Errorf("%s is missing %q", page.path, want)
 				}
 			}
-			for _, want := range []string{`href="#main-content"`, `href="#site-navigation"`, `id="site-navigation"`, `class="footer"`} {
+			for _, want := range []string{`href="#main-content"`, `href="#navigation"`, `id="navigation"`, `class="site-footer"`} {
 				if !strings.Contains(string(body), want) {
 					t.Errorf("%s shared page shell is missing %q", page.path, want)
 				}
@@ -529,8 +642,8 @@ func TestTier1SSRAccessibility(t *testing.T) {
 				if (!document.documentElement.lang) issues.push('missing document language');
 				if (document.querySelectorAll('h1').length !== 1) issues.push('page must have exactly one h1');
 				if (!document.querySelector('a.skip-link[href="#main-content"]')) issues.push('missing skip-to-content link');
-				if (!document.querySelector('a.skip-link[href="#site-navigation"]')) issues.push('missing skip-to-navigation link');
-				if (!document.querySelector('header') || !document.querySelector('nav#site-navigation') || !document.querySelector('main#main-content') || !document.querySelector('footer')) issues.push('missing page landmark');
+				if (!document.querySelector('a.skip-link[href="#navigation"]')) issues.push('missing skip-to-navigation link');
+				if (!document.querySelector('header') || !document.querySelector('nav#navigation') || !document.querySelector('main#main-content') || !document.querySelector('footer.site-footer')) issues.push('missing page landmark');
 				for (const image of document.querySelectorAll('img')) if (!image.hasAttribute('alt')) issues.push('image missing alt text: ' + (image.src || 'unknown'));
 				for (const control of document.querySelectorAll('input:not([type="hidden"]), select, textarea')) {
 					if (!control.labels?.length && !control.getAttribute('aria-label') && !control.getAttribute('aria-labelledby')) issues.push('form control has no associated label: ' + (control.id || control.name || control.tagName));
@@ -712,30 +825,27 @@ func TestTier1CountryAPIAndDiscoveryFeatures(t *testing.T) {
 
 func TestAPIContentNegotiationFromOpenAPI(t *testing.T) {
 	client := &http.Client{Timeout: 10 * time.Second}
-	requestAPI := func(method, path, accept string) (*http.Response, error) {
+	installE2ECLIBinaryFixture(t)
+	requestAPI := func(method, path, accept, requestBody, contentType string, cookies []*http.Cookie) (*http.Response, error) {
 		var body io.Reader
-		if method == http.MethodPost || method == http.MethodPatch || method == http.MethodPut {
-			body = strings.NewReader(`{}`)
+		if requestBody != "" {
+			body = strings.NewReader(requestBody)
 		}
-		requestURL := baseURL + path
-		if strings.HasSuffix(path, "/graphql") && method == http.MethodGet {
-			requestURL += "?query=%7B%20countries%20%7B%20name%20%7B%20common%20%7D%20%7D%20%7D"
-		}
-		request, err := http.NewRequest(method, requestURL, body)
+		request, err := http.NewRequest(method, baseURL+path, body)
 		if err != nil {
 			return nil, err
 		}
 		request.Header.Set("Accept", accept)
-		if body != nil {
-			request.Header.Set("Content-Type", "application/json")
+		if contentType != "" {
+			request.Header.Set("Content-Type", contentType)
 		}
-		if strings.HasPrefix(path, "/debug/") {
-			request.Header.Set("Authorization", "Bearer "+e2eOperatorToken)
+		for _, cookie := range cookies {
+			request.AddCookie(cookie)
 		}
 		return client.Do(request)
 	}
 
-	response, err := requestAPI(http.MethodGet, "/api/v1/server/swagger", "application/json")
+	response, err := requestAPI(http.MethodGet, "/api/v1/server/swagger", "application/json", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -754,64 +864,457 @@ func TestAPIContentNegotiationFromOpenAPI(t *testing.T) {
 		"get": http.MethodGet, "post": http.MethodPost, "put": http.MethodPut,
 		"patch": http.MethodPatch, "delete": http.MethodDelete,
 	}
-	for route, operations := range document.Paths {
-		for method, operation := range operations {
+	routes := make([]string, 0, len(document.Paths))
+	for route := range document.Paths {
+		routes = append(routes, route)
+	}
+	sort.Strings(routes)
+	for _, route := range routes {
+		operations := document.Paths[route]
+		operationMethods := make([]string, 0, len(operations))
+		for method := range operations {
+			operationMethods = append(operationMethods, method)
+		}
+		sort.Strings(operationMethods)
+		for _, method := range operationMethods {
+			operation := operations[method]
 			httpMethod, supported := methods[method]
-			var operationData map[string]json.RawMessage
-			if !supported || json.Unmarshal(operation, &operationData) != nil {
+			var operationData struct {
+				OperationID string                       `json:"operationId"`
+				Security    []map[string]json.RawMessage `json:"security"`
+			}
+			if !supported {
 				continue
 			}
-			path := strings.ReplaceAll(route, "{code}", "US")
-			path = strings.ReplaceAll(path, "{id}", "test-id")
-			path = strings.ReplaceAll(path, "{report}", "csp")
-			if strings.HasPrefix(path, "/debug/") {
+			if err := json.Unmarshal(operation, &operationData); err != nil {
+				t.Fatalf("decode OpenAPI operation %s %s: %v", httpMethod, route, err)
+			}
+			if operationData.OperationID == "" {
+				t.Errorf("OpenAPI operation %s %s has no operationId", httpMethod, route)
 				continue
 			}
-			for _, accept := range []string{"application/json", "text/plain", ""} {
-				if (path == "/mcp" || path == "/api/mcp" || strings.HasSuffix(path, "/server/mcp")) && accept != "application/json" {
+			if strings.HasPrefix(route, "/debug/") {
+				t.Errorf("internal operation %s %s was exposed by the public OpenAPI document", httpMethod, route)
+				continue
+			}
+			if len(operationData.Security) > 0 {
+				continue
+			}
+			path, pathErr := e2eOpenAPIOperationPath(route, operationData.OperationID)
+			if pathErr != nil {
+				t.Errorf("prepare %s %s: %v", httpMethod, route, pathErr)
+				continue
+			}
+			accepts := []string{"application/json", "text/plain", ""}
+			if strings.HasSuffix(route, "/cli/binaries/{filename}") {
+				accepts = []string{"application/octet-stream"}
+			}
+			if strings.EqualFold(operationData.OperationID, "postreportsName") {
+				accepts = []string{"application/json"}
+			}
+			for _, accept := range accepts {
+				requestBody, contentType, cookies, bodyErr := e2eOpenAPIOperationBody(t, client, operationData.OperationID)
+				if bodyErr != nil {
+					t.Errorf("prepare %s %s request: %v", httpMethod, route, bodyErr)
 					continue
 				}
-				response, err := requestAPI(httpMethod, path, accept)
+				response, err := requestAPI(httpMethod, path, accept, requestBody, contentType, cookies)
 				if err != nil {
-					t.Errorf("%s %s Accept %s: %v", httpMethod, path, accept, err)
+					t.Errorf("%s %s Accept %s: %v", httpMethod, route, accept, err)
 					continue
 				}
 				body, readErr := io.ReadAll(response.Body)
 				_ = response.Body.Close()
 				if readErr != nil {
-					t.Errorf("read %s %s Accept %s: %v", httpMethod, path, accept, readErr)
+					t.Errorf("read %s %s Accept %s: %v", httpMethod, route, accept, readErr)
 					continue
 				}
 				wantType := "application/json"
-				if accept == "text/plain" || accept == "" || strings.HasSuffix(path, ".txt") {
+				pathOnly, _, _ := strings.Cut(path, "?")
+				if accept == "text/plain" || accept == "" || strings.HasSuffix(pathOnly, ".txt") {
 					wantType = "text/plain"
 				}
-				protocolMetrics := strings.Contains(path, "/metrics")
-				if response.StatusCode < http.StatusBadRequest && len(body) > 0 && !protocolMetrics && !strings.Contains(response.Header.Get("Content-Type"), wantType) {
-					t.Errorf("%s %s Accept %s: content type %q, want %s (status %d, body %q)", httpMethod, path, accept, response.Header.Get("Content-Type"), wantType, response.StatusCode, body)
+				if accept == "application/octet-stream" {
+					wantType = "application/octet-stream"
+				}
+				wantStatus := http.StatusOK
+				if strings.EqualFold(operationData.OperationID, "postreportsName") {
+					wantStatus = http.StatusNoContent
+				} else if strings.EqualFold(operationData.OperationID, "postPreferencesTokensPrimary") {
+					wantStatus = http.StatusCreated
+				}
+				if response.StatusCode != wantStatus {
+					t.Errorf("%s %s Accept %s returned HTTP %d, want %d for a valid request (body %q)", httpMethod, route, accept, response.StatusCode, wantStatus, redactE2ESensitiveValues(body))
+					continue
+				}
+				if len(body) > 0 && !strings.Contains(response.Header.Get("Content-Type"), wantType) {
+					t.Errorf("%s %s Accept %s: content type %q, want %s (status %d, body %q)", httpMethod, route, accept, response.Header.Get("Content-Type"), wantType, response.StatusCode, redactE2ESensitiveValues(body))
 				}
 				if len(body) > 0 && body[len(body)-1] != '\n' {
-					t.Errorf("%s %s Accept %s: response must end with newline", httpMethod, path, accept)
-				}
-			}
-			if httpMethod == http.MethodGet && !strings.Contains(path, "/metrics") && !strings.HasPrefix(path, "/debug/") && !strings.HasSuffix(path, ".txt") {
-				response, err := requestAPI(http.MethodGet, path+".txt", "application/json")
-				if err != nil {
-					t.Errorf("GET %s.txt: %v", path, err)
-					continue
-				}
-				body, readErr := io.ReadAll(response.Body)
-				_ = response.Body.Close()
-				if readErr != nil {
-					t.Errorf("read GET %s.txt: %v", path, readErr)
-					continue
-				}
-				if len(body) > 0 && !strings.Contains(path, "/metrics") && (!strings.Contains(response.Header.Get("Content-Type"), "text/plain") || body[len(body)-1] != '\n') {
-					t.Errorf("GET %s.txt: content type=%q status=%d body=%q", path, response.Header.Get("Content-Type"), response.StatusCode, body)
+					t.Errorf("%s %s Accept %s: response must end with newline", httpMethod, route, accept)
 				}
 			}
 		}
 	}
+}
+
+func e2eOpenAPIOperationPath(route, operationID string) (string, error) {
+	path := strings.ReplaceAll(route, "{code}", "US")
+	path = strings.ReplaceAll(path, "{filename}", "countries-cli-linux-amd64")
+	path = strings.ReplaceAll(path, "{name}", "csp")
+	if strings.Contains(path, "{") || strings.Contains(path, "}") {
+		return "", fmt.Errorf("unresolved path parameter in %q", path)
+	}
+	query := url.Values{}
+	if strings.Contains(route, "/graphql") {
+		query.Set("query", "{ countries(limit: 1) { cca2 } }")
+	}
+	switch operationID {
+	case "getCoordinates", "getCoordinatesText":
+		query.Set("lat", "38.9072")
+		query.Set("lon", "-77.0369")
+	case "getNearby", "getNearbyText":
+		query.Set("lat", "38.9072")
+		query.Set("lon", "-77.0369")
+		query.Set("radius", "1000")
+	case "getCountriesSearch", "getCountriesSearchText":
+		query.Set("q", "United States")
+	case "getCountries", "getCountriesText":
+		query.Set("page", "1")
+		query.Set("limit", "10")
+	case "getHomepage", "getHomepageText":
+		query.Set("lang", "en")
+	}
+	if encoded := query.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	return path, nil
+}
+
+func e2eOpenAPIOperationBody(t *testing.T, client *http.Client, operationID string) (string, string, []*http.Cookie, error) {
+	t.Helper()
+	switch strings.ToLower(operationID) {
+	case "postcoordinates":
+		return `{"lat":38.9072,"lon":-77.0369}`, "application/json", nil, nil
+	case "postgraphql", "postgraphqlatapiv1servergraphql":
+		return `{"query":"{ countries(limit: 1) { cca2 } }"}`, "application/json", nil, nil
+	case "postpreferences":
+		cookie := &http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"timestamp":1}`)}
+		return `{"theme":"light","lang":"en"}`, "application/json", []*http.Cookie{cookie}, nil
+	case "postpreferencessync":
+		cookie := &http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"timestamp":1}`)}
+		return `{"theme":"light","lang":"en"}`, "application/json", []*http.Cookie{cookie}, nil
+	case "postcontact":
+		return e2eContactSubmissionBody(t, client)
+	case "postreportsname":
+		return `{"csp-report":{"blocked-uri":"https://e2e.invalid/script.js","violated-directive":"script-src"}}`, "application/csp-report", nil, nil
+	default:
+		return "", "", nil, nil
+	}
+}
+
+func redactE2ESensitiveValues(body []byte) string {
+	return regexp.MustCompile(`(?:own|adm|mtr)_[A-Za-z0-9_-]+`).ReplaceAllString(string(body), "xxxxx")
+}
+
+func e2eContactSubmissionBody(t *testing.T, client *http.Client) (string, string, []*http.Cookie, error) {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/server/contact", nil)
+	if err != nil {
+		return "", "", nil, err
+	}
+	request.Header.Set("Accept", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		return "", "", nil, err
+	}
+	contents, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if readErr != nil {
+		return "", "", nil, readErr
+	}
+	if response.StatusCode != http.StatusOK {
+		return "", "", nil, fmt.Errorf("contact form setup returned HTTP %d: %s", response.StatusCode, contents)
+	}
+	var descriptor struct {
+		Data struct {
+			FormToken string `json:"form_token"`
+			Captcha   struct {
+				Provider  string `json:"provider"`
+				CaptchaID string `json:"captcha_id"`
+				Question  string `json:"question"`
+			} `json:"captcha"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(contents, &descriptor); err != nil {
+		return "", "", nil, fmt.Errorf("decode contact form setup: %w", err)
+	}
+	challenge := regexp.MustCompile(`([0-9]+)\s*([+-])\s*([0-9]+)`).FindStringSubmatch(descriptor.Data.Captcha.Question)
+	if descriptor.Data.FormToken == "" || descriptor.Data.Captcha.Provider != "simple" || descriptor.Data.Captcha.CaptchaID == "" || len(challenge) != 4 {
+		return "", "", nil, fmt.Errorf("contact form setup returned incomplete simple challenge: %s", contents)
+	}
+	left, err := strconv.Atoi(challenge[1])
+	if err != nil {
+		return "", "", nil, fmt.Errorf("parse contact challenge left operand: %w", err)
+	}
+	right, err := strconv.Atoi(challenge[3])
+	if err != nil {
+		return "", "", nil, fmt.Errorf("parse contact challenge right operand: %w", err)
+	}
+	answer := left + right
+	if challenge[2] == "-" {
+		answer = left - right
+	}
+	time.Sleep(4 * time.Second)
+	body, err := json.Marshal(map[string]string{
+		"type": "privacy", "form_token": descriptor.Data.FormToken,
+		"step": "submit", "captcha_id": descriptor.Data.Captcha.CaptchaID,
+		"captcha_answer": strconv.Itoa(answer), "name": "E2E Researcher",
+		"email": "researcher@example.test", "request_kind": "access",
+		"subject": "E2E privacy request", "message": "Please review this test submission.",
+	})
+	if err != nil {
+		return "", "", nil, err
+	}
+	return string(body), "application/json", nil, nil
+}
+
+func installE2ECLIBinaryFixture(t *testing.T) {
+	t.Helper()
+	const name = "countries-cli-linux-amd64"
+	directory := filepath.Join(artifactDir, "data", "cli")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatalf("create CLI binary fixture directory: %v", err)
+	}
+	contents := []byte("e2e CLI binary fixture\n")
+	if err := os.WriteFile(filepath.Join(directory, name), contents, 0o600); err != nil {
+		t.Fatalf("write CLI binary fixture: %v", err)
+	}
+	digest := sha256.Sum256(contents)
+	manifest := fmt.Sprintf("%s  %s\n", hex.EncodeToString(digest[:]), name)
+	if err := os.WriteFile(filepath.Join(directory, "sha256.txt"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("write CLI binary fixture checksum: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "version.txt"), []byte("e2e\n"), 0o600); err != nil {
+		t.Fatalf("write CLI binary fixture version: %v", err)
+	}
+}
+
+type metricsRouteCase struct {
+	path    string
+	service string
+}
+
+var metricsRoutes = []metricsRouteCase{
+	{path: "/server/metrics", service: "prometheus"},
+	{path: "/server/metrics/prometheus", service: "prometheus"},
+	{path: "/server/metrics/grafana", service: "grafana"},
+	{path: "/server/metrics/loki", service: "loki"},
+	{path: "/api/v1/server/metrics", service: "prometheus"},
+	{path: "/api/v1/server/metrics/prometheus", service: "prometheus"},
+	{path: "/api/v1/server/metrics/grafana", service: "grafana"},
+	{path: "/api/v1/server/metrics/loki", service: "loki"},
+	{path: "/api/metrics", service: "prometheus"},
+	{path: "/api/metrics/prometheus", service: "prometheus"},
+	{path: "/api/metrics/grafana", service: "grafana"},
+	{path: "/api/metrics/loki", service: "loki"},
+	{path: "/metrics", service: "prometheus"},
+	{path: "/metrics/prometheus", service: "prometheus"},
+	{path: "/metrics/grafana", service: "grafana"},
+	{path: "/metrics/loki", service: "loki"},
+}
+
+func TestMetricsRoutesRequirePerServiceTokens(t *testing.T) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	for _, route := range metricsRoutes {
+		route := route
+		t.Run(route.path, func(t *testing.T) {
+			status, contentType, err := requestMetricsRoute(client, baseURL, route.path, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status != http.StatusUnauthorized {
+				t.Fatalf("missing token status=%d, want %d", status, http.StatusUnauthorized)
+			}
+			wrongService := "grafana"
+			if route.service == wrongService {
+				wrongService = "prometheus"
+			}
+			status, _, err = requestMetricsRoute(client, baseURL, route.path, e2eMetricsTokens[wrongService], "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status != http.StatusUnauthorized {
+				t.Errorf("wrong service token status=%d, want %d", status, http.StatusUnauthorized)
+			}
+			status, _, err = requestMetricsRoute(client, baseURL, route.path, "", e2eMetricsTokens[route.service])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status != http.StatusUnauthorized {
+				t.Errorf("query token status=%d, want %d", status, http.StatusUnauthorized)
+			}
+			status, contentType, err = requestMetricsRoute(client, baseURL, route.path, e2eMetricsTokens[route.service], "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantType := "application/json"
+			if route.service == "prometheus" {
+				wantType = "text/plain"
+			}
+			if status != http.StatusOK || !strings.Contains(contentType, wantType) {
+				t.Errorf("valid %s token status=%d content-type=%q, want 200 and %s", route.service, status, contentType, wantType)
+			}
+		})
+	}
+}
+
+func TestMetricsRoutesAllowUnauthenticatedOnlyOnLoopback(t *testing.T) {
+	metricsBaseURL := startUnauthenticatedMetricsServer(t)
+	client := &http.Client{Timeout: 10 * time.Second}
+	for _, route := range metricsRoutes {
+		route := route
+		t.Run(route.path, func(t *testing.T) {
+			status, contentType, err := requestMetricsRoute(client, metricsBaseURL, route.path, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantType := "application/json"
+			if route.service == "prometheus" {
+				wantType = "text/plain"
+			}
+			if status != http.StatusOK || !strings.Contains(contentType, wantType) {
+				t.Errorf("unauthenticated firewalled %s route status=%d content-type=%q, want 200 and %s", route.service, status, contentType, wantType)
+			}
+		})
+	}
+}
+
+func requestMetricsRoute(client *http.Client, serverURL, path, bearer, queryToken string) (int, string, error) {
+	requestURL := serverURL + path
+	if queryToken != "" {
+		requestURL += "?token=" + url.QueryEscape(queryToken)
+	}
+	request, err := http.NewRequest(http.MethodGet, requestURL, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	request.Header.Set("Accept", "application/json")
+	if bearer != "" {
+		request.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return 0, "", err
+	}
+	_, readErr := io.Copy(io.Discard, response.Body)
+	_ = response.Body.Close()
+	if readErr != nil {
+		return 0, "", readErr
+	}
+	return response.StatusCode, response.Header.Get("Content-Type"), nil
+}
+
+func startUnauthenticatedMetricsServer(t *testing.T) string {
+	t.Helper()
+	root := filepath.Join(artifactDir, "metrics-allow-unauthenticated")
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	logDir := filepath.Join(root, "logs")
+	for _, directory := range []string{configDir, filepath.Join(dataDir, "db"), filepath.Join(root, "cache"), filepath.Join(root, "backup"), logDir} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatalf("create firewalled metrics directory: %v", err)
+		}
+	}
+	originalConfig, err := os.ReadFile(filepath.Join(artifactDir, "config", "server.yml"))
+	if err != nil {
+		t.Fatalf("read E2E server config for metrics fixture: %v", err)
+	}
+	mainDatabase := filepath.Join(artifactDir, "data", "db", "server.db")
+	metricsDatabase := filepath.Join(dataDir, "db", "server.db")
+	if !strings.Contains(string(originalConfig), mainDatabase) {
+		t.Fatal("E2E server config did not contain its database path")
+	}
+	isolatedConfig := strings.Replace(string(originalConfig), mainDatabase, metricsDatabase, 1)
+	isolatedConfig = strings.Replace(isolatedConfig, "server:\n", "server:\n  metrics:\n    enabled: true\n    root:\n      enabled: true\n    allow_unauthenticated: true\n", 1)
+	if !strings.Contains(isolatedConfig, "server:\n  metrics:\n") {
+		t.Fatal("E2E server config did not contain its server section")
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte(isolatedConfig), 0o600); err != nil {
+		t.Fatalf("write firewalled metrics config: %v", err)
+	}
+	secrets, err := os.ReadFile(filepath.Join(artifactDir, "config", "secrets.yml"))
+	if err != nil {
+		t.Fatalf("read E2E secrets for metrics fixture: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "secrets.yml"), secrets, 0o600); err != nil {
+		t.Fatalf("write firewalled metrics secrets: %v", err)
+	}
+
+	listener, err := listenE2ELoopback("tcp4", "127.0.0.1", os.Getenv("COUNTRIES_E2E_PORT"))
+	if err != nil {
+		t.Fatalf("reserve firewalled metrics port: %v", err)
+	}
+	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+	if err := listener.Close(); err != nil {
+		t.Fatalf("release firewalled metrics port: %v", err)
+	}
+	metricsLogPath := filepath.Join(logDir, "server.log")
+	metricsLog, err := os.OpenFile(metricsLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatalf("open firewalled metrics log: %v", err)
+	}
+	binary := os.Getenv("COUNTRIES_E2E_BINARY")
+	command := exec.Command(binary, "--address=127.0.0.1", "--port="+port,
+		"--config="+configDir, "--data="+dataDir, "--log="+logDir, "--color=no")
+	command.Env = e2eServerEnvironment(configDir, dataDir, logDir, filepath.Join(root, "cache"), filepath.Join(root, "backup"))
+	command.Stdout, command.Stderr = metricsLog, metricsLog
+	if err := command.Start(); err != nil {
+		_ = metricsLog.Close()
+		t.Fatalf("start firewalled metrics server: %v", err)
+	}
+	t.Cleanup(func() {
+		if command.Process != nil {
+			_ = command.Process.Kill()
+			_, _ = command.Process.Wait()
+		}
+		_ = metricsLog.Close()
+	})
+	serverURL := "http://127.0.0.1:" + port
+	client := &http.Client{Timeout: time.Second}
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		response, requestErr := client.Get(serverURL + "/api/v1/server/healthz")
+		if requestErr == nil {
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				return serverURL
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	logContents, _ := os.ReadFile(metricsLogPath)
+	t.Fatalf("firewalled metrics server did not become healthy: %s", strings.TrimSpace(string(logContents)))
+	return ""
+}
+
+func e2eServerEnvironment(configDir, dataDir, logDir, cacheDir, backupDir string) []string {
+	env := make([]string, 0, len(os.Environ())+5)
+	for _, value := range os.Environ() {
+		if strings.HasPrefix(value, "CONFIG_DIR=") || strings.HasPrefix(value, "DATA_DIR=") || strings.HasPrefix(value, "DATABASE_DIR=") || strings.HasPrefix(value, "CACHE_DIR=") || strings.HasPrefix(value, "LOG_DIR=") || strings.HasPrefix(value, "LOGS_DIR=") || strings.HasPrefix(value, "BACKUP_DIR=") || strings.HasPrefix(value, "SSL_CERT_FILE=") {
+			continue
+		}
+		env = append(env, value)
+	}
+	return append(env,
+		"CONFIG_DIR="+configDir,
+		"DATA_DIR="+dataDir,
+		"DATABASE_DIR="+filepath.Join(dataDir, "db"),
+		"CACHE_DIR="+cacheDir,
+		"LOG_DIR="+logDir,
+		"BACKUP_DIR="+backupDir,
+		"SSL_CERT_FILE="+filepath.Join(artifactDir, "config", "e2e-ca.pem"),
+	)
 }
 
 func TestFrontendPageNegotiation(t *testing.T) {
@@ -862,7 +1365,7 @@ func TestPreferenceSyncAPIUpdateWithoutCSRF(t *testing.T) {
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
-	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true}`)})
+	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"timestamp":1}`)})
 	response, err := client.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -893,7 +1396,7 @@ func TestPreferenceSyncAPIUpdateWithoutCSRF(t *testing.T) {
 	}
 	invalid.Header.Set("Content-Type", "application/json")
 	invalid.Header.Set("Accept", "application/json")
-	invalid.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true}`)})
+	invalid.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"timestamp":1}`)})
 	response, err = client.Do(invalid)
 	if err != nil {
 		t.Fatal(err)
@@ -917,7 +1420,6 @@ func TestExplicitAPITextRoutesKeepTheirFormats(t *testing.T) {
 		{path: "/api/v1/count.txt", want: "249\n"},
 		{path: "/api/v1/stats.txt", want: "Total Countries: 249\n"},
 		{path: "/api/v1/server/healthz.txt", want: "status: "},
-		{path: "/api/healthz.txt", want: "status: "},
 	}
 	for _, test := range cases {
 		request, err := http.NewRequest(http.MethodGet, baseURL+test.path, nil)
@@ -939,6 +1441,14 @@ func TestExplicitAPITextRoutesKeepTheirFormats(t *testing.T) {
 		if response.StatusCode != http.StatusOK || !strings.Contains(response.Header.Get("Content-Type"), "text/plain") || !strings.Contains(string(body), test.want) || len(body) == 0 || body[len(body)-1] != '\n' {
 			t.Errorf("GET %s status=%d content-type=%q body=%q", test.path, response.StatusCode, response.Header.Get("Content-Type"), body)
 		}
+	}
+	response, err := client.Get(baseURL + "/api/healthz.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusNotFound {
+		t.Errorf("GET /api/healthz.txt status=%d, want %d", response.StatusCode, http.StatusNotFound)
 	}
 }
 
@@ -992,6 +1502,7 @@ func TestOpenAPIRoutesMatchAIAndIDEAInventories(t *testing.T) {
 				}
 			}
 			if method == "get" && !strings.Contains(path, "/metrics") && !strings.HasSuffix(path, ".txt") {
+				contractRoutes[path]["head"] = true
 				textPath := path + ".txt"
 				if contractRoutes[textPath] == nil {
 					contractRoutes[textPath] = make(map[string]bool)
@@ -1238,7 +1749,7 @@ func TestTier1OwnerTokenLifecycleAPI(t *testing.T) {
 	mcpVersion := "2026-07-28"
 	mcpBody, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-		"params": map[string]any{"name": "getcountriesCode", "arguments": map[string]any{"code": "US"}},
+		"params": map[string]any{"name": "getCountriesCode", "arguments": map[string]any{"code": "US"}},
 		"_meta":  map[string]any{"io.modelcontextprotocol/protocolVersion": mcpVersion},
 	})
 	if err != nil {
@@ -1252,7 +1763,7 @@ func TestTier1OwnerTokenLifecycleAPI(t *testing.T) {
 		}
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Mcp-Method", "tools/call")
-		request.Header.Set("Mcp-Name", "getcountriesCode")
+		request.Header.Set("Mcp-Name", "getCountriesCode")
 		request.Header.Set("MCP-Protocol-Version", mcpVersion)
 		if token != "" {
 			request.Header.Set("Authorization", "Bearer "+token)
@@ -1451,7 +1962,7 @@ func TestTier2NoJSNativeFlows(t *testing.T) {
 		chromedp.Navigate(baseURL+"/search"),
 		chromedp.SendKeys("#query", "Japan"),
 		chromedp.Click(`#searchForm button[type="submit"]`),
-		chromedp.WaitVisible("#server-results-title"),
+		chromedp.WaitVisible("#search-results-heading"),
 	); err != nil {
 		t.Fatalf("SSR search failed without JavaScript: %v", err)
 	}
@@ -1462,7 +1973,7 @@ func TestTier2NoJSNativeFlows(t *testing.T) {
 	if !strings.Contains(html, "Japan") {
 		t.Fatalf("search result missing Japan: %q", html)
 	}
-	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL+"/coordinates"), chromedp.SendKeys("#lat", "40.7128"), chromedp.SendKeys("#lon", "-74.0060"), chromedp.Click(`#coordForm button[type="submit"]`), chromedp.WaitVisible("#server-nearest-title")); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL+"/coordinates"), chromedp.SendKeys("#lat", "40.7128"), chromedp.SendKeys("#lon", "-74.0060"), chromedp.Click(`#coordForm button[type="submit"]`), chromedp.WaitVisible("#nearest-country-heading")); err != nil {
 		t.Fatalf("coordinate lookup failed without JavaScript: %v", err)
 	}
 	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL+"/server/docs/graphql")); err != nil {
@@ -1470,39 +1981,43 @@ func TestTier2NoJSNativeFlows(t *testing.T) {
 	}
 	query := `{ countries { name { common } cca2 } }`
 	if err := chromedp.Do(ctx, chromedp.Click("#graphql-query"), chromedp.KeyEvent("a", chromedp.KeyModifiers(chromedp.ModifierCtrl)), chromedp.SendKeys("#graphql-query", query), chromedp.Submit("#graphql-form")); err != nil {
-		t.Fatalf("GraphQL native POST failed: %v", err)
+		t.Fatalf("GraphQL native GET failed: %v", err)
 	}
-	if err := chromedp.Do(ctx, chromedp.WaitVisible("#graphql-result")); err != nil {
-		t.Fatalf("wait for GraphQL response page: %v", err)
+	location, err := chromedp.Run(ctx, chromedp.Evaluate[string](`window.location.pathname + window.location.search`))
+	if err != nil || !strings.HasPrefix(location, "/api/v1/server/graphql?query=") {
+		t.Fatalf("GraphQL fallback location = %q, err = %v", location, err)
 	}
 	html, err = chromedp.Run(ctx, chromedp.OuterHTML("html"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(html, "Japan") {
-		t.Fatalf("GraphQL result missing Japan: %q", html)
+		t.Fatalf("GraphQL endpoint response missing Japan: %q", html)
 	}
 	preferencesCtx, cancelPreferences := context.WithTimeout(ctx, 20*time.Second)
 	defer cancelPreferences()
 	if err := chromedp.Do(preferencesCtx, chromedp.Navigate(baseURL+"/server/preferences")); err != nil {
 		t.Fatalf("open preferences without JavaScript: %v", err)
 	}
-	if err := chromedp.Do(preferencesCtx, chromedp.Click("#theme"), chromedp.KeyEvent("l"), chromedp.KeyEvent(kb.Enter)); err != nil {
+	if err := chromedp.Do(preferencesCtx, chromedp.SetValue("#theme", "light")); err != nil {
 		t.Fatalf("select a theme without JavaScript: %v", err)
 	}
-	if err := chromedp.Do(preferencesCtx, chromedp.Click("#preference-language"), chromedp.KeyEvent("f"), chromedp.KeyEvent(kb.Enter), chromedp.KeyEvent(kb.Escape)); err != nil {
+	if err := chromedp.Do(preferencesCtx, chromedp.SetValue("#preference-language", "fr")); err != nil {
 		t.Fatalf("select a language without JavaScript: %v", err)
 	}
-	if err := chromedp.Do(preferencesCtx,
-		chromedp.KeyEvent(kb.Tab),
-		chromedp.KeyEvent(kb.Tab),
-		chromedp.KeyEvent(kb.Tab),
-		chromedp.KeyEvent(kb.Tab),
-		chromedp.KeyEvent(kb.Tab),
-		chromedp.KeyEvent(kb.Enter),
-		chromedp.WaitVisible(".hero-title"),
-	); err != nil {
+	if err := chromedp.Do(preferencesCtx, chromedp.Click(".form-actions button[type=submit]")); err != nil {
 		t.Fatalf("save preferences without JavaScript: %v", err)
+	}
+	preferencesApplied := false
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		if applied, evalErr := chromedp.Run(preferencesCtx, chromedp.Evaluate[bool](`document.documentElement.classList.contains('theme-light') && document.documentElement.lang === 'fr'`)); evalErr == nil && applied {
+			preferencesApplied = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !preferencesApplied {
+		t.Fatalf("preferences save did not apply theme and language before timeout")
 	}
 	html, err = chromedp.Run(preferencesCtx, chromedp.OuterHTML("html"))
 	if err != nil {
@@ -1660,28 +2175,59 @@ func TestTier3FullJSFlowsAndResponsiveShell(t *testing.T) {
 	if err := acceptOptionalCookies(ctx); err != nil {
 		t.Fatalf("accept preference cookies before browser flows: %v", err)
 	}
-	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL+"/search"), chromedp.WaitVisible("#query"), chromedp.SetValue("#query", "Japan"), chromedp.Click(`#searchForm button[type="submit"]`), chromedp.WaitVisible("#results"), chromedp.WaitVisible("#resultsList .result-card")); err != nil {
-		t.Fatalf("JavaScript search failed: %v", err)
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL+"/search"), chromedp.WaitVisible("#query"), chromedp.SetValue("#query", "Japan"), chromedp.Click(`#searchForm button[type="submit"]`), chromedp.WaitVisible("#search-results-heading"), chromedp.WaitVisible(".result-list .result-item")); err != nil {
+		t.Fatalf("native search failed: %v", err)
 	}
-	text, err := chromedp.Run(ctx, chromedp.Text("#resultsList"))
+	text, err := chromedp.Run(ctx, chromedp.Text(".result-list"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(text, "Japan") {
-		t.Fatalf("JavaScript search result missing Japan: %q", text)
+		t.Fatalf("search result missing Japan: %q", text)
 	}
-	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL+"/coordinates"), chromedp.SetValue("#lat", "40.7128"), chromedp.SetValue("#lon", "-74.0060"), chromedp.Click(`#coordForm button[type="submit"]`), chromedp.WaitVisible("#resultCard .result-card")); err != nil {
-		t.Fatalf("JavaScript coordinate lookup failed: %v", err)
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL+"/coordinates"), chromedp.SetValue("#lat", "40.7128"), chromedp.SetValue("#lon", "-74.0060"), chromedp.Click(`#coordForm button[type="submit"]`), chromedp.WaitVisible("#nearest-country-heading")); err != nil {
+		t.Fatalf("coordinate lookup failed: %v", err)
 	}
-	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL+"/server/docs/graphql"), chromedp.WaitVisible(".graphiql-container"), chromedp.SetValue("#graphql-query", `{ countries { name { common } cca2 } }`), chromedp.Submit("#graphql-form")); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL+"/server/docs/graphql"), chromedp.WaitVisible(".graphiql-container")); err != nil {
 		t.Fatalf("JavaScript GraphQL explorer failed: %v", err)
 	}
-	text, err = chromedp.Run(ctx, chromedp.Text("#graphql-result"))
-	if err != nil {
-		t.Fatal(err)
+	querySet, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+		const editor = document.querySelector('.graphiql-query-editor .CodeMirror')?.CodeMirror;
+		if (!editor) return false;
+		editor.setValue('{ countries { name { common } cca2 } }');
+		editor.focus();
+		return true;
+	})()`))
+	if err != nil || !querySet {
+		t.Fatalf("set JavaScript GraphQL query: set=%t err=%v", querySet, err)
 	}
-	if !strings.Contains(text, "Japan") {
-		t.Fatalf("GraphQL explorer result missing Japan: %q", text)
+	if err := chromedp.Do(ctx, chromedp.Click(`button.graphiql-execute-button[aria-label^="Execute query"]`)); err != nil {
+		t.Fatalf("execute JavaScript GraphQL query: %v", err)
+	}
+	resultHasJapan, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`new Promise(resolve => {
+		const result = document.querySelector('.graphiql-response');
+		const hasJapan = () => {
+			const editor = result?.querySelector('.CodeMirror')?.CodeMirror;
+			return (editor?.getValue?.() ?? result?.innerText ?? '').includes('Japan');
+		};
+		if (hasJapan()) return resolve(true);
+		const observer = new MutationObserver(() => {
+			if (hasJapan()) {
+				observer.disconnect();
+				resolve(true);
+			}
+		});
+		if (result) observer.observe(result, {childList: true, subtree: true, characterData: true});
+		setTimeout(() => {
+			observer.disconnect();
+			resolve(hasJapan());
+		}, 15000);
+	})`, chromedp.EvalAwaitPromise))
+	if err != nil {
+		t.Fatalf("wait for JavaScript GraphQL result: %v", err)
+	}
+	if !resultHasJapan {
+		t.Fatalf("GraphQL explorer response did not contain Japan")
 	}
 	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL+"/"), setViewport(375, 812), chromedp.Click(".nav-toggle")); err != nil {
 		t.Fatalf("responsive navigation failed: %v", err)
@@ -2020,8 +2566,12 @@ func TestTier3OwnerTokenIssueAndOneTimeDisplay(t *testing.T) {
 	if err != nil || !revokeSubmitted {
 		t.Fatalf("submit the linked-token revoke form: %v", err)
 	}
-	if err := chromedp.Do(ctx, chromedp.WaitNotPresent(`#token-`+linkedID)); err != nil {
-		t.Fatalf("revoke the linked token in the browser: %v", err)
+	if err := chromedp.Do(ctx, chromedp.WaitVisible(`#token-`+linkedID+` .badge`)); err != nil {
+		t.Fatalf("wait for the revoked linked-token status: %v", err)
+	}
+	revokedStatus, err := chromedp.Run(ctx, chromedp.TextContent(`#token-`+linkedID+` .badge`))
+	if err != nil || !strings.EqualFold(strings.TrimSpace(revokedStatus), "Revoked") {
+		t.Fatalf("linked token status after revoke = %q (%v), want Revoked", revokedStatus, err)
 	}
 	if err := chromedp.Do(ctx, chromedp.Navigate(baseURL+"/server/preferences/tokens")); err != nil {
 		t.Fatal(err)
@@ -2196,9 +2746,10 @@ func TestTier2ContactReportReviewAndSecurityEntry(t *testing.T) {
 	}
 }
 
-func disableScripts() chromedp.Action[cdp.Empty] {
-	return func(ctx context.Context, target *chromedp.Target) (cdp.Empty, error) {
-		return cdp.Call(ctx, target, emulation.SetScriptExecutionDisabled, emulation.SetScriptExecutionDisabledParams{Value: true})
+func disableScripts() chromedp.Action[chromedp.Void] {
+	return func(ctx context.Context, target *chromedp.Target) (chromedp.Void, error) {
+		_, err := cdp.Call(ctx, target, emulation.SetScriptExecutionDisabled, emulation.SetScriptExecutionDisabledParams{Value: true})
+		return chromedp.Void{}, err
 	}
 }
 

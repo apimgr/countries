@@ -121,18 +121,7 @@ func (s *Server) trackingAllowed(r *http.Request) bool {
 	if requestPrivacySignal(r) != "" || !s.config.Server.Privacy.Cookies.Analytics.Enabled || isOverlayRequest(s, r) {
 		return false
 	}
-	cookie, err := r.Cookie("cookie_consent")
-	if err != nil {
-		return false
-	}
-	value, err := url.PathUnescape(cookie.Value)
-	if err != nil {
-		return false
-	}
-	var consent struct {
-		Analytics bool `json:"analytics"`
-	}
-	return json.Unmarshal([]byte(value), &consent) == nil && consent.Analytics
+	return readCookieConsent(r).Analytics
 }
 
 type privacySignalContextKey struct{}

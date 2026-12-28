@@ -44,6 +44,10 @@ func Close(db *sql.DB) error {
 		return nil
 	}
 	var err error
+	storeValue, hasStore := sqliteStores.LoadAndDelete(db)
+	if hasStore {
+		schemaMigrationFailures.Delete(storeValue.(*SQLiteStore).writeDB)
+	}
 	if value, ok := replicaRegistry.LoadAndDelete(db); ok {
 		if closeErr := value.(*ReadReplica).Close(); err == nil {
 			err = closeErr
@@ -52,34 +56,73 @@ func Close(db *sql.DB) error {
 	if closeErr := db.Close(); err == nil {
 		err = closeErr
 	}
-	if value, ok := sqliteStores.LoadAndDelete(db); ok {
-		if closeErr := value.(*SQLiteStore).Close(); err == nil {
+	if hasStore {
+		if closeErr := storeValue.(*SQLiteStore).Close(); err == nil {
 			err = closeErr
 		}
 	}
+	databaseDialects.Delete(db)
+	schemaMigrationFailures.Delete(db)
+	databaseAnomalies.Delete(db)
+	databaseAnomalyHandlers.Delete(db)
 	return err
 }
 
 // Write runs a transaction through the owned SQLite writer or the remote DB.
 func Write(ctx context.Context, db *sql.DB, callback func(*sql.Tx) error) error {
 	if value, ok := sqliteStores.Load(db); ok {
-		return value.(*SQLiteStore).Write(ctx, callback)
+		err := value.(*SQLiteStore).Write(ctx, callback)
+		recordDriverAnomaly(db, err)
+		return err
+	}
+	var replica *ReadReplica
+	if value, ok := replicaRegistry.Load(db); ok {
+		replica = value.(*ReadReplica)
+		if replica.Syncing() {
+			return ErrDatabaseSyncing
+		}
+		if replica.IsDegraded() {
+			err := replica.Write(ctx, callback)
+			recordReplicaWriteAnomaly(db, err)
+			return err
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
+		if replica != nil && isRemoteUnavailable(err) {
+			replica.setDegradedWithError(err)
+			writeErr := replica.Write(ctx, callback)
+			recordReplicaWriteAnomaly(db, writeErr)
+			return writeErr
+		}
+		recordDriverAnomaly(db, err)
 		return err
 	}
 	if err := callback(tx); err != nil {
 		_ = tx.Rollback()
+		if replica != nil && isRemoteUnavailable(err) {
+			replica.setDegradedWithError(err)
+			writeErr := replica.Write(ctx, callback)
+			recordReplicaWriteAnomaly(db, writeErr)
+			return writeErr
+		}
+		recordDriverAnomaly(db, err)
 		return err
 	}
 	if err := tx.Commit(); err != nil {
+		if replica != nil && isRemoteUnavailable(err) {
+			replica.setDegradedWithError(err)
+			writeErr := replica.Write(ctx, callback)
+			recordReplicaWriteAnomaly(db, writeErr)
+			return writeErr
+		}
+		recordDriverAnomaly(db, err)
 		return err
 	}
-	if value, ok := replicaRegistry.Load(db); ok {
-		value.(*ReadReplica).refreshAfterWrite(ctx)
+	if replica != nil {
+		replica.refreshAfterWrite(ctx)
 	}
 	return nil
 }

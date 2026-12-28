@@ -241,7 +241,7 @@ func rotateEncryptionKey(ctx context.Context, db *sql.DB, cfg *config.Config, co
 	if err := stageEncryptionRotation(ctx, db, previousText, base64.StdEncoding.EncodeToString(pendingWrapped), previousUntil, now); err != nil {
 		return err
 	}
-	if err := updateSecretsFile(configDir, newText, true, nil); err != nil {
+	if err := updateSecretsFile(configDir, newText, true, nil, cfg.Server.Backup.Password); err != nil {
 		return fmt.Errorf("encryption key is staged in the database; retry rotation recovery: %w", err)
 	}
 	if err := reencryptDatabaseValues(ctx, db, oldKey, newKey, logsDir, now); err != nil {
@@ -317,6 +317,108 @@ func CleanupExpiredSecretRotationRows(ctx context.Context, db *sql.DB, logsDir s
 	}
 	_ = logsDir
 	return nil
+}
+
+func rotateCookieSigningKeyIfDue(ctx context.Context, db *sql.DB, logsDir string, now time.Time) (bool, error) {
+	rotated := false
+	err := database.Write(ctx, db, func(tx *sql.Tx) error {
+		var current, updatedText string
+		if err := tx.QueryRowContext(ctx, `SELECT value, updated_at FROM app_secrets WHERE name = ?`, "cookie_signing_key").Scan(&current, &updatedText); err != nil {
+			return fmt.Errorf("read cookie signing key: %w", err)
+		}
+		updated, err := time.Parse(time.RFC3339Nano, updatedText)
+		if err != nil {
+			return fmt.Errorf("parse cookie signing key age: %w", err)
+		}
+		if now.Sub(updated) < 90*24*time.Hour {
+			return nil
+		}
+		var previous string
+		previousErr := tx.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = ?`, "cookie_signing_key_previous").Scan(&previous)
+		if previousErr == nil {
+			var previousUntil string
+			if err := tx.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = ?`, "cookie_signing_key_previous_until").Scan(&previousUntil); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return nil
+				}
+				return fmt.Errorf("read previous cookie signing key expiry: %w", err)
+			}
+			until, parseErr := time.Parse(time.RFC3339Nano, previousUntil)
+			if parseErr != nil {
+				return fmt.Errorf("parse previous cookie signing key expiry: %w", parseErr)
+			}
+			if now.Before(until) {
+				return nil
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM app_secrets WHERE name IN (?, ?)`, "cookie_signing_key_previous", "cookie_signing_key_previous_until"); err != nil {
+				return fmt.Errorf("retire expired cookie signing key: %w", err)
+			}
+		} else if !errors.Is(previousErr, sql.ErrNoRows) {
+			return fmt.Errorf("read previous cookie signing key: %w", previousErr)
+		} else {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM app_secrets WHERE name = ?`, "cookie_signing_key_previous_until"); err != nil {
+				return fmt.Errorf("clean stale cookie signing key expiry: %w", err)
+			}
+		}
+		secret := make([]byte, 32)
+		if _, err := io.ReadFull(rand.Reader, secret); err != nil {
+			return fmt.Errorf("generate cookie signing key: %w", err)
+		}
+		updatedAt := now.UTC().Format(time.RFC3339Nano)
+		until := now.Add(7 * 24 * time.Hour).UTC().Format(time.RFC3339Nano)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO app_secrets(name,value,updated_at) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, "cookie_signing_key_previous", current, updatedAt); err != nil {
+			return fmt.Errorf("store previous cookie signing key: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO app_secrets(name,value,updated_at) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, "cookie_signing_key_previous_until", until, updatedAt); err != nil {
+			return fmt.Errorf("store previous cookie signing key expiry: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE app_secrets SET value = ?, updated_at = ? WHERE name = ?`, base64.StdEncoding.EncodeToString(secret), updatedAt, "cookie_signing_key"); err != nil {
+			return fmt.Errorf("replace cookie signing key: %w", err)
+		}
+		rotated = true
+		return nil
+	})
+	if err != nil || !rotated {
+		return rotated, err
+	}
+	if err := auditlog.WriteAndMirror(logsDir, auditMirrorDB, auditlog.Event{
+		Event: "security.cookie_signing_key_rotated", Category: "security", Severity: "info",
+		Actor: auditlog.Actor{Type: "system"}, Result: "success", Source: "scheduler",
+		Details: map[string]any{"reason": "scheduled 90-day rotation", "recovered": false},
+	}, now.UTC()); err != nil {
+		return true, fmt.Errorf("audit cookie signing key rotation: %w", err)
+	}
+	return true, nil
+}
+
+func rotateCSRFTokenSecretIfDue(ctx context.Context, db *sql.DB, now time.Time, force bool) (bool, error) {
+	rotated := false
+	err := database.Write(ctx, db, func(tx *sql.Tx) error {
+		var updatedText string
+		if err := tx.QueryRowContext(ctx, `SELECT updated_at FROM app_secrets WHERE name = ?`, "csrf_token_secret").Scan(&updatedText); err != nil {
+			return fmt.Errorf("read CSRF token secret age: %w", err)
+		}
+		updated, err := time.Parse(time.RFC3339Nano, updatedText)
+		if err != nil {
+			return fmt.Errorf("parse CSRF token secret age: %w", err)
+		}
+		if !force && now.Sub(updated) < 180*24*time.Hour {
+			return nil
+		}
+		secret := make([]byte, 32)
+		if _, err := io.ReadFull(rand.Reader, secret); err != nil {
+			return fmt.Errorf("generate CSRF token secret: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE app_secrets SET value = ?, updated_at = ? WHERE name = ?`, base64.StdEncoding.EncodeToString(secret), now.UTC().Format(time.RFC3339Nano), "csrf_token_secret"); err != nil {
+			return fmt.Errorf("replace CSRF token secret: %w", err)
+		}
+		rotated = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return rotated, nil
 }
 
 func recoverInstallationSecret(ctx context.Context, db *sql.DB, configDir, logsDir string, now time.Time) error {
@@ -400,7 +502,7 @@ func recoverEncryptionKey(ctx context.Context, db *sql.DB, cfg *config.Config, c
 				return errors.New("staged encryption-key rotation does not match the active key")
 			}
 			newText := base64.StdEncoding.EncodeToString(newKey)
-			if err := updateSecretsFile(configDir, newText, true, nil); err != nil {
+			if err := updateSecretsFile(configDir, newText, true, nil, cfg.Server.Backup.Password); err != nil {
 				return fmt.Errorf("recover staged encryption key: %w", err)
 			}
 			cfg.Server.Security.EncryptionKey = newText
@@ -656,7 +758,7 @@ func reencryptDNSCredentials(configDir, configPath string, credentials map[strin
 	return updateSecretsFile(configDir, "", false, updates)
 }
 
-func updateSecretsFile(configDir, encryptionKey string, incrementVersion bool, dnsCredentials map[string]interface{}) error {
+func updateSecretsFile(configDir, encryptionKey string, incrementVersion bool, dnsCredentials map[string]interface{}, backupPasswords ...string) error {
 	path := filepath.Join(configDir, "secrets.yml")
 	values := map[string]interface{}{}
 	data, err := os.ReadFile(path)
@@ -681,6 +783,19 @@ func updateSecretsFile(configDir, encryptionKey string, incrementVersion bool, d
 			}
 			security["encryption_key_version"] = version
 		}
+	}
+	if len(backupPasswords) > 0 && backupPasswords[0] != "" && encryptionKey != "" {
+		key, err := base64.StdEncoding.DecodeString(encryptionKey)
+		if err != nil || len(key) != 32 {
+			return errors.New("new encryption key is invalid for scheduled-backup password")
+		}
+		sealed, err := sealAESValue(key, []byte(backupPasswords[0]))
+		if err != nil {
+			return fmt.Errorf("encrypt scheduled-backup password: %w", err)
+		}
+		backup := mapValue(server["backup"])
+		server["backup"] = backup
+		backup["encryption_password"] = "enc:v1:" + base64.StdEncoding.EncodeToString(sealed)
 	}
 	if dnsCredentials != nil {
 		ssl := mapValue(server["ssl"])

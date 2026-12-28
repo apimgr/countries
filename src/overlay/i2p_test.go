@@ -89,6 +89,10 @@ func TestI2PKeyGenerationPersistenceAndValidation(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("persisted key mode = %v, err = %v", info.Mode().Perm(), err)
 	}
+	contents, err := os.ReadFile(keyPath)
+	if err != nil || string(contents) != encodedKey {
+		t.Fatalf("persisted key contents = %q, err = %v; want bare PRIV without newline", contents, err)
+	}
 	persisted, err := loadOrCreateI2PKey(nil, nil, keyPath, 7)
 	if err != nil || persisted != encodedKey {
 		t.Fatalf("loadOrCreateI2PKey(persisted) = %q, %v", persisted, err)
@@ -197,7 +201,6 @@ func TestFakeSAMLifecycleUsesPersistentKeyAndSecondSilentForwardSocket(t *testin
 		cfg.Server.I2P.Enabled = true
 		cfg.Server.I2P.Binary = filepath.Join(t.TempDir(), "missing-i2pd")
 		cfg.Server.I2P.SAMAddress = listener.Addr().String()
-		cfg.Server.I2P.BootstrapTimeout = 60
 		manager := NewManager(Options{Config: *cfg, ConfigDir: filepath.Join(t.TempDir(), "config"), DataDir: dataRoot, LogsDir: filepath.Join(t.TempDir(), "logs")})
 		ctx, cancel := context.WithCancel(context.Background())
 		finished := make(chan struct{})
@@ -216,6 +219,21 @@ func TestFakeSAMLifecycleUsesPersistentKeyAndSecondSilentForwardSocket(t *testin
 			}
 		}
 		address := manager.I2PStatus().Hostname
+		hostnamePath := filepath.Join(dataRoot, "i2p", "site", "hostname")
+		hostnameBytes, readErr := os.ReadFile(hostnamePath)
+		if readErr != nil {
+			t.Fatalf("read persisted I2P hostname: %v", readErr)
+		}
+		if got := strings.TrimSpace(string(hostnameBytes)); got != address {
+			t.Fatalf("persisted I2P hostname = %q, want %q", got, address)
+		}
+		hostnameInfo, statErr := os.Stat(hostnamePath)
+		if statErr != nil {
+			t.Fatalf("stat persisted I2P hostname: %v", statErr)
+		}
+		if got := hostnameInfo.Mode().Perm(); got != 0o644 {
+			t.Fatalf("persisted I2P hostname mode = %04o, want 0644", got)
+		}
 		if run == 0 {
 			firstAddress = address
 		} else if address != firstAddress {

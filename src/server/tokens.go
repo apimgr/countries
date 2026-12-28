@@ -2,15 +2,19 @@ package server
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -76,8 +80,8 @@ func (s *Server) handleIssueOwnerToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if !isAPI {
 		r.Body = http.MaxBytesReader(w, r.Body, 1024)
-		if err := r.ParseForm(); err != nil || !validCSRF(r) {
-			s.errorResponse(w, r, "Invalid CSRF token", http.StatusForbidden)
+		if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
+			s.errorResponse(w, r, "CSRF token validation failed", http.StatusForbidden)
 			return
 		}
 	}
@@ -176,6 +180,106 @@ func (s *Server) handleAuthCheck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]string{"kind": "owner"}})
 }
 
+func authenticationResponseFloor(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		started, ok := r.Context().Value(authenticationFloorContextKey{}).(time.Time)
+		if !ok {
+			started = time.Now()
+		}
+		response := &authenticationFloorWriter{ResponseWriter: w}
+		next(response, r)
+		if response.statusCode != http.StatusTooManyRequests {
+			padAuthenticationResponse(started)
+		}
+	}
+}
+
+type authenticationFloorContextKey struct{}
+
+func (s *Server) authenticationResponseFloorMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !authenticationFloorPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		started := time.Now()
+		ctx := context.WithValue(r.Context(), authenticationFloorContextKey{}, started)
+		response := &authenticationFloorWriter{ResponseWriter: w}
+		next.ServeHTTP(response, r.WithContext(ctx))
+		if response.statusCode != http.StatusTooManyRequests {
+			padAuthenticationResponse(started)
+		}
+	})
+}
+
+func authenticationFloorPath(path string) bool {
+	apiBase := api.APIBasePath()
+	for _, prefix := range []string{
+		"/server/preferences/tokens",
+		apiBase + "/server/preferences/tokens",
+		"/server/security/report/",
+		"/debug/",
+		apiBase + "/debug/",
+		"/server/metrics/",
+		"/metrics/",
+	} {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	for _, exact := range []string{
+		"/server/preferences/token/create",
+		"/server/preferences/token/restore",
+		"/server/preferences/token/reveal",
+		"/server/preferences/token/rotate",
+		"/server/preferences/token/revoke",
+		"/mcp",
+		"/api/mcp",
+		"/debug",
+		apiBase + "/server/auth/check",
+		apiBase + "/server/mcp",
+		apiBase + "/server/metrics",
+		"/server/metrics",
+		"/metrics",
+	} {
+		if path == exact {
+			return true
+		}
+	}
+	return false
+}
+
+type authenticationFloorWriter struct {
+	http.ResponseWriter
+	statusCode int
+}
+
+func (w *authenticationFloorWriter) WriteHeader(status int) {
+	if w.statusCode != 0 {
+		return
+	}
+	w.statusCode = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *authenticationFloorWriter) Write(body []byte) (int, error) {
+	if w.statusCode == 0 {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *authenticationFloorWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func padAuthenticationResponse(started time.Time) {
+	const floor = 100 * time.Millisecond
+	if remaining := floor - time.Since(started); remaining > 0 {
+		time.Sleep(remaining)
+	}
+}
+
 func (s *Server) authCheckUnauthorized(w http.ResponseWriter, invalid bool) {
 	setBearerChallenge(w, invalid)
 	s.tokenAPIError(w, http.StatusUnauthorized, "AUTHENTICATION_REQUIRED", "A valid bearer token is required")
@@ -200,8 +304,8 @@ func (s *Server) handleRestoreOwnerToken(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1024)
-	if err := r.ParseForm(); err != nil || !validCSRF(r) {
-		s.errorResponse(w, r, "Invalid CSRF token", http.StatusForbidden)
+	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
+		s.errorResponse(w, r, "CSRF token validation failed", http.StatusForbidden)
 		return
 	}
 	if s.db == nil {
@@ -517,6 +621,10 @@ func (s *Server) revokePrimaryToken(w http.ResponseWriter, r *http.Request, isAP
 	}
 	counts, err := revokePrimaryOwner(r.Context(), s.db, identity.OwnerID)
 	if err != nil {
+		if errors.Is(err, database.ErrDatabaseSyncing) {
+			s.writeDatabaseSyncMaintenanceResponse(w, r)
+			return
+		}
 		log.Printf("primary token revocation failed: owner=%s error=%v", identity.OwnerID, err)
 		s.tokenUnavailable(w, r, isAPI)
 		return
@@ -710,9 +818,9 @@ func (s *Server) setTokenRevocationClearSiteData(w http.ResponseWriter) {
 	if !s.config.Web.Headers.ClearSiteData.OnTokenRevocation {
 		return
 	}
-	value := `"cache", "cookies", "storage"`
+	value := `"cache", "storage"`
 	if s.config.Web.Headers.ClearSiteData.ExecutionContexts {
-		value = `"cache", "cookies", "storage", "executionContexts"`
+		value = `"cache", "storage", "executionContexts"`
 	}
 	w.Header().Set("Clear-Site-Data", value)
 }
@@ -720,8 +828,8 @@ func (s *Server) setTokenRevocationClearSiteData(w http.ResponseWriter) {
 func (s *Server) handleForgetOwnerToken(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	r.Body = http.MaxBytesReader(w, r.Body, 1024)
-	if err := r.ParseForm(); err != nil || !validCSRF(r) {
-		s.errorResponse(w, r, "Invalid CSRF token", http.StatusForbidden)
+	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
+		s.errorResponse(w, r, "CSRF token validation failed", http.StatusForbidden)
 		return
 	}
 	if r.FormValue("confirm") != "yes" {
@@ -802,19 +910,86 @@ func (s *Server) populateTokensPageData(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *Server) setTokenViewCookie(w http.ResponseWriter, r *http.Request, target string) {
+	value, err := s.signTokenViewCookie(target, time.Now().UTC())
+	if err != nil {
+		log.Printf("WARN: cannot create signed token view cookie: %v", err)
+		return
+	}
 	secure := strings.HasPrefix(s.reportOrigin(r), "https://") && !strings.HasSuffix(strings.ToLower(r.Host), ".b32.i2p")
-	http.SetCookie(w, &http.Cookie{Name: tokenViewCookieName, Value: target, Path: "/server/preferences/tokens", MaxAge: 60, HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: tokenViewCookieName, Value: value, Path: "/server/preferences/tokens", MaxAge: 60, HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode})
+}
+
+func (s *Server) signTokenViewCookie(target string, now time.Time) (string, error) {
+	if strings.TrimSpace(target) == "" || strings.Contains(target, ".") {
+		return "", errors.New("token view target is invalid")
+	}
+	key, _, err := s.tokenViewSigningKeys(now)
+	if err != nil {
+		return "", err
+	}
+	var nonceBytes [16]byte
+	if _, err := rand.Read(nonceBytes[:]); err != nil {
+		return "", fmt.Errorf("generate token view nonce: %w", err)
+	}
+	nonce := base64.RawURLEncoding.EncodeToString(nonceBytes[:])
+	expiresAt := now.Add(time.Minute).Unix()
+	payload := target + "." + nonce + "." + strconv.FormatInt(expiresAt, 10)
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte("v1." + payload))
+	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
+}
+
+func (s *Server) tokenViewSigningKeys(now time.Time) (current, previous []byte, resultErr error) {
+	if s.db == nil {
+		return nil, nil, errors.New("token view signing database is unavailable")
+	}
+	encoded, found, err := database.GetAppSecret(context.Background(), s.db, "cookie_signing_key")
+	if err != nil || !found {
+		return nil, nil, errors.New("cookie signing key is unavailable")
+	}
+	current, err = base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(current) != 32 {
+		return nil, nil, errors.New("cookie signing key is invalid")
+	}
+	previousEncoded, previousFound, err := database.GetAppSecret(context.Background(), s.db, "cookie_signing_key_previous")
+	if err != nil || !previousFound {
+		return current, nil, nil
+	}
+	previousUntilValue, untilFound, err := database.GetAppSecret(context.Background(), s.db, "cookie_signing_key_previous_until")
+	if err != nil || !untilFound {
+		return current, nil, nil
+	}
+	previousUntil, err := time.Parse(time.RFC3339Nano, previousUntilValue)
+	if err != nil || !now.Before(previousUntil) {
+		return current, nil, nil
+	}
+	previous, err = base64.StdEncoding.DecodeString(previousEncoded)
+	if err != nil || len(previous) != 32 {
+		return current, nil, nil
+	}
+	return current, previous, nil
 }
 
 func (s *Server) consumeTokenViewCookie(w http.ResponseWriter, r *http.Request, identity database.TokenIdentity, records []database.TokenRecord, data map[string]interface{}) {
+	if r.Method == http.MethodHead {
+		return
+	}
 	cookie, err := r.Cookie(tokenViewCookieName)
 	if err != nil || cookie.Value == "" {
 		return
 	}
 	secure := strings.HasPrefix(s.reportOrigin(r), "https://") && !strings.HasSuffix(strings.ToLower(r.Host), ".b32.i2p")
 	http.SetCookie(w, &http.Cookie{Name: tokenViewCookieName, Value: "", Path: "/server/preferences/tokens", MaxAge: -1, HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode})
+	target, nonce, expiresAt, valid := s.verifyTokenViewCookie(cookie.Value, time.Now().UTC())
+	if !valid {
+		return
+	}
+	claimed, err := database.ClaimTokenViewNonce(r.Context(), s.db, nonce, expiresAt)
+	if err != nil || !claimed {
+		return
+	}
 	for _, record := range records {
-		matches := cookie.Value == record.ID || cookie.Value == "primary" && record.Kind == "primary"
+		matches := target == record.ID || target == "primary" && record.Kind == "primary"
 		if !matches || record.Kind != "primary" && record.Kind != "linked" {
 			continue
 		}
@@ -826,6 +1001,50 @@ func (s *Server) consumeTokenViewCookie(w http.ResponseWriter, r *http.Request, 
 		data["RevealedToken"] = raw
 		return
 	}
+}
+
+func (s *Server) verifyTokenViewCookie(value string, now time.Time) (target, nonce string, expiresAt time.Time, valid bool) {
+	encodedPayload, encodedSignature, found := strings.Cut(value, ".")
+	if !found || encodedPayload == "" || encodedSignature == "" {
+		return "", "", time.Time{}, false
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(encodedPayload)
+	if err != nil || base64.RawURLEncoding.EncodeToString(payloadBytes) != encodedPayload {
+		return "", "", time.Time{}, false
+	}
+	parts := strings.Split(string(payloadBytes), ".")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return "", "", time.Time{}, false
+	}
+	nonceBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || len(nonceBytes) != 16 || base64.RawURLEncoding.EncodeToString(nonceBytes) != parts[1] {
+		return "", "", time.Time{}, false
+	}
+	expiryUnix, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil || strconv.FormatInt(expiryUnix, 10) != parts[2] || expiryUnix <= now.Unix() || expiryUnix > now.Add(time.Minute).Unix() {
+		return "", "", time.Time{}, false
+	}
+	supplied, err := base64.RawURLEncoding.DecodeString(encodedSignature)
+	if err != nil || len(supplied) != sha256.Size || base64.RawURLEncoding.EncodeToString(supplied) != encodedSignature {
+		return "", "", time.Time{}, false
+	}
+	current, previous, err := s.tokenViewSigningKeys(now)
+	if err != nil {
+		return "", "", time.Time{}, false
+	}
+	payload := "v1." + string(payloadBytes)
+	validMAC := func(key []byte) bool {
+		if len(key) == 0 {
+			return false
+		}
+		mac := hmac.New(sha256.New, key)
+		_, _ = mac.Write([]byte(payload))
+		return subtle.ConstantTimeCompare(mac.Sum(nil), supplied) == 1
+	}
+	if !validMAC(current) && !validMAC(previous) {
+		return "", "", time.Time{}, false
+	}
+	return parts[0], parts[1], time.Unix(expiryUnix, 0).UTC(), true
 }
 
 func tokenView(r *http.Request, item database.TokenRecord, now time.Time, lang string) tokenPageItem {
@@ -865,12 +1084,18 @@ func (s *Server) tokenIdentity(r *http.Request, apiRequest bool, w http.Response
 	} else if cookie, err := r.Cookie(ownerTokenCookieName); err == nil {
 		raw = cookie.Value
 	}
-	identity, err := database.LookupOwnerToken(r.Context(), s.db, raw, time.Now())
+	var identity database.TokenIdentity
+	var err error
+	if r.Method == http.MethodHead {
+		identity, err = database.CheckOwnerToken(r.Context(), s.db, raw, time.Now())
+	} else {
+		identity, err = database.LookupOwnerToken(r.Context(), s.db, raw, time.Now())
+	}
 	if err != nil {
 		if s.metrics != nil {
 			s.metrics.RecordAuth(method, "failed")
 		}
-		if !apiRequest && raw != "" {
+		if !apiRequest && raw != "" && r.Method != http.MethodHead {
 			s.clearOwnerTokenCookie(w, r)
 		}
 		return database.TokenIdentity{}, err
@@ -878,7 +1103,7 @@ func (s *Server) tokenIdentity(r *http.Request, apiRequest bool, w http.Response
 	if s.metrics != nil {
 		s.metrics.RecordAuth(method, "success")
 	}
-	if !apiRequest {
+	if !apiRequest && r.Method != http.MethodHead {
 		if identity.Kind != "primary" {
 			s.clearOwnerTokenCookie(w, r)
 			return database.TokenIdentity{}, database.ErrTokenNotFound
@@ -937,7 +1162,7 @@ func (s *Server) takeStrictTokenLimit(w http.ResponseWriter, r *http.Request, ow
 	if ownerID != "" {
 		client = "owner:" + ownerID
 	}
-	rule := s.config.Server.RateLimit.Strict
+	rule := s.config.Limit.Strict
 	allowed, retry, err := s.rateLimiter.allow(r.Context(), client, "strict", rule)
 	if err != nil {
 		s.tokenActionError(w, r, isTokenAPIRequest(r), http.StatusServiceUnavailable, "RATE_LIMIT_UNAVAILABLE", "Request limits are temporarily unavailable")
@@ -956,8 +1181,8 @@ func (s *Server) requireWebCSRF(w http.ResponseWriter, r *http.Request, isAPI bo
 		return true
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if err := r.ParseForm(); err != nil || !validCSRF(r) {
-		s.errorResponse(w, r, "Invalid CSRF token", http.StatusForbidden)
+	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
+		s.errorResponse(w, r, "CSRF token validation failed", http.StatusForbidden)
 		return false
 	}
 	return true

@@ -52,6 +52,8 @@ var templateVariables = map[string]bool{
 	"version": true, "mode": true, "reason": true, "path": true, "used_percent": true, "free": true,
 	"threshold_percent": true, "since": true, "task_name": true, "next_run": true, "current_version": true,
 	"new_version": true, "channel": true, "previous_version": true, "command": true,
+	"duration": true, "replayed": true, "conflicts": true, "attempts": true, "stage": true,
+	"cause": true, "recovered_at": true, "status": true,
 }
 
 func (m *Manager) CanSend() bool {
@@ -73,6 +75,7 @@ func (m *Manager) Notify(event string, values map[string]string) error {
 		return fmt.Errorf("admin notification recipient is not configured")
 	}
 	vars := m.globalVariables()
+	language := m.notificationLanguage()
 	for key, value := range values {
 		if strings.ContainsAny(key, "{}\r\n") {
 			continue
@@ -80,12 +83,21 @@ func (m *Manager) Notify(event string, values map[string]string) error {
 		if event == "database_error" && key == "error" {
 			value = sanitizeDatabaseNotificationError(value)
 		}
-		if key == "timestamp" || key == "since" || key == "expiry_date" || key == "valid_until" {
+		if key == "timestamp" || key == "since" || key == "recovered_at" || key == "expiry_date" || key == "valid_until" {
 			value = formatNotificationTime(value)
+		}
+		if key == "cause" || key == "status" {
+			translationKey := "maintenance.cause." + value
+			if key == "status" {
+				translationKey = "health.status." + value
+			}
+			if translated := i18n.Translate(language, translationKey); translated != translationKey {
+				value = translated
+			}
 		}
 		vars[key] = value
 	}
-	templateText, err := m.loadTemplateForLanguage(event, m.notificationLanguage())
+	templateText, err := m.loadTemplateForLanguage(event, language)
 	if err != nil {
 		return err
 	}
@@ -122,7 +134,7 @@ func (m *Manager) DryRun() ([]string, error) {
 	if m == nil || m.Templates == nil {
 		return nil, fmt.Errorf("built-in email templates are unavailable")
 	}
-	names := []string{"security_alert", "backup_complete", "backup_failed", "ssl_expiring", "ssl_renewed", "ssl_renewal_failed", "scheduler_error", "startup", "shutdown", "disk_low", "database_error", "update_available", "update_installed", "update_failed", "update_staged", "test"}
+	names := []string{"security_alert", "backup_complete", "backup_failed", "ssl_expiring", "ssl_renewed", "ssl_renewal_failed", "scheduler_error", "self_healing_exhausted", "maintenance_entered", "maintenance_recovered", "startup", "shutdown", "disk_low", "database_error", "database_recovered", "update_available", "update_installed", "update_failed", "update_staged", "test"}
 	values := m.globalVariables()
 	values["ip"] = "192.168.1.100"
 	values["event"] = "Rate limit exceeded"
@@ -135,11 +147,18 @@ func (m *Manager) DryRun() ([]string, error) {
 	values["valid_until"] = formatNotificationTime(time.Now().Add(90 * 24 * time.Hour).Format(time.DateOnly))
 	values["next_retry"] = "in one hour"
 	values["reason"] = "signal"
+	values["stage"] = "checksum"
+	values["cause"] = "self_healing"
+	values["recovered_at"] = formatNotificationTime(time.Now().Format(time.RFC3339))
+	values["status"] = "healthy"
 	values["path"] = "/var/lib/countries"
 	values["used_percent"] = "90"
 	values["free"] = "2 GB"
 	values["threshold_percent"] = "85"
 	values["since"] = formatNotificationTime(time.Now().Add(-time.Minute).Format(time.RFC3339))
+	values["duration"] = "1 minute"
+	values["replayed"] = "2"
+	values["conflicts"] = "0"
 	values["task_name"] = "healthcheck_self"
 	values["next_run"] = "in five minutes"
 	values["current_version"] = m.Version
@@ -224,6 +243,12 @@ func (m *Manager) eventEnabled(name string) bool {
 		return events.SecurityAlert
 	case "scheduler_error":
 		return events.SchedulerError
+	case "self_healing_exhausted":
+		return true
+	case "maintenance_entered":
+		return m.Config.Server.Maintenance.Notify.OnEnter
+	case "maintenance_recovered":
+		return m.Config.Server.Maintenance.Notify.OnExit
 	case "update_available":
 		return events.UpdateAvailable
 	case "update_installed":
@@ -235,6 +260,8 @@ func (m *Manager) eventEnabled(name string) bool {
 	case "disk_low":
 		return true
 	case "database_error":
+		return m.Config.Server.Notifications.DatabaseError.Enabled
+	case "database_recovered":
 		return m.Config.Server.Notifications.DatabaseError.Enabled
 	case "test":
 		return true

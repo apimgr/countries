@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -22,14 +23,19 @@ import (
 	"log"
 	"math"
 	"os"
+	"os/user"
 	"path/filepath"
+	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/apimgr/countries/src/auditlog"
 	"github.com/apimgr/countries/src/database"
 	"github.com/apimgr/countries/src/paths"
+	"github.com/apimgr/countries/src/securitykey"
 	"golang.org/x/crypto/argon2"
 	"gopkg.in/yaml.v3"
 	_ "modernc.org/sqlite"
@@ -42,25 +48,29 @@ const (
 	defaultArchive   = int64(1 << 30)
 	defaultExpanded  = int64(4 << 30)
 	defaultFileCount = 10000
+	externalCertPath = "ssl-external/cert"
+	externalKeyPath  = "ssl-external/key"
 )
 
 // Manifest describes the archive payload and the files represented in it.
 type Manifest struct {
-	Version          string       `json:"version"`
-	CreatedAt        string       `json:"created_at"`
-	CreatedBy        string       `json:"created_by"`
-	AppVersion       string       `json:"app_version"`
-	Contents         []string     `json:"contents"`
-	Encrypted        bool         `json:"encrypted"`
-	EncryptionMethod string       `json:"encryption_method,omitempty"`
-	Checksum         string       `json:"checksum"`
-	SHA256           string       `json:"sha256"`
-	Type             string       `json:"type"`
-	SnapshotAt       string       `json:"snapshot_at"`
-	BaseBackup       string       `json:"base_backup,omitempty"`
-	BaseSHA256       string       `json:"base_sha256,omitempty"`
-	Deleted          []string     `json:"deleted,omitempty"`
-	Files            []FileRecord `json:"files"`
+	Version          string            `json:"version"`
+	CreatedAt        string            `json:"created_at"`
+	CreatedBy        string            `json:"created_by"`
+	AppVersion       string            `json:"app_version"`
+	SourceDriver     string            `json:"source_driver,omitempty"`
+	ExternalTLSFiles map[string]string `json:"external_tls_files,omitempty"`
+	Contents         []string          `json:"contents"`
+	Encrypted        bool              `json:"encrypted"`
+	EncryptionMethod string            `json:"encryption_method,omitempty"`
+	Checksum         string            `json:"-"`
+	SHA256           string            `json:"sha256"`
+	Type             string            `json:"type"`
+	SnapshotAt       string            `json:"snapshot_at"`
+	BaseBackup       string            `json:"base_backup,omitempty"`
+	BaseSHA256       string            `json:"base_sha256,omitempty"`
+	Deleted          []string          `json:"deleted,omitempty"`
+	Files            []FileRecord      `json:"files"`
 }
 
 // FileRecord carries the full archive's content index used by verification and incrementals.
@@ -78,6 +88,13 @@ type Limits struct {
 	MaxFiles        int
 	MaxFileSize     int64
 	MaxRatio        int64
+	MaxPathLength   int
+}
+
+var ErrRestoreLimit = errors.New("ERR_RESTORE_LIMIT")
+
+func restoreLimitError(message string) error {
+	return fmt.Errorf("%w: %s", ErrRestoreLimit, message)
 }
 
 // Options specifies the source roots and backup policy.
@@ -90,13 +107,15 @@ type Options struct {
 	SecretsDB          *sql.DB
 	SourceDatabasePath string
 	BackupDir          string
+	CacheDir           string
 	AppVersion         string
 	CreatedBy          string
 	Password           string
 	Compliance         bool
 	IncludeSSL         bool
 	IncludeData        bool
-	TLSFiles           []string
+	TLSFiles           map[string]string
+	ExternalTLSFiles   map[string]string
 	Type               string
 	SnapshotAt         time.Time
 	BaseBackup         string
@@ -124,13 +143,17 @@ type Result struct {
 
 // RestoreOptions identifies the installation roots and the active database path.
 type RestoreOptions struct {
-	ConfigDir           string
-	DataDir             string
-	DatabasePath        string
-	RemoteDatabase      *sql.DB
-	SecretsDB           *sql.DB
-	TLSFileDestinations map[string]string
-	Limits              Limits
+	ConfigDir               string
+	DataDir                 string
+	CacheDir                string
+	LogsDir                 string
+	DatabasePath            string
+	EncryptionKey           string
+	ScheduledBackupPassword string
+	RemoteDatabase          *sql.DB
+	SecretsDB               *sql.DB
+	TLSFileDestinations     map[string]string
+	Limits                  Limits
 }
 
 // Create writes a single verified archive. The compressed tar stream is held
@@ -180,7 +203,7 @@ func Create(ctx context.Context, destination string, options Options) (Result, e
 		expandedSize += int64(len(file.content))
 	}
 	if options.Type == "full" {
-		remoteDatabase := strings.EqualFold(strings.TrimSpace(options.DatabaseDriver), "libsql") || strings.EqualFold(strings.TrimSpace(options.DatabaseDriver), "turso")
+		remoteDatabase := isRemoteDatabaseDriver(options.DatabaseDriver)
 		if _, ok := files["data/server.db"]; !ok && !remoteDatabase {
 			return Result{}, errors.New("main database is missing from backup input")
 		}
@@ -190,11 +213,11 @@ func Create(ctx context.Context, destination string, options Options) (Result, e
 		if basePath == "" {
 			return Result{}, errors.New("incremental backup requires the base archive path")
 		}
-		base, err := Verify(ctx, basePath, options.Password, options.Limits)
+		base, err := VerifyWithCacheDir(ctx, basePath, options.Password, options.Limits, options.CacheDir)
 		if err != nil {
 			return Result{}, fmt.Errorf("verify incremental base: %w", err)
 		}
-		if base.Manifest.Type != "full" || filepath.Base(options.BaseBackup) != options.BaseBackup || filepath.Base(basePath) != options.BaseBackup || base.SHA256 != options.BaseSHA256 {
+		if base.Manifest.Type != "full" || filepath.Base(options.BaseBackup) != options.BaseBackup || filepath.Base(basePath) != options.BaseBackup || !strings.EqualFold(base.Manifest.SHA256, options.BaseSHA256) {
 			return Result{}, errors.New("incremental base must name a valid full backup and match its checksum")
 		}
 		baseFiles := make(map[string]FileRecord, len(base.Manifest.Files))
@@ -244,6 +267,27 @@ func Create(ctx context.Context, destination string, options Options) (Result, e
 	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
 		return Result{}, fmt.Errorf("create backup directory: %w", err)
 	}
+	archiveStageDir, err := createCacheTempDir(options.CacheDir, "countries-backup-archive-")
+	if err != nil {
+		return Result{}, fmt.Errorf("create archive staging workspace: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(archiveStageDir) }()
+	archiveStagePath := filepath.Join(archiveStageDir, "archive.tmp")
+	archiveStage, err := os.OpenFile(archiveStagePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return Result{}, fmt.Errorf("create staged backup archive: %w", err)
+	}
+	if _, err := archiveStage.Write(payload); err != nil {
+		_ = archiveStage.Close()
+		return Result{}, fmt.Errorf("write staged backup archive: %w", err)
+	}
+	if err := archiveStage.Sync(); err != nil {
+		_ = archiveStage.Close()
+		return Result{}, fmt.Errorf("sync staged backup archive: %w", err)
+	}
+	if err := archiveStage.Close(); err != nil {
+		return Result{}, fmt.Errorf("close staged backup archive: %w", err)
+	}
 	temporary, err := os.CreateTemp(filepath.Dir(destination), ".backup-verify-*.tmp")
 	if err != nil {
 		return Result{}, fmt.Errorf("create backup candidate: %w", err)
@@ -254,9 +298,24 @@ func Create(ctx context.Context, destination string, options Options) (Result, e
 		_ = temporary.Close()
 		return Result{}, err
 	}
-	if _, err := temporary.Write(payload); err != nil {
+	stagedArchive, err := os.Open(archiveStagePath)
+	if err != nil {
 		_ = temporary.Close()
-		return Result{}, fmt.Errorf("write backup candidate: %w", err)
+		return Result{}, fmt.Errorf("open staged backup archive: %w", err)
+	}
+	copied, copyErr := io.Copy(temporary, stagedArchive)
+	closeErr := stagedArchive.Close()
+	if copyErr != nil {
+		_ = temporary.Close()
+		return Result{}, errors.Join(fmt.Errorf("copy staged backup archive: %w", copyErr), closeErr)
+	}
+	if closeErr != nil {
+		_ = temporary.Close()
+		return Result{}, fmt.Errorf("close staged backup archive: %w", closeErr)
+	}
+	if copied != int64(len(payload)) {
+		_ = temporary.Close()
+		return Result{}, fmt.Errorf("copy staged backup archive: copied %d of %d bytes", copied, len(payload))
 	}
 	if err := temporary.Sync(); err != nil {
 		_ = temporary.Close()
@@ -265,7 +324,7 @@ func Create(ctx context.Context, destination string, options Options) (Result, e
 	if err := temporary.Close(); err != nil {
 		return Result{}, err
 	}
-	verified, err := Verify(ctx, candidatePath, options.Password, options.Limits)
+	verified, err := VerifyWithCacheDir(ctx, candidatePath, options.Password, options.Limits, options.CacheDir)
 	if err != nil {
 		return Result{}, fmt.Errorf("verify newly created backup: %w", err)
 	}
@@ -304,7 +363,7 @@ func CaptureSnapshot(ctx context.Context, options Options) (*Snapshot, error) {
 }
 
 func captureSnapshotFiles(ctx context.Context, options Options) (map[string]fileData, error) {
-	remoteDatabase := strings.EqualFold(strings.TrimSpace(options.DatabaseDriver), "libsql") || strings.EqualFold(strings.TrimSpace(options.DatabaseDriver), "turso")
+	remoteDatabase := isRemoteDatabaseDriver(options.DatabaseDriver)
 	if options.DatabasePath == "" {
 		options.DatabasePath = filepath.Join(options.DataDir, "db", "server.db")
 	}
@@ -335,7 +394,7 @@ func captureSnapshotFiles(ctx context.Context, options Options) (map[string]file
 		options.DatabasePath = ""
 		options.SourceDatabasePath = ""
 	} else {
-		snapshotDir, err := paths.CreateTempDir("countries")
+		snapshotDir, err := createSnapshotTempDir(options.CacheDir)
 		if err != nil {
 			return nil, fmt.Errorf("create database snapshot workspace: %w", err)
 		}
@@ -378,6 +437,25 @@ func captureSnapshotFiles(ctx context.Context, options Options) (map[string]file
 	return files, nil
 }
 
+func createSnapshotTempDir(cacheDir string) (string, error) {
+	return createCacheTempDir(cacheDir, "countries-backup-")
+}
+
+func createCacheTempDir(cacheDir, prefix string) (string, error) {
+	if strings.TrimSpace(cacheDir) == "" {
+		return "", errors.New("backup cache directory is required for temporary staging")
+	}
+	tempRoot := filepath.Join(cacheDir, "tmp")
+	info, err := os.Lstat(tempRoot)
+	if err != nil {
+		return "", fmt.Errorf("inspect backup temporary directory %s: %w", tempRoot, err)
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("backup temporary path is not a safe directory: %s", tempRoot)
+	}
+	return os.MkdirTemp(tempRoot, prefix)
+}
+
 type appSecretRecord struct {
 	Name      string `json:"name"`
 	Value     string `json:"value"`
@@ -417,8 +495,51 @@ func decodeAppSecrets(data []byte) ([]appSecretRecord, error) {
 	return secrets, nil
 }
 
+func remoteRestoreKeyMaterialMismatch(ctx context.Context, db *sql.DB, configDir string, entries map[string][]byte, archived []appSecretRecord) (bool, string, error) {
+	archivedSecrets := make(map[string]string, len(archived))
+	for _, item := range archived {
+		archivedSecrets[item.Name] = item.Value
+	}
+	liveSecret, found, err := database.GetAppSecret(ctx, db, "installation_secret")
+	if err != nil {
+		return false, "", err
+	}
+	if found && archivedSecrets["installation_secret"] != liveSecret {
+		return true, "installation_secret", nil
+	}
+	archivedPublic := entries["config/security/pgp.pub.asc"]
+	archivedFingerprint := ""
+	if len(archivedPublic) > 0 {
+		archivedFingerprint, err = securitykey.Fingerprint(archivedPublic)
+		if err != nil {
+			return false, "", fmt.Errorf("read archived OpenPGP fingerprint: %w", err)
+		}
+	}
+	var liveFingerprint string
+	err = db.QueryRowContext(ctx, `SELECT fingerprint FROM pgp_keys WHERE revoked = FALSE ORDER BY created_at DESC LIMIT 1`).Scan(&liveFingerprint)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, "", fmt.Errorf("read live OpenPGP fingerprint: %w", err)
+	}
+	if liveFingerprint == "" && configDir != "" {
+		livePublic, readErr := os.ReadFile(filepath.Join(configDir, "security", "pgp.pub.asc"))
+		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			return false, "", fmt.Errorf("read live OpenPGP public key: %w", readErr)
+		}
+		if len(livePublic) > 0 {
+			liveFingerprint, err = securitykey.Fingerprint(livePublic)
+			if err != nil {
+				return false, "", fmt.Errorf("read live OpenPGP fingerprint: %w", err)
+			}
+		}
+	}
+	if !strings.EqualFold(archivedFingerprint, liveFingerprint) && (archivedFingerprint != "" || liveFingerprint != "") {
+		return true, "pgp_fingerprint", nil
+	}
+	return false, "", nil
+}
+
 func exportAppSecrets(ctx context.Context, options Options) ([]byte, error) {
-	remoteDatabase := strings.EqualFold(strings.TrimSpace(options.DatabaseDriver), "libsql") || strings.EqualFold(strings.TrimSpace(options.DatabaseDriver), "turso")
+	remoteDatabase := isRemoteDatabaseDriver(options.DatabaseDriver)
 	db := options.SecretsDB
 	closeDB := false
 	if db == nil {
@@ -474,19 +595,32 @@ func scrubOperatorToken(contents []byte) ([]byte, error) {
 	if err := yaml.Unmarshal(contents, &values); err != nil {
 		return nil, err
 	}
-	server, ok := values["server"].(map[string]any)
-	if !ok {
+	changed := false
+	if server, ok := values["server"].(map[string]any); ok {
+		if _, exists := server["token"]; exists {
+			server["token"] = ""
+			changed = true
+		}
+	}
+	if backup, ok := values["backup"].(map[string]any); ok {
+		if encryption, ok := backup["encryption"].(map[string]any); ok {
+			if _, exists := encryption["password"]; exists {
+				encryption["password"] = ""
+				changed = true
+			}
+		}
+	}
+	if !changed {
 		return contents, nil
 	}
-	if _, exists := server["token"]; !exists {
-		return contents, nil
-	}
-	server["token"] = ""
 	return yaml.Marshal(values)
 }
 
-func verifyArchiveExtraction(ctx context.Context, entries map[string][]byte, limits Limits) error {
-	tempDir, err := paths.CreateTempDir("countries")
+func verifyArchiveExtraction(ctx context.Context, entries map[string][]byte, limits Limits, cacheDir string) error {
+	tempDir, err := createCacheTempDir(cacheDir, "countries-backup-verify-")
+	if strings.TrimSpace(cacheDir) == "" {
+		tempDir, err = paths.CreateTempDir("countries")
+	}
 	if err != nil {
 		return fmt.Errorf("create backup verification extraction directory: %w", err)
 	}
@@ -521,13 +655,26 @@ func verifyArchiveExtraction(ctx context.Context, entries map[string][]byte, lim
 // Verify authenticates, decompresses, checks the manifest and checksums, and
 // validates any included SQLite database without extracting files to disk.
 func Verify(ctx context.Context, path, password string, limits Limits) (Result, error) {
+	return verify(ctx, path, password, limits, "")
+}
+
+// VerifyWithCacheDir verifies an archive while keeping extraction and database
+// integrity work under the application's startup-created cache temporary dir.
+func VerifyWithCacheDir(ctx context.Context, path, password string, limits Limits, cacheDir string) (Result, error) {
+	return verify(ctx, path, password, limits, cacheDir)
+}
+
+func verify(ctx context.Context, path, password string, limits Limits, cacheDir string) (Result, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return Result{}, fmt.Errorf("open backup: %w", err)
 	}
 	limits = normalizedLimits(limits)
-	if info.Size() <= 0 || info.Size() > limits.MaxArchiveSize {
+	if info.Size() <= 0 {
 		return Result{}, fmt.Errorf("backup archive has invalid size %d", info.Size())
+	}
+	if info.Size() > limits.MaxArchiveSize {
+		return Result{}, restoreLimitError(fmt.Sprintf("backup archive exceeds maximum size of %d bytes", limits.MaxArchiveSize))
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -542,7 +689,7 @@ func Verify(ctx context.Context, path, password string, limits Limits) (Result, 
 		return Result{}, fmt.Errorf("close backup: %w", closeErr)
 	}
 	if int64(len(payload)) > limits.MaxArchiveSize {
-		return Result{}, errors.New("backup archive exceeds configured size limit")
+		return Result{}, restoreLimitError("backup archive exceeds configured size limit")
 	}
 	archiveBytes, encrypted, err := maybeDecrypt(payload, password)
 	if err != nil {
@@ -582,9 +729,6 @@ func Verify(ctx context.Context, path, password string, limits Limits) (Result, 
 	if encrypted && manifest.EncryptionMethod != "AES-256-GCM" {
 		return Result{}, errors.New("backup manifest has an unsupported encryption method")
 	}
-	if manifest.Checksum != manifestChecksum(manifest.Files) {
-		return Result{}, errors.New("backup manifest checksum mismatch")
-	}
 	if manifest.SHA256 != fileIndexSHA256(manifest.Files) {
 		return Result{}, errors.New("backup manifest SHA-256 mismatch")
 	}
@@ -594,11 +738,14 @@ func Verify(ctx context.Context, path, password string, limits Limits) (Result, 
 	if err := verifyContentsList(manifest); err != nil {
 		return Result{}, err
 	}
-	if err := verifyArchiveExtraction(ctx, entries, limits); err != nil {
+	if err := verifyExternalTLSManifest(manifest, entries); err != nil {
+		return Result{}, err
+	}
+	if err := verifyArchiveExtraction(ctx, entries, limits, cacheDir); err != nil {
 		return Result{}, err
 	}
 	if dbBytes, ok := entries["data/server.db"]; ok {
-		if err := verifySQLite(ctx, dbBytes); err != nil {
+		if err := verifySQLite(ctx, dbBytes, cacheDir); err != nil {
 			return Result{}, err
 		}
 	}
@@ -608,11 +755,11 @@ func Verify(ctx context.Context, path, password string, limits Limits) (Result, 
 		if !safeArchivePath(manifest.BaseBackup) || filepath.Base(manifest.BaseBackup) != manifest.BaseBackup || len(manifest.BaseSHA256) != sha256.Size*2 {
 			return Result{}, errors.New("incremental manifest has an invalid base reference")
 		}
-		base, err := Verify(ctx, filepath.Join(filepath.Dir(path), manifest.BaseBackup), password, limits)
+		base, err := verify(ctx, filepath.Join(filepath.Dir(path), manifest.BaseBackup), password, limits, cacheDir)
 		if err != nil {
 			return Result{}, fmt.Errorf("ERR_BASE_MISSING: verify incremental base: %w", err)
 		}
-		if base.Manifest.Type != "full" || !strings.EqualFold(base.SHA256, manifest.BaseSHA256) {
+		if base.Manifest.Type != "full" || !strings.EqualFold(base.Manifest.SHA256, manifest.BaseSHA256) {
 			return Result{}, errors.New("ERR_BASE_CORRUPT: incremental base checksum or type is invalid")
 		}
 		for _, deleted := range manifest.Deleted {
@@ -628,10 +775,15 @@ func Verify(ctx context.Context, path, password string, limits Limits) (Result, 
 // extracted content under a private project-scoped temporary directory, then
 // atomically replaces only paths rooted under ConfigDir or DataDir.
 func Restore(ctx context.Context, path, password string, options RestoreOptions) (Manifest, error) {
-	verified, err := Verify(ctx, path, password, options.Limits)
+	options.Limits = normalizedRestoreLimits(options.Limits)
+	verified, err := VerifyWithCacheDir(ctx, path, password, options.Limits, options.CacheDir)
 	if err != nil {
 		return Manifest{}, err
 	}
+	if verified.Manifest.Encrypted && options.ScheduledBackupPassword == "" {
+		return Manifest{}, errors.New("encrypted restore requires a new scheduled-backup password")
+	}
+	restoreDeleted := append([]string(nil), verified.Manifest.Deleted...)
 	payload, err := os.ReadFile(path)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("read backup: %w", err)
@@ -648,18 +800,14 @@ func Restore(ctx context.Context, path, password string, options RestoreOptions)
 		return Manifest{}, err
 	}
 	limits := normalizedLimits(options.Limits)
-	combinedArchiveSize := int64(len(payload))
+	var baseEntries map[string][]byte
 	if verified.Manifest.Type == "incremental" {
 		basePath := filepath.Join(filepath.Dir(path), verified.Manifest.BaseBackup)
 		basePayload, err := os.ReadFile(basePath)
 		if err != nil {
 			return Manifest{}, fmt.Errorf("ERR_BASE_MISSING: read incremental base: %w", err)
 		}
-		if int64(len(basePayload)) > limits.MaxArchiveSize-combinedArchiveSize {
-			return Manifest{}, errors.New("combined backup archives exceed restore archive size limit")
-		}
-		combinedArchiveSize += int64(len(basePayload))
-		baseVerified, err := Verify(ctx, basePath, password, options.Limits)
+		baseVerified, err := VerifyWithCacheDir(ctx, basePath, password, options.Limits, options.CacheDir)
 		if err != nil {
 			return Manifest{}, fmt.Errorf("ERR_BASE_CORRUPT: verify incremental base: %w", err)
 		}
@@ -670,8 +818,11 @@ func Restore(ctx context.Context, path, password string, options RestoreOptions)
 		if err != nil {
 			return Manifest{}, err
 		}
-		baseEntries, err := readArchive(ctx, baseArchive, int64(len(basePayload)), normalizedLimits(options.Limits))
+		baseEntries, err = readArchive(ctx, baseArchive, int64(len(basePayload)), normalizedLimits(options.Limits))
 		if err != nil {
+			return Manifest{}, err
+		}
+		if err := validateRestoreExpansion(baseEntries, entries, limits); err != nil {
 			return Manifest{}, err
 		}
 		for name, content := range entries {
@@ -686,6 +837,11 @@ func Restore(ctx context.Context, path, password string, options RestoreOptions)
 			delete(baseEntries, name)
 		}
 		entries = baseEntries
+	} else if err := validateRestoreExpansion(nil, entries, limits); err != nil {
+		return Manifest{}, err
+	}
+	if err := remapExternalTLS(entries, &restoreDeleted, verified.Manifest.ExternalTLSFiles, options.ConfigDir); err != nil {
+		return Manifest{}, err
 	}
 	var appSecrets []appSecretRecord
 	_, hasAppSecrets := entries["app_secrets.json"]
@@ -695,23 +851,39 @@ func Restore(ctx context.Context, path, password string, options RestoreOptions)
 			return Manifest{}, fmt.Errorf("decode archived application secrets: %w", err)
 		}
 	}
-	if len(entries)-1 > limits.MaxFiles {
-		return Manifest{}, errors.New("combined backup exceeds maximum file count")
-	}
-	var expanded int64
-	for name, content := range entries {
-		if name == manifestName {
-			continue
+	if options.RemoteDatabase != nil {
+		mismatch, reason, err := remoteRestoreKeyMaterialMismatch(ctx, options.RemoteDatabase, options.ConfigDir, entries, appSecrets)
+		if err != nil {
+			return Manifest{}, fmt.Errorf("compare remote restore key material: %w", err)
 		}
-		expanded += int64(len(content))
-		if int64(len(content)) > limits.MaxFileSize || expanded > limits.MaxExpandedSize {
-			return Manifest{}, errors.New("combined backup exceeds restore size limits")
+		if mismatch {
+			delete(entries, "app_secrets.json")
+			delete(entries, "config/secrets.yml")
+			for name := range entries {
+				if strings.HasPrefix(name, "config/security/pgp.") {
+					delete(entries, name)
+				}
+			}
+			restoreDeleted = filterRemoteKeyMaterialDeletes(restoreDeleted)
+			log.Printf("WARN: restore.key_material_kept mismatch=%s", reason)
+			if err := auditlog.WriteAndMirror(options.LogsDir, options.RemoteDatabase, auditlog.Event{
+				Event: "restore.key_material_kept", Category: "backup", Severity: "warn",
+				Actor: auditlog.Actor{Type: "system"}, Result: "success", Details: map[string]any{"mismatch": reason},
+			}, time.Now().UTC()); err != nil {
+				log.Printf("WARN: could not record restore key-material audit event")
+			}
+			hasAppSecrets = false
 		}
 	}
-	if limits.MaxRatio > 0 && combinedArchiveSize > 0 && expanded > combinedArchiveSize*limits.MaxRatio {
-		return Manifest{}, errors.New("combined backup exceeds restore compression ratio limit")
+	if options.ScheduledBackupPassword != "" {
+		if err := setScheduledBackupPassword(entries, options.ScheduledBackupPassword, options.EncryptionKey, filepath.Join(options.ConfigDir, "secrets.yml")); err != nil {
+			return Manifest{}, fmt.Errorf("prepare scheduled-backup password: %w", err)
+		}
 	}
-	tempDir, err := paths.CreateTempDir("countries")
+	tempDir, err := createCacheTempDir(options.CacheDir, "countries-restore-")
+	if strings.TrimSpace(options.CacheDir) == "" {
+		tempDir, err = paths.CreateTempDir("countries")
+	}
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -744,15 +916,13 @@ func Restore(ctx context.Context, path, password string, options RestoreOptions)
 	var afterInstall func() error
 	if options.RemoteDatabase != nil || hasAppSecrets {
 		afterInstall = func() error {
-			if options.RemoteDatabase != nil {
-				if _, hasSQLiteDatabase := entries["data/server.db"]; hasSQLiteDatabase {
-					databasePath := options.DatabasePath
-					if databasePath == "" {
-						databasePath = filepath.Join(options.DataDir, "db", "server.db")
-					}
-					if _, err := database.SeedRemoteIfEmpty(ctx, options.RemoteDatabase, databasePath); err != nil {
-						return fmt.Errorf("seed empty remote database from restored server.db: %w", err)
-					}
+			if options.RemoteDatabase != nil && shouldSeedRemoteDatabase(verified.Manifest, entries) {
+				databasePath := options.DatabasePath
+				if databasePath == "" {
+					databasePath = filepath.Join(options.DataDir, "db", "server.db")
+				}
+				if _, err := database.SeedRemoteIfEmpty(ctx, options.RemoteDatabase, databasePath); err != nil {
+					return fmt.Errorf("seed empty remote database from restored server.db: %w", err)
 				}
 			}
 			if hasAppSecrets {
@@ -787,10 +957,255 @@ func Restore(ctx context.Context, path, password string, options RestoreOptions)
 			return nil
 		}
 	}
-	if err := installStaged(ctx, staged, options.ConfigDir, options.DataDir, options.DatabasePath, options.TLSFileDestinations, verified.Manifest.Deleted, afterInstall); err != nil {
+	if err := installStaged(ctx, staged, options.ConfigDir, options.DataDir, options.DatabasePath, options.TLSFileDestinations, restoreDeleted, afterInstall); err != nil {
 		return Manifest{}, err
 	}
 	return verified.Manifest, nil
+}
+
+func normalizedRestoreLimits(limits Limits) Limits {
+	limits = normalizedLimits(limits)
+	if limits.MaxFileSize < limits.MaxExpandedSize {
+		limits.MaxFileSize = limits.MaxExpandedSize
+	}
+	return limits
+}
+
+func shouldSeedRemoteDatabase(manifest Manifest, entries map[string][]byte) bool {
+	if _, exists := entries["data/server.db"]; !exists {
+		return false
+	}
+	driver := strings.ToLower(strings.TrimSpace(manifest.SourceDriver))
+	if driver != "" {
+		return normalizedSourceDriver(driver) == "sqlite"
+	}
+	for _, name := range manifest.Contents {
+		if name == "data/server.db" {
+			return true
+		}
+	}
+	return false
+}
+
+func remapExternalTLS(entries map[string][]byte, deleted *[]string, external map[string]string, configDir string) error {
+	paths := map[string]string{"ssl.cert": externalCertPath, "ssl.key": externalKeyPath}
+	destinations := map[string]string{"ssl.cert": "external-cert.pem", "ssl.key": "external-key.pem"}
+	for key, source := range external {
+		archivePath, ok := paths[key]
+		filename := destinations[key]
+		if !ok || strings.TrimSpace(source) == "" {
+			return errors.New("backup manifest has invalid external TLS metadata")
+		}
+		if strings.TrimSpace(configDir) == "" {
+			return errors.New("restore config directory is required for external TLS files")
+		}
+		content, exists := entries[archivePath]
+		if !exists {
+			return fmt.Errorf("backup is missing referenced external TLS file %q", archivePath)
+		}
+		configPath := "config/ssl/" + filename
+		if existing, exists := entries[configPath]; exists && !bytes.Equal(existing, content) {
+			return fmt.Errorf("external TLS restore path %q collides with archived content", configPath)
+		}
+		entries[configPath] = content
+		delete(entries, archivePath)
+		destination, err := filepath.Abs(filepath.Join(configDir, "ssl", filename))
+		if err != nil {
+			return err
+		}
+		if err := rewriteExternalTLSSetting(entries, key, destination); err != nil {
+			return err
+		}
+	}
+	if deleted != nil {
+		for index, name := range *deleted {
+			switch name {
+			case externalCertPath:
+				(*deleted)[index] = "config/ssl/external-cert.pem"
+			case externalKeyPath:
+				(*deleted)[index] = "config/ssl/external-key.pem"
+			}
+		}
+	}
+	return nil
+}
+
+func rewriteExternalTLSSetting(entries map[string][]byte, setting, destination string) error {
+	parts := strings.Split(setting, ".")
+	if len(parts) != 2 || parts[0] != "ssl" {
+		return errors.New("invalid external TLS setting")
+	}
+	updated := false
+	for name, content := range entries {
+		if !strings.HasPrefix(name, "config/") {
+			continue
+		}
+		switch {
+		case strings.HasSuffix(name, ".yml"), strings.HasSuffix(name, ".yaml"):
+		default:
+			continue
+		}
+		var document yaml.Node
+		if err := yaml.Unmarshal(content, &document); err != nil {
+			return fmt.Errorf("parse restored configuration %q: %w", name, err)
+		}
+		if len(document.Content) == 0 {
+			continue
+		}
+		value := yamlNodeAtPath(document.Content[0], parts...)
+		if value == nil {
+			continue
+		}
+		if value.Kind != yaml.ScalarNode {
+			return fmt.Errorf("restored configuration %q has a non-scalar %s setting", name, setting)
+		}
+		value.Value = destination
+		encoded, err := yaml.Marshal(&document)
+		if err != nil {
+			return fmt.Errorf("encode restored configuration %q: %w", name, err)
+		}
+		entries[name] = encoded
+		updated = true
+	}
+	if updated {
+		return nil
+	}
+	content, exists := entries["config/server.yml"]
+	if !exists {
+		return errors.New("backup is missing config/server.yml for external TLS settings")
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(content, &document); err != nil {
+		return fmt.Errorf("parse restored server configuration: %w", err)
+	}
+	if len(document.Content) == 0 {
+		document = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
+	}
+	if document.Content[0].Kind != yaml.MappingNode {
+		return errors.New("restored server configuration root is not a mapping")
+	}
+	setYAMLNodePath(document.Content[0], parts, destination)
+	encoded, err := yaml.Marshal(&document)
+	if err != nil {
+		return fmt.Errorf("encode restored server configuration: %w", err)
+	}
+	entries["config/server.yml"] = encoded
+	return nil
+}
+
+func yamlNodeAtPath(node *yaml.Node, parts ...string) *yaml.Node {
+	for _, part := range parts {
+		if node == nil || node.Kind != yaml.MappingNode {
+			return nil
+		}
+		var next *yaml.Node
+		for index := 0; index+1 < len(node.Content); index += 2 {
+			if node.Content[index].Value == part {
+				next = node.Content[index+1]
+				break
+			}
+		}
+		node = next
+	}
+	return node
+}
+
+func setYAMLNodePath(root *yaml.Node, parts []string, value string) {
+	node := root
+	for _, part := range parts[:len(parts)-1] {
+		child := yamlNodeAtPath(node, part)
+		if child == nil {
+			key := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: part}
+			child = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			node.Content = append(node.Content, key, child)
+		}
+		node = child
+	}
+	key := parts[len(parts)-1]
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		if node.Content[index].Value == key {
+			node.Content[index+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
+			return
+		}
+	}
+	node.Content = append(node.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value},
+	)
+}
+
+func setScheduledBackupPassword(entries map[string][]byte, password, fallbackEncryptionKey, existingSecretsPath string) error {
+	const secretsPath = "config/secrets.yml"
+	var document yaml.Node
+	content, exists := entries[secretsPath]
+	if !exists && existingSecretsPath != "" {
+		var err error
+		content, err = os.ReadFile(existingSecretsPath)
+		if err == nil {
+			entries[secretsPath] = content
+			exists = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("read current secrets file: %w", err)
+		}
+	}
+	if exists {
+		if err := yaml.Unmarshal(content, &document); err != nil {
+			return fmt.Errorf("parse restored secrets file: %w", err)
+		}
+	}
+	if len(document.Content) == 0 {
+		document = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
+	}
+	root := document.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return errors.New("restored secrets root is not a mapping")
+	}
+	key := ""
+	if keyNode := yamlNodeAtPath(root, "server", "security", "encryption_key"); keyNode != nil && keyNode.Kind == yaml.ScalarNode {
+		key = strings.TrimSpace(keyNode.Value)
+	}
+	if key == "" {
+		key = strings.TrimSpace(fallbackEncryptionKey)
+		if key != "" {
+			setYAMLNodePath(root, []string{"server", "security", "encryption_key"}, key)
+		}
+	}
+	decodedKey, err := base64.StdEncoding.DecodeString(key)
+	if err != nil || len(decodedKey) != 32 {
+		return errors.New("restored encryption key is unavailable or invalid")
+	}
+	block, err := aes.NewCipher(decodedKey)
+	if err != nil {
+		return fmt.Errorf("initialize restored secret encryption: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return fmt.Errorf("initialize restored secret encryption: %w", err)
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return fmt.Errorf("generate restored secret nonce: %w", err)
+	}
+	sealed := gcm.Seal(nonce, nonce, []byte(password), nil)
+	stored := "enc:v1:" + base64.StdEncoding.EncodeToString(sealed)
+	setYAMLNodePath(root, []string{"server", "backup", "encryption_password"}, stored)
+	encoded, err := yaml.Marshal(&document)
+	if err != nil {
+		return fmt.Errorf("encode restored secrets file: %w", err)
+	}
+	entries[secretsPath] = encoded
+	return nil
+}
+
+func filterRemoteKeyMaterialDeletes(deleted []string) []string {
+	filtered := make([]string, 0, len(deleted))
+	for _, name := range deleted {
+		if name == "app_secrets.json" || name == "config/secrets.yml" || strings.HasPrefix(name, "config/security/pgp.") {
+			continue
+		}
+		filtered = append(filtered, name)
+	}
+	return filtered
 }
 
 func restoreAppSecretsIfAbsent(ctx context.Context, db *sql.DB, secrets []appSecretRecord) error {
@@ -852,48 +1267,103 @@ func backupInputs(options Options) ([]inputRoot, error) {
 		return nil, err
 	}
 	inputs := []inputRoot{{source: filepath.Join(configRoot, "server.yml"), archive: "config/server.yml"}}
-	for _, name := range []string{"server.d", "yaml.d", "secrets.yml", "assets", "template", "security"} {
+	for _, name := range []string{"server.d", "secrets.yml", "template"} {
 		inputs = append(inputs, inputRoot{source: filepath.Join(configRoot, name), archive: "config/" + name, optional: true})
 	}
+	for _, name := range []string{"pgp.pub.asc", "pgp.priv.asc.enc", "keyservers.state"} {
+		inputs = append(inputs, inputRoot{
+			source:   filepath.Join(configRoot, "security", name),
+			archive:  "config/security/" + name,
+			optional: true,
+		})
+	}
+	dataAssets := filepath.Join(dataRoot, "assets")
+	inputs = append(inputs, inputRoot{source: dataAssets, archive: "data/assets", optional: true})
 	if options.IncludeSSL {
 		inputs = append(inputs, inputRoot{source: filepath.Join(configRoot, "ssl"), archive: "config/ssl", optional: true})
 	}
 	if options.IncludeData {
-		inputs = append(inputs, inputRoot{source: dataRoot, archive: "data", optional: true, excludes: options.ExcludedDataPaths})
+		excludes := append([]string(nil), options.ExcludedDataPaths...)
+		excludes = append(excludes, dataAssets)
+		inputs = append(inputs, inputRoot{source: dataRoot, archive: "data", optional: true, excludes: excludes})
 	}
-	databasePath := options.DatabasePath
-	if databasePath == "" {
-		return inputs, nil
-	}
-	if !filepath.IsAbs(databasePath) {
-		databasePath = filepath.Join(dataRoot, databasePath)
-	}
-	databasePath, err = filepath.Abs(databasePath)
-	if err != nil {
-		return nil, err
-	}
-	inputs = append(inputs, inputRoot{source: databasePath, archive: "data/server.db"})
-	if options.SourceDatabasePath != "" {
-		excludedDatabase, err := filepath.Abs(options.SourceDatabasePath)
+	if databasePath := options.DatabasePath; databasePath != "" {
+		if !filepath.IsAbs(databasePath) {
+			databasePath = filepath.Join(dataRoot, databasePath)
+		}
+		databasePath, err = filepath.Abs(databasePath)
 		if err != nil {
 			return nil, err
 		}
-		for index := range inputs {
-			if inputs[index].archive == "data" {
-				inputs[index].excludes = append(inputs[index].excludes, excludedDatabase)
+		inputs = append(inputs, inputRoot{source: databasePath, archive: "data/server.db"})
+		if options.SourceDatabasePath != "" {
+			excludedDatabase, err := filepath.Abs(options.SourceDatabasePath)
+			if err != nil {
+				return nil, err
+			}
+			for index := range inputs {
+				if inputs[index].archive == "data" {
+					inputs[index].excludes = append(inputs[index].excludes, excludedDatabase)
+				}
 			}
 		}
 	}
-	for _, file := range options.TLSFiles {
+	for archivePath, file := range options.TLSFiles {
 		if strings.TrimSpace(file) != "" {
+			if !safeArchivePath(archivePath) || !strings.HasPrefix(archivePath, "connection-tls/") {
+				return nil, fmt.Errorf("invalid connection TLS archive path %q", archivePath)
+			}
 			abs, err := filepath.Abs(file)
 			if err != nil {
 				return nil, err
 			}
-			inputs = append(inputs, inputRoot{source: abs, archive: "connection-tls/" + filepath.Base(abs), optional: true})
+			inputs = append(inputs, inputRoot{source: abs, archive: archivePath})
 		}
 	}
+	externalTLSFiles, err := externalTLSArchiveSources(options)
+	if err != nil {
+		return nil, err
+	}
+	for archivePath, sourcePath := range externalTLSFiles {
+		inputs = append(inputs, inputRoot{source: sourcePath, archive: archivePath})
+	}
 	return inputs, nil
+}
+
+func externalTLSArchiveSources(options Options) (map[string]string, error) {
+	configSSL, err := filepath.Abs(filepath.Join(options.ConfigDir, "ssl"))
+	if err != nil {
+		return nil, err
+	}
+	files := make(map[string]string)
+	for key, source := range options.ExternalTLSFiles {
+		source = strings.TrimSpace(source)
+		if source == "" {
+			continue
+		}
+		var archivePath string
+		switch key {
+		case "ssl.cert":
+			archivePath = externalCertPath
+		case "ssl.key":
+			archivePath = externalKeyPath
+		default:
+			return nil, fmt.Errorf("unsupported external TLS setting %q", key)
+		}
+		absoluteSource, err := filepath.Abs(source)
+		if err != nil {
+			return nil, fmt.Errorf("resolve %s path: %w", key, err)
+		}
+		relative, err := filepath.Rel(configSSL, absoluteSource)
+		if err != nil {
+			return nil, err
+		}
+		if relative == "." || (relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))) {
+			continue
+		}
+		files[archivePath] = absoluteSource
+	}
+	return files, nil
 }
 
 type inputRoot struct {
@@ -918,7 +1388,7 @@ func collectFiles(ctx context.Context, roots []inputRoot, limits Limits) (map[st
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("inspect backup source %s: %w", root.source, err)
+			return nil, backupSourceError(root.source, "inspect", err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return nil, fmt.Errorf("backup source may not be a symlink: %s", root.source)
@@ -926,14 +1396,14 @@ func collectFiles(ctx context.Context, roots []inputRoot, limits Limits) (map[st
 		if info.IsDir() {
 			err = filepath.WalkDir(root.source, func(current string, entry os.DirEntry, walkErr error) error {
 				if walkErr != nil {
-					return walkErr
+					return backupSourceError(current, "read", walkErr)
 				}
 				if err := contextErr(ctx); err != nil {
 					return err
 				}
 				currentInfo, err := os.Lstat(current)
 				if err != nil {
-					return err
+					return backupSourceError(current, "inspect", err)
 				}
 				if currentInfo.Mode()&os.ModeSymlink != 0 || !currentInfo.IsDir() && !currentInfo.Mode().IsRegular() {
 					return fmt.Errorf("unsupported backup source type: %s", current)
@@ -947,7 +1417,15 @@ func collectFiles(ctx context.Context, roots []inputRoot, limits Limits) (map[st
 						return err
 					}
 					for _, excluded := range root.excludes {
-						if currentAbs == excluded {
+						excludedAbs, err := filepath.Abs(excluded)
+						if err != nil {
+							return err
+						}
+						relativeToExcluded, err := filepath.Rel(excludedAbs, currentAbs)
+						if err != nil {
+							return err
+						}
+						if relativeToExcluded == "." || (relativeToExcluded != ".." && !strings.HasPrefix(relativeToExcluded, ".."+string(filepath.Separator))) {
 							return nil
 						}
 					}
@@ -983,7 +1461,7 @@ func addFile(files map[string]fileData, name, source string, limits Limits, expa
 	}
 	info, err := os.Lstat(source)
 	if err != nil {
-		return err
+		return backupSourceError(source, "inspect", err)
 	}
 	if !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > limits.MaxFileSize {
 		return fmt.Errorf("invalid backup file %s (size %d)", source, info.Size())
@@ -994,12 +1472,12 @@ func addFile(files map[string]fileData, name, source string, limits Limits, expa
 	}
 	file, err := os.Open(source)
 	if err != nil {
-		return err
+		return backupSourceError(source, "open", err)
 	}
 	openedInfo, err := file.Stat()
 	if err != nil {
 		_ = file.Close()
-		return err
+		return backupSourceError(source, "inspect", err)
 	}
 	if !openedInfo.Mode().IsRegular() || openedInfo.Size() < 0 || openedInfo.Size() > limits.MaxFileSize || openedInfo.Size() > remaining {
 		_ = file.Close()
@@ -1016,10 +1494,10 @@ func addFile(files map[string]fileData, name, source string, limits Limits, expa
 	content, err := io.ReadAll(reader)
 	closeErr := file.Close()
 	if err != nil {
-		return err
+		return backupSourceError(source, "read", err)
 	}
 	if closeErr != nil {
-		return closeErr
+		return backupSourceError(source, "close", closeErr)
 	}
 	if int64(len(content)) > limits.MaxFileSize {
 		return fmt.Errorf("backup file %s exceeds configured size limit", source)
@@ -1028,8 +1506,31 @@ func addFile(files map[string]fileData, name, source string, limits Limits, expa
 		return errors.New("backup exceeds maximum expanded size")
 	}
 	*expandedSize += int64(len(content))
-	files[name] = fileData{content: content, mtime: openedInfo.ModTime().UnixNano()}
+	files[name] = fileData{content: content, mtime: openedInfo.ModTime().Unix()}
 	return nil
+}
+
+func backupSourceError(path, operation string, cause error) error {
+	if !errors.Is(cause, os.ErrPermission) {
+		return fmt.Errorf("%s backup source %s: %w", operation, path, cause)
+	}
+	owner := "unknown"
+	mode := "unknown"
+	if info, err := os.Lstat(path); err == nil {
+		mode = info.Mode().Perm().String()
+		value := reflect.Indirect(reflect.ValueOf(info.Sys()))
+		if value.IsValid() && value.Kind() == reflect.Struct {
+			uid := value.FieldByName("Uid")
+			if uid.IsValid() && uid.CanUint() {
+				owner = strconv.FormatUint(uid.Uint(), 10)
+			}
+		}
+	}
+	running := "unknown"
+	if account, err := user.Current(); err == nil {
+		running = account.Uid
+	}
+	return fmt.Errorf("%s %s: permission denied (owner %s, mode %s, running as %s): %w", operation, path, owner, mode, running, cause)
 }
 
 func buildManifest(files map[string]fileData, options Options) Manifest {
@@ -1045,32 +1546,55 @@ func buildManifest(files map[string]fileData, options Options) Manifest {
 		records = append(records, FileRecord{Path: name, Size: int64(len(file.content)), SHA256: hex.EncodeToString(digest[:]), MTime: file.mtime})
 	}
 	contents := append([]string(nil), names...)
+	externalSources, _ := externalTLSArchiveSources(options)
+	externalTLS := make(map[string]string)
+	for key, archivePath := range map[string]string{"ssl.cert": externalCertPath, "ssl.key": externalKeyPath} {
+		if _, external := externalSources[archivePath]; external {
+			if _, external := files[archivePath]; external || options.Type == "incremental" {
+				externalTLS[key] = options.ExternalTLSFiles[key]
+			}
+		}
+	}
+	if len(externalTLS) == 0 {
+		externalTLS = nil
+	}
 	return Manifest{
 		Version: "1.0.0", CreatedAt: options.SnapshotAt.Format(time.RFC3339), CreatedBy: options.CreatedBy,
-		AppVersion: options.AppVersion, Contents: contents, Encrypted: options.Password != "",
-		EncryptionMethod: encryptionMethod(options.Password), Checksum: manifestChecksum(records), SHA256: fileIndexSHA256(records), Type: options.Type,
+		AppVersion: options.AppVersion, SourceDriver: normalizedSourceDriver(options.DatabaseDriver), ExternalTLSFiles: externalTLS, Contents: contents, Encrypted: options.Password != "",
+		EncryptionMethod: encryptionMethod(options.Password), SHA256: fileIndexSHA256(records), Type: options.Type,
 		SnapshotAt: options.SnapshotAt.Format(time.RFC3339), BaseBackup: options.BaseBackup,
 		BaseSHA256: options.BaseSHA256, Deleted: append([]string(nil), options.Deleted...), Files: records,
 	}
 }
 
-func manifestChecksum(records []FileRecord) string {
+func normalizedSourceDriver(driver string) string {
+	driver = strings.ToLower(strings.TrimSpace(driver))
+	if driver == "" || driver == "sqlite3" || driver == "sqlite2" {
+		return "sqlite"
+	}
+	if driver == "turso" {
+		return "libsql"
+	}
+	return driver
+}
+
+func isRemoteDatabaseDriver(driver string) bool {
+	return normalizedSourceDriver(driver) != "sqlite"
+}
+
+func fileIndexSHA256(records []FileRecord) string {
 	copyRecords := append([]FileRecord(nil), records...)
 	sort.Slice(copyRecords, func(i, j int) bool { return copyRecords[i].Path < copyRecords[j].Path })
 	hash := sha256.New()
 	for _, record := range copyRecords {
-		_, _ = fmt.Fprintf(hash, "%s\x00%d\x00%s\n", record.Path, record.Size, record.SHA256)
+		_, _ = fmt.Fprintf(hash, "%s  %s\n", record.SHA256, record.Path)
 	}
-	return "sha256:" + hex.EncodeToString(hash.Sum(nil))
+	return hex.EncodeToString(hash.Sum(nil))
 }
 
 func hashHex(content []byte) string {
 	digest := sha256.Sum256(content)
 	return hex.EncodeToString(digest[:])
-}
-
-func fileIndexSHA256(records []FileRecord) string {
-	return strings.TrimPrefix(manifestChecksum(records), "sha256:")
 }
 
 func verifyContentsList(manifest Manifest) error {
@@ -1082,6 +1606,31 @@ func verifyContentsList(manifest Manifest) error {
 	for index, record := range manifest.Files {
 		if contents[index] != record.Path {
 			return errors.New("backup contents list does not match manifest file index")
+		}
+	}
+	return nil
+}
+
+func verifyExternalTLSManifest(manifest Manifest, entries map[string][]byte) error {
+	paths := map[string]string{"ssl.cert": externalCertPath, "ssl.key": externalKeyPath}
+	referenced := make(map[string]struct{}, len(manifest.ExternalTLSFiles))
+	for key, source := range manifest.ExternalTLSFiles {
+		archivePath, ok := paths[key]
+		if !ok || strings.TrimSpace(source) == "" || strings.ContainsRune(source, '\x00') {
+			return errors.New("backup manifest has invalid external TLS metadata")
+		}
+		if manifest.Type == "full" {
+			if _, exists := entries[archivePath]; !exists {
+				return fmt.Errorf("backup manifest references missing external TLS file %q", archivePath)
+			}
+		}
+		referenced[archivePath] = struct{}{}
+	}
+	for name := range entries {
+		if strings.HasPrefix(name, "ssl-external/") {
+			if _, ok := referenced[name]; !ok {
+				return fmt.Errorf("backup contains unreferenced external TLS file %q", name)
+			}
 		}
 	}
 	return nil
@@ -1230,7 +1779,7 @@ func parseEncryptedBackupHeader(payload []byte) (encryptedBackupHeader, error) {
 	position += 4
 	header.parallelism = binary.BigEndian.Uint32(payload[position : position+4])
 	position += 4
-	if header.memory < 8*1024 || header.memory > 256*1024 || header.iterations < 1 || header.iterations > 10 || header.parallelism < 1 || header.parallelism > 8 {
+	if header.memory < 8*1024 || header.memory > 64*1024 || header.iterations < 1 || header.iterations > 3 || header.parallelism < 1 || header.parallelism > 4 || header.memory < 8*header.parallelism {
 		return encryptedBackupHeader{}, errors.New("encrypted backup Argon2id parameters are outside safe bounds")
 	}
 	header.nonce = append([]byte(nil), payload[position:position+12]...)
@@ -1326,17 +1875,20 @@ func readArchive(ctx context.Context, archiveBytes []byte, compressedSize int64,
 		if !safeArchivePath(name) || header.Typeflag != tar.TypeReg {
 			return nil, fmt.Errorf("backup contains an unsupported or unsafe entry %q", header.Name)
 		}
+		if len(name) > limits.MaxPathLength {
+			return nil, restoreLimitError("backup entry path exceeds maximum path length")
+		}
 		if _, exists := entries[name]; exists {
 			return nil, fmt.Errorf("backup contains duplicate path %q", name)
 		}
 		if len(entries) >= limits.MaxFiles+1 {
-			return nil, errors.New("backup exceeds maximum file count")
+			return nil, restoreLimitError("backup exceeds maximum file count")
 		}
 		if header.Size < 0 || header.Size > limits.MaxFileSize {
-			return nil, fmt.Errorf("backup file %s exceeds maximum file size", name)
+			return nil, restoreLimitError(fmt.Sprintf("backup file %s exceeds maximum file size", name))
 		}
 		if header.Size > limits.MaxExpandedSize-expanded {
-			return nil, errors.New("backup exceeds maximum expanded size")
+			return nil, restoreLimitError("backup exceeds maximum expanded size")
 		}
 		expanded += header.Size
 		content, err := io.ReadAll(io.LimitReader(tarReader, header.Size+1))
@@ -1348,10 +1900,31 @@ func readArchive(ctx context.Context, archiveBytes []byte, compressedSize int64,
 		}
 		entries[name] = content
 	}
-	if compressedSize > 0 && (expanded/compressedSize > limits.MaxRatio || expanded/compressedSize == limits.MaxRatio && expanded%compressedSize != 0) {
-		return nil, errors.New("backup exceeds maximum compression ratio")
-	}
 	return entries, nil
+}
+
+func validateRestoreExpansion(baseEntries, incrementalEntries map[string][]byte, limits Limits) error {
+	fileCount := 0
+	var expanded int64
+	for _, archiveEntries := range []map[string][]byte{baseEntries, incrementalEntries} {
+		for name, content := range archiveEntries {
+			if name == manifestName {
+				continue
+			}
+			fileCount++
+			if fileCount > limits.MaxFiles {
+				return restoreLimitError("combined backup exceeds maximum file count")
+			}
+			if int64(len(content)) > limits.MaxFileSize {
+				return restoreLimitError(fmt.Sprintf("backup file %s exceeds maximum file size", name))
+			}
+			if int64(len(content)) > limits.MaxExpandedSize-expanded {
+				return restoreLimitError("combined backup exceeds maximum expanded size")
+			}
+			expanded += int64(len(content))
+		}
+	}
+	return nil
 }
 
 func verifyFileIndex(entries map[string][]byte, manifest Manifest) error {
@@ -1384,8 +1957,11 @@ func verifyFileIndex(entries map[string][]byte, manifest Manifest) error {
 	return nil
 }
 
-func verifySQLite(ctx context.Context, content []byte) error {
-	tempDir, err := paths.CreateTempDir("countries")
+func verifySQLite(ctx context.Context, content []byte, cacheDir string) error {
+	tempDir, err := createCacheTempDir(cacheDir, "countries-backup-sqlite-")
+	if strings.TrimSpace(cacheDir) == "" {
+		tempDir, err = paths.CreateTempDir("countries")
+	}
 	if err != nil {
 		return err
 	}
@@ -1730,7 +2306,7 @@ func ensureNoSymlinkAncestors(path string) error {
 }
 
 func supportedArchiveRoot(name string) bool {
-	return name == "app_secrets.json" || strings.HasPrefix(name, "config/") || strings.HasPrefix(name, "data/") || strings.HasPrefix(name, "connection-tls/")
+	return name == "app_secrets.json" || strings.HasPrefix(name, "config/") || strings.HasPrefix(name, "data/") || strings.HasPrefix(name, "connection-tls/") || strings.HasPrefix(name, "ssl-external/")
 }
 
 func writeAtomic(path string, content []byte) error {
@@ -1796,6 +2372,9 @@ func normalizedLimits(limits Limits) Limits {
 	}
 	if limits.MaxFiles <= 0 {
 		limits.MaxFiles = defaultFileCount
+	}
+	if limits.MaxPathLength <= 0 {
+		limits.MaxPathLength = 4096
 	}
 	if limits.MaxFileSize <= 0 {
 		limits.MaxFileSize = defaultFileCap

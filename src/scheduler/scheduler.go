@@ -2,9 +2,10 @@
 package scheduler
 
 import (
-	cryptorand "crypto/rand"
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -94,6 +95,8 @@ type Options struct {
 	MaxRetries      int
 	RetryDelay      time.Duration
 	Logf            func(level, format string, args ...any)
+	OnTaskAttempt   func(Task, error)
+	OnTaskResult    func(Task, error)
 }
 
 // Scheduler owns task registration, persistence, due-time calculation, and execution.
@@ -271,7 +274,7 @@ func (s *Scheduler) Register(task Task) error {
 		task.LastStatus = StatusPending
 	}
 	if task.Timeout <= 0 {
-		task.Timeout = time.Hour
+		task.Timeout = defaultTaskTimeout(task.Schedule, time.Now(), s.location)
 	}
 	if task.NextRun.IsZero() {
 		next, err := NextTime(task.Schedule, time.Now(), s.location)
@@ -358,11 +361,33 @@ func (s *Scheduler) UpdateConfiguration(timezone string, catchUpWindow time.Dura
 		}
 		if settings.Timeout > 0 {
 			current.Timeout = settings.Timeout
-		} else if current.Timeout <= 0 {
-			current.Timeout = time.Hour
+		} else {
+			current.Timeout = defaultTaskTimeout(current.Schedule, time.Now(), location)
 		}
 	}
 	return nil
+}
+
+func defaultTaskTimeout(schedule string, now time.Time, location *time.Location) time.Duration {
+	if location == nil {
+		location = time.UTC
+	}
+	next, err := NextTime(schedule, now, location)
+	if err != nil {
+		return time.Hour
+	}
+	following, err := NextTime(schedule, next, location)
+	if err != nil {
+		return time.Hour
+	}
+	timeout := following.Sub(next) / 2
+	if timeout < 10*time.Second {
+		timeout = 10 * time.Second
+	}
+	if timeout > time.Hour {
+		timeout = time.Hour
+	}
+	return timeout
 }
 
 // Restore loads persisted task state, retaining only tasks registered in this
@@ -431,6 +456,30 @@ func (s *Scheduler) Restore(ctx context.Context) error {
 			interruptedTask.LockedBy = old.LockedBy
 			interruptedTask.LockedAt = old.LockedAt
 			interruptedTasks[old.ID] = interruptedTask
+		} else if old.LastStatus != "" && !knownTaskStatus(old.LastStatus) {
+			lease := taskLease(current.Timeout)
+			stale := !old.LockedAt.IsZero() && !old.LockedAt.Add(lease).After(now)
+			deadCLI := false
+			if pid, ok := cliLockPID(old.LockedBy); ok {
+				deadCLI = !s.options.ProcessAlive(pid)
+			}
+			deadNodeProcess := false
+			if pid, ok := nodeLockPID(old.LockedBy, s.options.NodeID); ok {
+				deadNodeProcess = !s.options.ProcessAlive(pid)
+			}
+			recover := old.LockedBy == "" || old.LockedBy == s.lockHolder || stale || deadCLI || deadNodeProcess
+			if !recover {
+				protectedTasks[old.ID] = struct{}{}
+				continue
+			}
+			current.LastStatus = StatusInterrupted
+			current.NextRun = now
+			current.LockedBy = ""
+			current.LockedAt = time.Time{}
+			interruptedTask := *current
+			interruptedTask.LockedBy = old.LockedBy
+			interruptedTask.LockedAt = old.LockedAt
+			interruptedTasks[old.ID] = interruptedTask
 		}
 		if current.NextRun.IsZero() || old.Schedule != current.Schedule {
 			current.NextRun, err = NextTime(current.Schedule, now, s.location)
@@ -475,6 +524,15 @@ func (s *Scheduler) Restore(ctx context.Context) error {
 		cancel()
 	}
 	return nil
+}
+
+func knownTaskStatus(status string) bool {
+	switch status {
+	case StatusSuccess, StatusFailed, StatusRunning, StatusSkipped, StatusInterrupted:
+		return true
+	default:
+		return false
+	}
 }
 
 // Start starts the scheduler control loop once. Startup persistence errors are
@@ -659,6 +717,9 @@ func (s *Scheduler) execute(task Task) {
 	taskCtx, cancel := context.WithTimeout(runCtx, task.Timeout)
 	defer cancel()
 	err := invoke(taskCtx, task.Func)
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("task exceeded its %s deadline: %w", task.Timeout, err)
+	}
 	finished := time.Now()
 	status := StatusSuccess
 	message := ""
@@ -704,6 +765,9 @@ func (s *Scheduler) execute(task Task) {
 			}
 			cancel()
 		}
+		if s.options.OnTaskAttempt != nil {
+			s.options.OnTaskAttempt(updated, err)
+		}
 		if err != nil {
 			if task.RetryOnFail && updated.retries > 0 {
 				s.log("WARN", "scheduler task %q failed; retry %d/%d scheduled: %v", task.ID, updated.retries, task.MaxRetries, err)
@@ -717,6 +781,9 @@ func (s *Scheduler) execute(task Task) {
 			s.log("WARN", "scheduler could not persist task %q: %v", task.ID, persistErr)
 		} else if !released {
 			s.log("WARN", "scheduler lost the task lock for %q before it finished", task.ID)
+		}
+		if s.options.OnTaskResult != nil && (err == nil || !task.RetryOnFail || updated.retries == 0) {
+			s.options.OnTaskResult(updated, err)
 		}
 		return
 	}

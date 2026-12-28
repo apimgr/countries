@@ -84,7 +84,7 @@ countries --maintenance tor vanity apply [address-prefix] [--yes]
 countries --maintenance tor import-keys <absolute-path> [--yes]
 ```
 
-Regenerating or importing keys changes the onion identity; applying a vanity result also changes it. The commands prompt for confirmation unless `--yes` is supplied. A successful `--status` shows the local `.onion` and `.b32.i2p` addresses even when `tor.expose` or `i2p.expose` keeps them out of public autodiscovery. See the [configuration reference](configuration.md#tor-and-i2p) for overlay settings and defaults.
+Regenerating or importing keys changes the onion identity; applying a vanity result also changes it. The commands prompt for confirmation unless `--yes` is supplied. A successful `--status` shows the local `.onion` and `.b32.i2p` addresses even when `tor.expose` or `i2p.expose` keeps them out of public autodiscovery. See the [configuration reference](configuration.md#overlay-network-settings) for overlay settings and defaults.
 
 Tor `status` and `validate` can read local state when the server is stopped. Restart, regeneration, vanity search, and key import require the running server because it owns the Tor process.
 

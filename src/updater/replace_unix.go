@@ -10,9 +10,60 @@ import (
 	"syscall"
 )
 
+func resolveInstallPath(path string) (string, error) {
+	absolutePath, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	resolvedPath, err := filepath.EvalSymlinks(absolutePath)
+	if err != nil {
+		return "", fmt.Errorf("resolve installed executable: %w", err)
+	}
+	return resolvedPath, nil
+}
+
+func validateManualInstallTarget(path string, expectedUID int) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("inspect installed executable: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("installed executable is not a regular file")
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || expectedUID < 0 || int(owner.Uid) != expectedUID || os.Geteuid() != expectedUID {
+		return fmt.Errorf("installed executable is not owned by the effective user")
+	}
+	directory, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("inspect installed executable directory: %w", err)
+	}
+	directoryOwner, ok := directory.Sys().(*syscall.Stat_t)
+	if !ok || int(directoryOwner.Uid) != expectedUID || directory.Mode().Perm()&0o200 == 0 {
+		return fmt.Errorf("installed executable directory is not owner-writable by the effective user")
+	}
+	return nil
+}
+
 func CanApplyStaged() bool {
 	return os.Geteuid() == 0
 }
+
+func EffectiveUID() int { return os.Geteuid() }
+
+func consumeAttemptMarker(path string) error {
+	consumedPath := path + ".consumed"
+	if _, err := os.Lstat(consumedPath); err == nil {
+		return fmt.Errorf("consumed update attempt marker already exists")
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return os.Rename(path, consumedPath)
+}
+
+func setWindowsServiceFileOwner(string, string) error { return nil }
+
+func verifyWindowsServiceFileOwner(string, string) error { return nil }
 
 func replaceBinary(currentPath, newBinaryPath string) error {
 	info, err := os.Stat(currentPath)

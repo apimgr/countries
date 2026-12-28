@@ -136,19 +136,15 @@ func validateConfigSources(configPath string) error {
 			continue
 		}
 		candidate := cloneYAMLConfigNode(merged)
-		issues := mergeYAMLConfigNodes(candidate, defaultNode, normalizeYAMLConfigSource(source.Node), source.Path)
-		if len(issues) > 0 {
-			return fmt.Errorf("invalid configuration key %s", issues[0].Key)
+		normalized := normalizeYAMLConfigSource(source.Node)
+		for _, issue := range yamlConfigContainerIssues(merged, normalized, source.Path) {
+			return fmt.Errorf("invalid configuration container %s", issue.Key)
 		}
-		data, err := yaml.Marshal(candidate)
-		if err != nil {
-			return fmt.Errorf("validate configuration source %s", filepath.Base(source.Path))
-		}
-		if err := unmarshalConfigYAML(data, DefaultConfig()); err != nil {
-			if key := configErrorPath(err); key != "" {
-				return fmt.Errorf("invalid configuration key %s", key)
+		issues := mergeYAMLConfigNodes(candidate, merged, normalized, source.Path)
+		for _, issue := range issues {
+			if issue.Reason != "duplicate key" && issue.Reason != "null is not allowed" {
+				return fmt.Errorf("invalid configuration key %s", issue.Key)
 			}
-			return fmt.Errorf("invalid configuration values in %s", filepath.Base(source.Path))
 		}
 		merged = candidate
 	}

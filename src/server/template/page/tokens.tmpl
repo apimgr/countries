@@ -2,9 +2,9 @@
 {{define "title"}}{{t .Lang "tokens.title"}} · {{.AppName}}{{end}}
 {{define "meta"}}<meta name="url-prefix" content="{{.URLPrefix}}">
   <meta name="description" content="{{t .Lang "tokens.description"}}">
-  <meta name="owner-token-storage-key" content="countries_owner_token_gId2fHet">{{end}}
+{{end}}
 {{define "content"}}
-<main class="container container-sm" id="main-content">
+<main id="main-content" class="site-main"><div class="container container-sm">
     <header class="page-header"><nav class="breadcrumb" aria-label="Breadcrumb"><a class="nav-link" href="{{path .URLPrefix "/server/preferences"}}">{{t .Lang "tokens.back_preferences"}}</a></nav><h1 class="page-title">{{t .Lang "tokens.title"}}</h1><p class="page-lead">{{t .Lang "tokens.description"}}</p></header>
     {{if .TokenError}}<p class="alert alert-error" role="alert">{{if eq .TokenError "invalid"}}{{t .Lang "tokens.error_invalid"}}{{else}}{{t .Lang "error.generic"}}{{end}}</p>{{end}}
     {{if .NoticeKey}}<p class="alert alert-success" role="status">{{t .Lang .NoticeKey}}</p>{{end}}
@@ -96,5 +96,5 @@
       </section>
     </div>
     {{end}}
-  </main>
+  </div></main>
 {{end}}

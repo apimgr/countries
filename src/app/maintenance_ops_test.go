@@ -15,6 +15,7 @@ import (
 	"github.com/apimgr/countries/src/database"
 	backgroundscheduler "github.com/apimgr/countries/src/scheduler"
 	"github.com/apimgr/countries/src/testutil"
+	"gopkg.in/yaml.v3"
 )
 
 func maintenanceTestDB(t *testing.T) (*sql.DB, string) {
@@ -126,6 +127,13 @@ func TestMaintenanceDataExportAndDelete(t *testing.T) {
 	}
 	if owners != 0 || tokens != 0 {
 		t.Fatalf("data deletion left owners=%d tokens=%d", owners, tokens)
+	}
+	audit, err := os.ReadFile(filepath.Join(logsDir, "audit.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(audit), `"event":"compliance.data_deletion_requested"`) != 1 || strings.Count(string(audit), `"event":"compliance.data_deletion_completed"`) != 1 || !strings.Contains(string(audit), primary.OwnerID) {
+		t.Fatalf("deletion audit does not retain owner ID and both lifecycle events: %s", audit)
 	}
 }
 
@@ -324,10 +332,10 @@ func TestHasOnlyYes(t *testing.T) {
 }
 
 func TestMaintenanceDispatchAuthorizationAndDatabase(t *testing.T) {
-	if handled, err := runMaintenanceOps("unknown", nil, "", "", "", ""); handled || err != nil {
+	if handled, err := runMaintenanceOps("unknown", nil, "", "", "", "", config.CommandOptions{}); handled || err != nil {
 		t.Fatalf("runMaintenanceOps(unknown) = (%t, %v), want (false, nil)", handled, err)
 	}
-	if handled, err := runMaintenanceOps("token", nil, "", "", "", filepath.Join(testutil.TempDir(t), "missing.yml")); !handled || err == nil {
+	if handled, err := runMaintenanceOps("token", nil, "", "", "", filepath.Join(testutil.TempDir(t), "missing.yml"), config.CommandOptions{}); !handled || err == nil {
 		t.Fatalf("runMaintenanceOps(missing config) = (%t, %v), want handled error", handled, err)
 	}
 	cfg := config.DefaultConfig()
@@ -405,7 +413,23 @@ func TestMaintenanceSchedulerCommands(t *testing.T) {
 	if err := maintenanceSchedulerCommand(context.Background(), db, cfg, []string{"disable", "backup_hourly"}, configPath, logsDir); err != nil {
 		t.Fatalf("scheduler disable: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(configPath), "server.d", "maintenance.yml")); err != nil {
-		t.Fatalf("scheduler setting drop-in was not written: %v", err)
+	configData, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read scheduler configuration source: %v", err)
+	}
+	var configDocument map[string]any
+	if err := yaml.Unmarshal(configData, &configDocument); err != nil {
+		t.Fatalf("parse scheduler configuration source: %v", err)
+	}
+	scheduler, ok := configDocument["scheduler"].(map[string]any)
+	if !ok {
+		t.Fatalf("scheduler configuration missing from server.yml: %s", configData)
+	}
+	hourly, ok := scheduler["backup_hourly"].(map[string]any)
+	if !ok || hourly["enabled"] != false {
+		t.Fatalf("scheduler setting was not written to server.yml: %s", configData)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(configPath), "server.d")); !os.IsNotExist(err) {
+		t.Fatalf("scheduler command created server.d: %v", err)
 	}
 }

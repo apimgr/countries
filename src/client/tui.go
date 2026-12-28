@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/apimgr/countries/src/common/display"
 	"github.com/apimgr/countries/src/common/i18n"
 	"github.com/charmbracelet/bubbles/list"
 	tea "github.com/charmbracelet/bubbletea"
@@ -43,6 +44,7 @@ type clientTUI struct {
 	saveSetup   bool
 	setDefault  bool
 	theme       TUITheme
+	ascii       bool
 	stdout      io.Writer
 	stderr      io.Writer
 }
@@ -77,6 +79,7 @@ func newClientTUI(server string, cfg *cliConfig, configPath string, stdout, stde
 		configPath: configPath,
 		config:     cfg,
 		theme:      tuiTheme(cfg.TUI.Theme),
+		ascii:      !cfg.TUI.Unicode.Value,
 		screen:     "menu",
 		stdout:     stdout,
 		stderr:     stderr,
@@ -91,9 +94,31 @@ func newClientTUI(server string, cfg *cliConfig, configPath string, stdout, stde
 }
 
 func runClientTUI(server string, cfg *cliConfig, configPath string, stdout, stderr io.Writer) error {
-	program := tea.NewProgram(newClientTUI(server, cfg, configPath, stdout, stderr), tea.WithAltScreen())
+	options := []tea.ProgramOption{tea.WithAltScreen()}
+	if cfg.TUI.Mouse.Value {
+		options = append(options, tea.WithMouseCellMotion())
+	}
+	model := newClientTUI(server, cfg, configPath, stdout, stderr)
+	env := display.DetectDisplayEnv()
+	env.UnicodeEnabled = cfg.TUI.Unicode.Value
+	model.ascii = !env.SupportsUnicode()
+	program := tea.NewProgram(model, options...)
 	_, err := program.Run()
 	return err
+}
+
+func (model clientTUI) cursorSymbol() string {
+	if model.ascii {
+		return "|"
+	}
+	return "▏"
+}
+
+func (model clientTUI) maskSymbol() string {
+	if model.ascii {
+		return "*"
+	}
+	return "•"
 }
 
 func (model clientTUI) Init() tea.Cmd { return nil }
@@ -290,9 +315,9 @@ func (model clientTUI) View() string {
 	case model.showHelp:
 		content = strings.Join([]string{clientText(model.config.Lang, "tui.keyboard_help"), "", clientText(model.config.Lang, "tui.move_help"), clientText(model.config.Lang, "tui.select_help"), clientText(model.config.Lang, "tui.tab_help"), clientText(model.config.Lang, "tui.filter_help"), clientText(model.config.Lang, "tui.toggle_help"), clientText(model.config.Lang, "tui.back_help"), clientText(model.config.Lang, "tui.quit_help")}, "\n")
 	case model.screen == "setup-server":
-		content = clientText(model.config.Lang, "tui.first_setup") + "\n\n" + clientText(model.config.Lang, "tui.connect_server") + "\n" + clientText(model.config.Lang, "tui.server_url") + ": " + model.input + "▏\n\n" + clientText(model.config.Lang, "tui.test_connection")
+		content = clientText(model.config.Lang, "tui.first_setup") + "\n\n" + clientText(model.config.Lang, "tui.connect_server") + "\n" + clientText(model.config.Lang, "tui.server_url") + ": " + model.input + model.cursorSymbol() + "\n\n" + clientText(model.config.Lang, "tui.test_connection")
 	case model.screen == "setup-token":
-		content = clientText(model.config.Lang, "tui.first_setup") + "\n\n" + clientText(model.config.Lang, "tui.server_url") + ": " + model.server + "\n" + clientText(model.config.Lang, "tui.optional_token") + ": " + strings.Repeat("•", utf8.RuneCountInString(model.input)) + "▏\n\n" + clientText(model.config.Lang, "tui.token_prompt")
+		content = clientText(model.config.Lang, "tui.first_setup") + "\n\n" + clientText(model.config.Lang, "tui.server_url") + ": " + model.server + "\n" + clientText(model.config.Lang, "tui.optional_token") + ": " + strings.Repeat(model.maskSymbol(), utf8.RuneCountInString(model.input)) + model.cursorSymbol() + "\n\n" + clientText(model.config.Lang, "tui.token_prompt")
 	case model.screen == "setup-options":
 		saveMark, defaultMark := "[ ]", "[ ]"
 		if model.saveSetup {
@@ -307,7 +332,7 @@ func (model clientTUI) View() string {
 		for i, label := range model.fieldLabels {
 			value := model.fields[i]
 			if i == model.fieldIndex {
-				value = model.input + "▏"
+				value = model.input + model.cursorSymbol()
 			}
 			lines = append(lines, label+": "+value)
 		}
@@ -318,7 +343,7 @@ func (model clientTUI) View() string {
 		for i, label := range model.fieldLabels {
 			value := model.fields[i]
 			if i == model.fieldIndex {
-				value = model.input + "▏"
+				value = model.input + model.cursorSymbol()
 			}
 			lines = append(lines, label+": "+value)
 		}

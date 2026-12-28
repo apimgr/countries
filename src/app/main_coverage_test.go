@@ -39,6 +39,14 @@ func TestPromptBackupPasswordUsesProjectEnvironmentVariable(t *testing.T) {
 	}
 }
 
+func TestPromptNewScheduledBackupPasswordUsesEnvironmentVariable(t *testing.T) {
+	t.Setenv("COUNTRIES_BACKUP_PASSWORD_NEW", "new-backup-secret")
+	password, err := promptNewScheduledBackupPassword(nil, nil)
+	if err != nil || password != "new-backup-secret" {
+		t.Fatalf("promptNewScheduledBackupPassword() = %q, %v; want env password", password, err)
+	}
+}
+
 func TestMaybeEscalateSystemServiceRejectsUnrecognizedCommand(t *testing.T) {
 	if maybeEscalateSystemService("not-a-service-command", false) {
 		t.Fatal("unrecognized command attempted privilege escalation")

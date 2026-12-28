@@ -8,6 +8,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"database/sql"
 	"encoding/base64"
@@ -45,6 +46,11 @@ import (
 type contactPageData struct {
 	Request                                                             *http.Request
 	AppName                                                             string
+	Version, BuildDate, RepositoryURL                                   string
+	TorEnabled, TorRunning                                              bool
+	OnionAddress                                                        string
+	I2PEnabled, I2PRunning, I2PExpose                                   bool
+	I2PAddress                                                          string
 	Lang, Dir, Theme, Title, Description, Type, Token, Challenge, Error string
 	Path                                                                string
 	URLPrefix                                                           string
@@ -59,6 +65,20 @@ type contactPageData struct {
 	CaptchaProvider                                                     string
 	CaptchaSiteKey                                                      string
 	HasConsentCookie                                                    bool
+}
+
+func (s *Server) addContactFooterData(data *contactPageData) {
+	health := s.buildHealthResponse()
+	data.Version = health.Version
+	data.BuildDate = health.Build.Date
+	data.RepositoryURL = "https://github.com/apimgr/countries"
+	data.TorEnabled = health.Features.Tor.Enabled
+	data.TorRunning = health.Features.Tor.Running
+	data.OnionAddress = health.Features.Tor.Hostname
+	data.I2PEnabled = health.Features.I2P.Enabled
+	data.I2PRunning = health.Features.I2P.Running
+	data.I2PAddress = health.Features.I2P.Hostname
+	data.I2PExpose = s.config.Server.I2P.Expose
 }
 
 type contactAPIContextKey struct{}
@@ -213,10 +233,10 @@ func securityIDWindow(key []byte, supplied string, now time.Time) (int64, bool) 
 		return 0, false
 	}
 	window := now.Unix() / 172800
-	if hmac.Equal([]byte(supplied), []byte(securityIDFor(key, window))) {
+	if subtle.ConstantTimeCompare([]byte(supplied), []byte(securityIDFor(key, window))) == 1 {
 		return window, true
 	}
-	if hmac.Equal([]byte(supplied), []byte(securityIDFor(key, window-1))) {
+	if subtle.ConstantTimeCompare([]byte(supplied), []byte(securityIDFor(key, window-1))) == 1 {
 		return window - 1, true
 	}
 	return 0, false
@@ -238,10 +258,10 @@ func (s *Server) securityIDWindow(supplied string, now time.Time) (int64, bool) 
 }
 
 func (s *Server) validContactMAC(expected []byte, payload string, now time.Time) bool {
-	if hmac.Equal(expected, hmacBytes(s.contactKey, payload)) {
+	if subtle.ConstantTimeCompare(expected, hmacBytes(s.contactKey, payload)) == 1 {
 		return true
 	}
-	return len(s.contactPreviousKey) == 32 && now.Before(s.contactPreviousUntil) && hmac.Equal(expected, hmacBytes(s.contactPreviousKey, payload))
+	return len(s.contactPreviousKey) == 32 && now.Before(s.contactPreviousUntil) && subtle.ConstantTimeCompare(expected, hmacBytes(s.contactPreviousKey, payload)) == 1
 }
 
 func logInvalidSecurityID(r *http.Request, supplied string) {
@@ -378,13 +398,13 @@ func (s *Server) verifySimpleCaptcha(id, submitted string) bool {
 		}
 		got := sha256.Sum256([]byte(id + "|" + submitted))
 		want, err := hex.DecodeString(expected)
-		return err == nil && hmac.Equal(want, got[:])
+		return err == nil && subtle.ConstantTimeCompare(want, got[:]) == 1
 	}
 	contactUsedMu.Lock()
 	defer contactUsedMu.Unlock()
 	expected, ok := fallbackCaptchaAnswers[id]
 	delete(fallbackCaptchaAnswers, id)
-	return ok && hmac.Equal([]byte(expected), []byte(submitted))
+	return ok && subtle.ConstantTimeCompare([]byte(expected), []byte(submitted)) == 1
 }
 
 func (s *Server) handleContactPage(w http.ResponseWriter, r *http.Request) {
@@ -405,7 +425,7 @@ func (s *Server) handleContactPage(w http.ResponseWriter, r *http.Request) {
 	if suppliedSecurityID != "" && !securityMode {
 		logInvalidSecurityID(r, suppliedSecurityID)
 	}
-	data := contactPageData{Request: r, AppName: s.appName(), Lang: lang, Dir: i18n.Direction(lang), Theme: s.themeForRequest(r), Title: "Contact and reports", Description: "This form is only for security reports, terms violations at a URL on this site, DMCA notices and privacy requests. It cannot be used for support, bug reports, feature requests or general questions.", Type: typeName, Types: offeredContactTypes(r), SecurityURL: "/server/security", FQDN: contactRequestFQDN(s, r), Values: map[string]string{}, CSRFToken: csrfToken(w, r, strings.HasPrefix(s.reportOrigin(r), "https://")), AbuseEmail: s.abuseContactEmailForRequest(r), SecurityMode: securityMode, Path: r.URL.Path, URLPrefix: s.requestURLPrefix(r), HasConsentCookie: s.hasConsentCookie(r)}
+	data := contactPageData{Request: r, AppName: s.appName(), Lang: lang, Dir: i18n.Direction(lang), Theme: s.themeForRequest(r), Title: "Contact and reports", Description: "This form is only for security reports, terms violations at a URL on this site, DMCA notices and privacy requests. It cannot be used for support, bug reports, feature requests or general questions.", Type: typeName, Types: offeredContactTypes(r), SecurityURL: "/server/security", FQDN: contactRequestFQDN(s, r), Values: map[string]string{}, CSRFToken: s.csrfToken(w, r, strings.HasPrefix(s.reportOrigin(r), "https://")), AbuseEmail: s.abuseContactEmailForRequest(r), SecurityMode: securityMode, Path: r.URL.Path, URLPrefix: s.requestURLPrefix(r), HasConsentCookie: s.hasConsentCookie(r)}
 	if r.URL.Query().Get("sent") == "1" {
 		data.Success = s.config.Server.Pages.Contact.SuccessMessage
 		data.Type = ""
@@ -431,6 +451,7 @@ func (s *Server) handleContactPage(w http.ResponseWriter, r *http.Request) {
 			data.Values["request_user_agent"] = r.UserAgent()
 		}
 	}
+	s.addContactFooterData(&data)
 	s.renderTemplateResponse(w, r, "contact.html", data, http.StatusOK)
 }
 
@@ -445,7 +466,7 @@ func (s *Server) contactEditData(w http.ResponseWriter, r *http.Request, kind st
 	values["form_token"] = fmt.Sprintf("%d.%s.%s", issued, nonce, hex.EncodeToString(hmacBytes(s.contactKey, "contact-form|"+payload)))
 	values["captcha_id"] = id
 	values["captcha_answer"] = ""
-	return contactPageData{Request: r, AppName: s.appName(), Lang: lang, Dir: i18n.Direction(lang), Theme: s.themeForRequest(r), Title: "Contact and reports", Description: "This form is only for security reports, terms violations at a URL on this site, DMCA notices and privacy requests. It cannot be used for support, bug reports, feature requests or general questions.", Type: kind, Values: values, SecurityID: values["security_id"], SecurityMode: kind == "security", FQDN: contactRequestFQDN(s, r), AbuseEmail: s.abuseContactEmailForRequest(r), CSRFToken: csrfToken(w, r, strings.HasPrefix(s.reportOrigin(r), "https://")), Token: values["form_token"], Challenge: question, CaptchaProvider: s.contactCaptchaProvider(r), CaptchaSiteKey: s.config.Server.Pages.Contact.CaptchaSiteKey, Path: r.URL.Path, URLPrefix: s.requestURLPrefix(r), HasConsentCookie: s.hasConsentCookie(r)}, nil
+	return contactPageData{Request: r, AppName: s.appName(), Lang: lang, Dir: i18n.Direction(lang), Theme: s.themeForRequest(r), Title: "Contact and reports", Description: "This form is only for security reports, terms violations at a URL on this site, DMCA notices and privacy requests. It cannot be used for support, bug reports, feature requests or general questions.", Type: kind, Values: values, SecurityID: values["security_id"], SecurityMode: kind == "security", FQDN: contactRequestFQDN(s, r), AbuseEmail: s.abuseContactEmailForRequest(r), CSRFToken: s.csrfToken(w, r, strings.HasPrefix(s.reportOrigin(r), "https://")), Token: values["form_token"], Challenge: question, CaptchaProvider: s.contactCaptchaProvider(r), CaptchaSiteKey: s.config.Server.Pages.Contact.CaptchaSiteKey, Path: r.URL.Path, URLPrefix: s.requestURLPrefix(r), HasConsentCookie: s.hasConsentCookie(r)}, nil
 }
 
 func randomContactNonce() string {
@@ -655,12 +676,13 @@ func returnContactSuccess(w http.ResponseWriter, r *http.Request, s *Server, for
 }
 
 func (s *Server) renderContactReview(w http.ResponseWriter, r *http.Request, kind string, values map[string]string, honeypot bool, message string) {
-	data := contactPageData{Request: r, AppName: s.appName(), Lang: s.languageForRequest(w, r), Dir: i18n.Direction(s.languageForRequest(w, r)), Theme: s.themeForRequest(r), Title: "Review your report", Description: "Review the information before sending.", Type: kind, Values: values, Review: true, Token: s.issueReviewToken(values, kind, honeypot), CSRFToken: csrfToken(w, r, strings.HasPrefix(s.reportOrigin(r), "https://")), Error: message, Path: r.URL.Path, URLPrefix: s.requestURLPrefix(r), HasConsentCookie: s.hasConsentCookie(r)}
+	data := contactPageData{Request: r, AppName: s.appName(), Lang: s.languageForRequest(w, r), Dir: i18n.Direction(s.languageForRequest(w, r)), Theme: s.themeForRequest(r), Title: "Review your report", Description: "Review the information before sending.", Type: kind, Values: values, Review: true, Token: s.issueReviewToken(values, kind, honeypot), CSRFToken: s.csrfToken(w, r, strings.HasPrefix(s.reportOrigin(r), "https://")), Error: message, Path: r.URL.Path, URLPrefix: s.requestURLPrefix(r), HasConsentCookie: s.hasConsentCookie(r)}
 	if isContactAPI(r) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "data": map[string]interface{}{"review": map[string]string{"type": kind, "email": values["email"], "subject": values["subject"]}, "review_token": data.Token, "form_token": values["form_token"], "confirm_after_seconds": s.config.Server.Pages.Contact.Antispam.ReviewMinSeconds}})
 		return
 	}
+	s.addContactFooterData(&data)
 	s.renderTemplateResponse(w, r, "contact.html", data, http.StatusOK)
 }
 
@@ -1078,7 +1100,7 @@ func (s *Server) handleSecurityReportStatus(w http.ResponseWriter, r *http.Reque
 	var storedHash, status, comment string
 	var disclosure, closed, lastUsed sql.NullString
 	err := s.db.QueryRow(`SELECT token_hash,status,researcher_comment,disclosure_date,closed_at,token_last_used FROM security_reports WHERE tracking_id=?`, id).Scan(&storedHash, &status, &comment, &disclosure, &closed, &lastUsed)
-	if err != nil || !hmac.Equal([]byte(storedHash), []byte(hashText)) {
+	if err != nil || subtle.ConstantTimeCompare([]byte(storedHash), []byte(hashText)) != 1 {
 		s.errorResponse(w, r, "Page not found", http.StatusNotFound)
 		return
 	}
@@ -1093,20 +1115,26 @@ func (s *Server) handleSecurityReportStatus(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	var result sql.Result
-	err = database.Write(r.Context(), s.db, func(tx *sql.Tx) error {
-		var err error
-		result, err = tx.ExecContext(r.Context(), `UPDATE security_reports SET token_last_used=? WHERE tracking_id=? AND token_hash=? AND (token_last_used IS NULL OR token_last_used < ?)`, today, id, hashText, today)
-		return err
-	})
-	if err != nil {
-		s.errorResponse(w, r, "Page not found", http.StatusNotFound)
-		return
-	}
-	count, _ := result.RowsAffected()
-	if count != 1 {
-		s.errorResponse(w, r, "Page not found", http.StatusNotFound)
-		return
+	if r.Method != http.MethodHead {
+		var result sql.Result
+		err = database.Write(r.Context(), s.db, func(tx *sql.Tx) error {
+			var err error
+			result, err = tx.ExecContext(r.Context(), `UPDATE security_reports SET token_last_used=? WHERE tracking_id=? AND token_hash=? AND (token_last_used IS NULL OR token_last_used < ?)`, today, id, hashText, today)
+			return err
+		})
+		if err != nil {
+			if errors.Is(err, database.ErrDatabaseSyncing) {
+				s.writeDatabaseSyncMaintenanceResponse(w, r)
+				return
+			}
+			s.errorResponse(w, r, "Page not found", http.StatusNotFound)
+			return
+		}
+		count, _ := result.RowsAffected()
+		if count != 1 {
+			s.errorResponse(w, r, "Page not found", http.StatusNotFound)
+			return
+		}
 	}
 	data := s.pageContext(w, r, "/server/security/report")
 	data["TrackingID"], data["ReportStatus"], data["ResearcherComment"] = id, status, comment
@@ -1135,7 +1163,7 @@ func (s *Server) handleContactSubmit(w http.ResponseWriter, r *http.Request) {
 		s.errorResponse(w, r, "Please submit the form from this site", http.StatusBadRequest)
 		return
 	}
-	if !isContactAPI(r) && !validCSRF(r) {
+	if !isContactAPI(r) && !s.validCSRF(r) {
 		contactLogBlocked(r, "shape")
 		s.errorResponse(w, r, "Please check the submitted fields", http.StatusBadRequest)
 		return
@@ -1196,6 +1224,10 @@ func (s *Server) handleContactSubmit(w http.ResponseWriter, r *http.Request) {
 	if r.FormValue("step") == "edit" {
 		data, err := s.contactEditData(w, r, kind, values)
 		if err != nil {
+			if errors.Is(err, database.ErrDatabaseSyncing) {
+				s.writeDatabaseSyncMaintenanceResponse(w, r)
+				return
+			}
 			s.errorResponse(w, r, "Form unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -1203,6 +1235,7 @@ func (s *Server) handleContactSubmit(w http.ResponseWriter, r *http.Request) {
 			s.jsonResponse(w, map[string]interface{}{"ok": true, "data": map[string]interface{}{"form_token": data.Token, "captcha": map[string]string{"provider": "simple", "captcha_id": data.Values["captcha_id"], "question": data.Challenge}}})
 			return
 		}
+		s.addContactFooterData(&data)
 		s.renderTemplateResponse(w, r, "contact.html", data, http.StatusOK)
 		return
 	}
@@ -1323,6 +1356,10 @@ func (s *Server) handleContactSubmit(w http.ResponseWriter, r *http.Request) {
 	if kind == "security" {
 		trackingID, statusToken, encryptedBody, bodyAlg, err := s.storeSecurityReport(values)
 		if err != nil {
+			if errors.Is(err, database.ErrDatabaseSyncing) {
+				s.writeDatabaseSyncMaintenanceResponse(w, r)
+				return
+			}
 			s.errorResponse(w, r, "Report delivery is unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -1389,6 +1426,7 @@ func (s *Server) handleContactSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		lang := s.languageForRequest(w, r)
 		data := contactPageData{Request: r, AppName: s.appName(), Lang: lang, Dir: i18n.Direction(lang), Theme: s.themeForRequest(r), Title: "Security report received", Description: "We received your report.", Success: message, Path: r.URL.Path, URLPrefix: s.requestURLPrefix(r), HasConsentCookie: s.hasConsentCookie(r)}
+		s.addContactFooterData(&data)
 		s.renderTemplateResponse(w, r, "contact.html", data, http.StatusOK)
 		return
 	}
@@ -1488,6 +1526,10 @@ func (s *Server) handleContactAPI(w http.ResponseWriter, r *http.Request) {
 	token := s.issueContactFormToken()
 	captcha, err := s.contactCaptchaDescriptor(w, r)
 	if err != nil {
+		if errors.Is(err, database.ErrDatabaseSyncing) {
+			s.writeDatabaseSyncMaintenanceResponse(w, r)
+			return
+		}
 		writeAPIError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "Captcha is unavailable")
 		return
 	}

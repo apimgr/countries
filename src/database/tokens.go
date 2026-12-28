@@ -6,6 +6,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -92,13 +93,34 @@ func LookupOwnerToken(ctx context.Context, db *sql.DB, raw string, now time.Time
 			return err
 		}
 		var expires, revoked sql.NullInt64
-		var lastUsed sql.NullInt64
-		query := fmt.Sprintf(`SELECT %s, owner_id, kind, scope, token_prefix, expires_at, revoked_at, last_used_at FROM api_tokens WHERE token_hash = ?`, idColumn)
-		if err := tx.QueryRowContext(ctx, query, tokenHash(raw)).Scan(&identity.TokenID, &identity.OwnerID, &identity.Kind, &identity.Scope, &identity.Prefix, &expires, &revoked, &lastUsed); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrTokenNotFound
-			}
+		query := fmt.Sprintf(`SELECT token_hash, %s, owner_id, kind, scope, token_prefix, expires_at, revoked_at FROM api_tokens WHERE token_prefix = ?`, idColumn)
+		rows, err := tx.QueryContext(ctx, query, raw[:12])
+		if err != nil {
 			return err
+		}
+		wantedHash := tokenHash(raw)
+		found := false
+		for rows.Next() {
+			var storedHash string
+			var candidate TokenIdentity
+			var candidateExpires, candidateRevoked sql.NullInt64
+			if err := rows.Scan(&storedHash, &candidate.TokenID, &candidate.OwnerID, &candidate.Kind, &candidate.Scope, &candidate.Prefix, &candidateExpires, &candidateRevoked); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			if constantTimeTokenHashEqual(storedHash, wantedHash) && !found {
+				identity, expires, revoked, found = candidate, candidateExpires, candidateRevoked, true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if !found {
+			return ErrTokenNotFound
 		}
 		if revoked.Valid || expires.Valid && expires.Int64 <= now.Unix() {
 			return ErrTokenNotFound
@@ -129,6 +151,32 @@ func LookupOwnerToken(ctx context.Context, db *sql.DB, raw string, now time.Time
 	return identity, nil
 }
 
+// ExistingOwnerTokenPrefix returns the stored prefix for a well-formed token when it exists.
+func ExistingOwnerTokenPrefix(ctx context.Context, db *sql.DB, raw string) (string, bool, error) {
+	if db == nil || !validOwnerTokenFormat(raw) {
+		return "", false, nil
+	}
+	prefix := raw[:8]
+	rows, err := db.QueryContext(ctx, `SELECT token_prefix FROM api_tokens WHERE token_prefix LIKE ?`, prefix+"%")
+	if err != nil {
+		return "", false, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var stored string
+		if err := rows.Scan(&stored); err != nil {
+			return "", false, err
+		}
+		if strings.HasPrefix(stored, prefix) {
+			return prefix, true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", false, err
+	}
+	return "", false, nil
+}
+
 // CheckOwnerToken validates an owner bearer without changing token or owner activity timestamps.
 func CheckOwnerToken(ctx context.Context, db *sql.DB, raw string, now time.Time) (TokenIdentity, error) {
 	if db == nil || !validOwnerTokenFormat(raw) {
@@ -136,12 +184,33 @@ func CheckOwnerToken(ctx context.Context, db *sql.DB, raw string, now time.Time)
 	}
 	var identity TokenIdentity
 	var expires, revoked sql.NullInt64
-	err := db.QueryRowContext(ctx, `SELECT owner_id, kind, scope, expires_at, revoked_at FROM api_tokens WHERE token_hash = ?`, tokenHash(raw)).Scan(&identity.OwnerID, &identity.Kind, &identity.Scope, &expires, &revoked)
-	if errors.Is(err, sql.ErrNoRows) || revoked.Valid || expires.Valid && expires.Int64 <= now.Unix() {
-		return TokenIdentity{}, ErrTokenNotFound
-	}
+	rows, err := db.QueryContext(ctx, `SELECT token_hash, owner_id, kind, scope, expires_at, revoked_at FROM api_tokens WHERE token_prefix = ?`, raw[:12])
 	if err != nil {
 		return TokenIdentity{}, err
+	}
+	wantedHash := tokenHash(raw)
+	found := false
+	for rows.Next() {
+		var storedHash string
+		var candidate TokenIdentity
+		var candidateExpires, candidateRevoked sql.NullInt64
+		if err := rows.Scan(&storedHash, &candidate.OwnerID, &candidate.Kind, &candidate.Scope, &candidateExpires, &candidateRevoked); err != nil {
+			_ = rows.Close()
+			return TokenIdentity{}, err
+		}
+		if constantTimeTokenHashEqual(storedHash, wantedHash) && !found {
+			identity, expires, revoked, found = candidate, candidateExpires, candidateRevoked, true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return TokenIdentity{}, err
+	}
+	if err := rows.Close(); err != nil {
+		return TokenIdentity{}, err
+	}
+	if !found || revoked.Valid || expires.Valid && expires.Int64 <= now.Unix() {
+		return TokenIdentity{}, ErrTokenNotFound
 	}
 	if expires.Valid {
 		expiresAt := time.Unix(expires.Int64, 0).UTC()
@@ -151,10 +220,26 @@ func CheckOwnerToken(ctx context.Context, db *sql.DB, raw string, now time.Time)
 	return identity, nil
 }
 
+func constantTimeTokenHashEqual(stored, wanted string) bool {
+	storedBytes, storedErr := hex.DecodeString(stored)
+	wantedBytes, wantedErr := hex.DecodeString(wanted)
+	if storedErr != nil || wantedErr != nil || len(storedBytes) != sha256.Size || len(wantedBytes) != sha256.Size {
+		var padded [sha256.Size]byte
+		if storedErr == nil {
+			copy(padded[:], storedBytes)
+		}
+		return subtle.ConstantTimeCompare(padded[:], wantedBytes) == 1 && storedErr == nil && wantedErr == nil && len(storedBytes) == sha256.Size && len(wantedBytes) == sha256.Size
+	}
+	return subtle.ConstantTimeCompare(storedBytes, wantedBytes) == 1
+}
+
 // CleanupOwnerTokenState removes expired contact challenges and idle token owners.
 func CleanupOwnerTokenState(ctx context.Context, db *sql.DB, now time.Time, idlePurgeDays int) (int64, int64, error) {
 	var challengeCount, ownerCount int64
 	err := Write(ctx, db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM token_view_nonces WHERE expires_at <= ?`, now.UTC().Unix()); err != nil {
+			return err
+		}
 		challenges, err := tx.ExecContext(ctx, `DELETE FROM captcha_challenges WHERE expires_at <= ?`, now.UTC())
 		if err != nil {
 			return err
@@ -180,6 +265,19 @@ func CleanupOwnerTokenState(ctx context.Context, db *sql.DB, now time.Time, idle
 		return 0, 0, err
 	}
 	return challengeCount, ownerCount, nil
+}
+
+// ClaimTokenViewNonce atomically marks a signed one-use token view cookie nonce consumed.
+func ClaimTokenViewNonce(ctx context.Context, db *sql.DB, nonce string, expiresAt time.Time) (bool, error) {
+	if db == nil || strings.TrimSpace(nonce) == "" || expiresAt.IsZero() {
+		return false, fmt.Errorf("database, nonce, and expiry are required")
+	}
+	result, err := db.ExecContext(ctx, `INSERT INTO token_view_nonces(nonce, expires_at) VALUES(?, ?) ON CONFLICT(nonce) DO NOTHING`, nonce, expiresAt.UTC().Unix())
+	if err != nil {
+		return false, err
+	}
+	inserted, err := result.RowsAffected()
+	return inserted == 1, err
 }
 
 // ListOwnerTokens returns metadata only; encrypted token values are never selected.

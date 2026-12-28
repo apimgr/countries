@@ -9,18 +9,10 @@ variables:
   GOFLAGS: "-buildvcs=false"
   GOOS: linux
   GOARCH: amd64
-  GOMODCACHE: "$CI_PROJECT_DIR/.cache/go/mod"
-  GOCACHE: "$CI_PROJECT_DIR/.cache/go/build"
+  GOMODCACHE: "/usr/local/share/go/pkg/mod"
+  GOCACHE: "/usr/local/share/go/cache"
   # Go CI defaults to casjaysdev/go:latest — a docker/Dockerfile.build only for a genuine custom need, and then FROM casjaysdev/go:latest.
   BUILD_IMAGE: "casjaysdev/go:latest"
-
-cache:
-  key:
-    files:
-      - go.sum
-  paths:
-    - .cache/go/mod/
-    - .cache/go/build/
 
 workflow:
   rules:
@@ -106,15 +98,16 @@ image-scan:
     - docker info
   script:
     - |
-      mkdir -p "${TMPDIR:-/tmp}/${PROJECT_ORG}"
-      SCAN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}-XXXXXX")"
-      trap 'rm -rf "$SCAN_DIR"' EXIT
+      TEMP_ROOT="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}/runs"
+      mkdir -p "$TEMP_ROOT"
+      SCAN_DIR="$(mktemp -d "$TEMP_ROOT/${INTERNAL_NAME}-XXXXXX")"
+      trap 'rm -r -- "$SCAN_DIR"' EXIT
       for variant in standard devel; do
         if [ "$variant" = standard ]; then dockerfile=docker/Dockerfile; tag=countries:ci; else dockerfile=docker/Dockerfile.dev; tag=countries:devel; fi
         docker build -t "$tag" -f "$dockerfile" .
         bash .github/scripts/verify-container-image.sh "$tag"
         docker save "$tag" -o "$SCAN_DIR/${variant}.tar"
-        docker run --rm -v "$SCAN_DIR:/scan:ro" aquasec/trivy:latest@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --input "/scan/${variant}.tar" --exit-code 1 --severity CRITICAL,HIGH
+        docker run --rm --no-healthcheck --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" --memory=1g --cpus=2 --cpu-shares=256 -v "$SCAN_DIR:/scan:ro" aquasec/trivy:latest@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --input "/scan/${variant}.tar" --exit-code 1 --severity CRITICAL,HIGH
       done
   rules:
     - exists:
@@ -138,11 +131,13 @@ image-scan:
     # Never guess or assume - must be explicitly defined by user
     - |
       if [ -f site.txt ]; then
-        export OFFICIAL_SITE="$(cat site.txt)"
+        export OFFICIAL_SITE="$(head -n 1 site.txt)"
       else
         export OFFICIAL_SITE="${OFFICIAL_SITE:-}"
       fi
+    - bash ./scripts/verify-official-site.sh
     - export LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
+    - bash ./scripts/verify-generated-api.sh
 
 build:check:
   <<: *go-build
@@ -308,12 +303,16 @@ test:
   <<: *go-build
   stage: test
   script:
+    - bash ./scripts/verify-generated-api.sh
     - |
-      mkdir -p "${TMPDIR:-/tmp}/${PROJECT_ORG}"
-      COVDIR="$(mktemp -d "${TMPDIR:-/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}-XXXXXX")"
-      trap 'rm -rf "$COVDIR"' EXIT
+      TEMP_ROOT="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}/runs"
+      mkdir -p "$TEMP_ROOT"
+      COVDIR="$(mktemp -d "$TEMP_ROOT/${INTERNAL_NAME}-XXXXXX")"
+      trap 'rm -r -- "$COVDIR"' EXIT
+      mkdir -p "$COVDIR/data"
       export TMPDIR="$COVDIR"
-      go test -buildvcs=false -cover -coverprofile="$COVDIR/coverage.out" ./...
+      go test -buildvcs=false -cover ./... -args -test.gocoverdir="$COVDIR/data"
+      go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
       PCT="$(go tool cover -func="$COVDIR/coverage.out" | awk '/^total:/ {gsub("%", "", $3); print int($3)}')"
       if [ "$PCT" -lt 60 ]; then echo "coverage $PCT% < threshold 60%"; exit 1; fi
   rules:
@@ -459,7 +458,8 @@ build:beta:
     - export COMMIT_ID="${CI_COMMIT_SHA:0:7}"
     - export BUILD_EPOCH="$(date -u +%s)"
     - export BUILD_DATE="$(date -u -d @${BUILD_EPOCH} +"%Y-%m-%dT%H:%M:%SZ")"
-    - if [ -f site.txt ]; then export OFFICIAL_SITE="$(cat site.txt)"; else export OFFICIAL_SITE="${OFFICIAL_SITE:-}"; fi
+    - if [ -f site.txt ]; then export OFFICIAL_SITE="$(head -n 1 site.txt)"; else export OFFICIAL_SITE="${OFFICIAL_SITE:-}"; fi
+    - bash ./scripts/verify-official-site.sh
     - export LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
   script:
     # Build all 8 platforms
@@ -515,7 +515,8 @@ build:devel:
     - echo "RELEASE_VERSION=${COMMIT_ID}" > release.env
     - export BUILD_EPOCH="$(date -u +%s)"
     - export BUILD_DATE="$(date -u -d @${BUILD_EPOCH} +"%Y-%m-%dT%H:%M:%SZ")"
-    - if [ -f site.txt ]; then export OFFICIAL_SITE="$(cat site.txt)"; else export OFFICIAL_SITE="${OFFICIAL_SITE:-}"; fi
+    - if [ -f site.txt ]; then export OFFICIAL_SITE="$(head -n 1 site.txt)"; else export OFFICIAL_SITE="${OFFICIAL_SITE:-}"; fi
+    - bash ./scripts/verify-official-site.sh
     - export LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
   script:
     # Build all 8 platforms
@@ -833,7 +834,9 @@ docker:build:
         TAGS="-t $CI_REGISTRY_IMAGE:${CI_COMMIT_SHA:0:7}"
       fi
       BUILD_EPOCH="$(date -u +%s)"
-      if [ -f site.txt ]; then OFFICIAL_SITE="$(cat site.txt)"; else OFFICIAL_SITE="${OFFICIAL_SITE:-}"; fi
+      if [ -f site.txt ]; then OFFICIAL_SITE="$(head -n 1 site.txt)"; else OFFICIAL_SITE="${OFFICIAL_SITE:-}"; fi
+      export OFFICIAL_SITE
+      bash ./scripts/verify-official-site.sh
       BUILD_DATE="$(date -u -d @${BUILD_EPOCH} +"%Y-%m-%dT%H:%M:%SZ")"
     - |
       # Build multi-arch with OCI labels and manifest annotations
@@ -860,7 +863,7 @@ docker:build:
         --label "org.opencontainers.image.revision=${CI_COMMIT_SHA:0:7}" \
         --label "org.opencontainers.image.url=${CI_PROJECT_URL}" \
         --label "org.opencontainers.image.source=${CI_PROJECT_URL}" \
-        --label "org.opencontainers.image.documentation=${CI_PROJECT_URL}" \
+        --label "org.opencontainers.image.documentation=${DOCS_URL:-${CI_PROJECT_URL}/-/tree/main/docs}" \
         --annotation "manifest:org.opencontainers.image.vendor=${PROJECT_ORG}" \
         --annotation "manifest:org.opencontainers.image.authors=${PROJECT_ORG}" \
         --annotation "manifest:org.opencontainers.image.title=${PROJECT_NAME}" \
@@ -876,7 +879,7 @@ docker:build:
         --annotation "manifest:org.opencontainers.image.revision=${CI_COMMIT_SHA:0:7}" \
         --annotation "manifest:org.opencontainers.image.url=${CI_PROJECT_URL}" \
         --annotation "manifest:org.opencontainers.image.source=${CI_PROJECT_URL}" \
-        --annotation "manifest:org.opencontainers.image.documentation=${CI_PROJECT_URL}" \
+        --annotation "manifest:org.opencontainers.image.documentation=${DOCS_URL:-${CI_PROJECT_URL}/-/tree/main/docs}" \
         $TAGS \
         --push \
         .
@@ -908,7 +911,9 @@ docker:devel:
     - |
       VERSION="${CI_COMMIT_SHA:0:7}"
       BUILD_EPOCH="$(date -u +%s)"
-      if [ -f site.txt ]; then OFFICIAL_SITE="$(cat site.txt)"; else OFFICIAL_SITE="${OFFICIAL_SITE:-}"; fi
+      if [ -f site.txt ]; then OFFICIAL_SITE="$(head -n 1 site.txt)"; else OFFICIAL_SITE="${OFFICIAL_SITE:-}"; fi
+      export OFFICIAL_SITE
+      bash ./scripts/verify-official-site.sh
       BUILD_DATE="$(date -u -d @${BUILD_EPOCH} +"%Y-%m-%dT%H:%M:%SZ")"
     - |
       docker buildx build \
@@ -934,7 +939,7 @@ docker:devel:
         --label "org.opencontainers.image.revision=${CI_COMMIT_SHA:0:7}" \
         --label "org.opencontainers.image.url=${CI_PROJECT_URL}" \
         --label "org.opencontainers.image.source=${CI_PROJECT_URL}" \
-        --label "org.opencontainers.image.documentation=${CI_PROJECT_URL}" \
+        --label "org.opencontainers.image.documentation=${DOCS_URL:-${CI_PROJECT_URL}/-/tree/main/docs}" \
         --annotation "manifest:org.opencontainers.image.vendor=${PROJECT_ORG}" \
         --annotation "manifest:org.opencontainers.image.authors=${PROJECT_ORG}" \
         --annotation "manifest:org.opencontainers.image.title=${PROJECT_NAME}" \
@@ -950,7 +955,7 @@ docker:devel:
         --annotation "manifest:org.opencontainers.image.revision=${CI_COMMIT_SHA:0:7}" \
         --annotation "manifest:org.opencontainers.image.url=${CI_PROJECT_URL}" \
         --annotation "manifest:org.opencontainers.image.source=${CI_PROJECT_URL}" \
-        --annotation "manifest:org.opencontainers.image.documentation=${CI_PROJECT_URL}" \
+        --annotation "manifest:org.opencontainers.image.documentation=${DOCS_URL:-${CI_PROJECT_URL}/-/tree/main/docs}" \
         -t $CI_REGISTRY_IMAGE:devel \
         --push \
         .

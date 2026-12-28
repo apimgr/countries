@@ -51,7 +51,7 @@ func mcpPayload(method string, params interface{}) []byte {
 func TestMCPValidationOrderAndProtocol(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Token = mcpTestOperatorToken
-	cfg.Server.CORS.AllowedOrigins = []string{"https://client.example"}
+	cfg.Web.CORS.AllowedOrigins = []string{"https://client.example"}
 	s := newTestServerWithConfig(t, cfg)
 	payload := mcpPayload("tools/list", map[string]interface{}{})
 
@@ -98,7 +98,7 @@ func TestMCPAliasesListToolsAndCallInProcess(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("POST %s status = %d, want 200: %s", path, response.Code, response.Body.String())
 		}
-		if !strings.Contains(response.Body.String(), `"name":"getcountries"`) || strings.Contains(response.Body.String(), `"name":"postserverMcp"`) {
+		if !strings.Contains(response.Body.String(), `"name":"getCountries"`) || strings.Contains(response.Body.String(), `"name":"postserverMcp"`) {
 			t.Fatalf("POST %s returned incorrect tool registry: %s", path, response.Body.String())
 		}
 		if strings.Contains(response.Body.String(), "preferences/tokens") {
@@ -107,14 +107,14 @@ func TestMCPAliasesListToolsAndCallInProcess(t *testing.T) {
 	}
 
 	call := mcpPayload("tools/call", map[string]interface{}{
-		"name":      "getcountriesCode",
+		"name":      "getCountriesCode",
 		"arguments": map[string]interface{}{"code": "TL"},
 	})
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/mcp", bytes.NewReader(call))
 	request.Header.Set("Authorization", "Bearer "+mcpTestOperatorToken)
 	request.Header.Set("MCP-Protocol-Version", mcpProtocolVersion)
 	request.Header.Set("Mcp-Method", "tools/call")
-	request.Header.Set("Mcp-Name", "getcountriesCode")
+	request.Header.Set("Mcp-Name", "getCountriesCode")
 	response := httptest.NewRecorder()
 	s.router.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Testland") {

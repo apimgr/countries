@@ -4,7 +4,7 @@
 <meta name="description" content="{{.Description}}">{{end}}
 {{define "content"}}
     {{$termsContent := operatorHTML .Request "terms"}}
-<main class="container container-md" id="main-content">
+<main id="main-content" class="site-main"><div class="container container-md">
     {{if eq .Path "/server/healthz"}}
     <header class="page-header health-header">
       <h1 class="page-title">{{.HealthPage.Response.Project.Name}}</h1>
@@ -16,6 +16,7 @@
       <span class="status-text">{{.HealthPage.StatusText}}</span>
     </div>
     {{if .HealthPage.Response.PendingRestart}}<aside class="section-card" role="note"><p>{{.HealthPage.RestartNotice}}</p>{{if .HealthPage.RestartReasons}}<ul>{{range .HealthPage.RestartReasons}}<li>{{.}}</li>{{end}}</ul>{{end}}</aside>{{end}}
+    {{if .HealthPage.DegradedReasons}}<aside class="section-card" role="status"><h2>{{t .Lang "health.degraded_reasons_title"}}</h2><ul>{{range .HealthPage.DegradedReasons}}<li>{{.}}</li>{{end}}</ul></aside>{{end}}
     <section class="section-card" aria-labelledby="health-version">
       <h2 id="health-version">{{.HealthPage.VersionLabel}}</h2>
       <dl class="info-list">
@@ -215,5 +216,5 @@
     {{if eq .Path "/server/about"}}{{with operatorHTML .Request "about"}}<section class="section-card" aria-labelledby="about-operator-content"><h2 id="about-operator-content">{{t $.Lang "about.additional_information"}}</h2>{{.}}</section>{{end}}{{end}}
     {{if and (eq .Path "/server/terms") $termsContent}}<section class="section-card" aria-labelledby="terms-operator-content"><h2 id="terms-operator-content">{{t .Lang "terms.operator_content"}}</h2>{{$termsContent}}</section>{{end}}
     {{if and .Version (eq .Path "/server/about")}}<section class="section-card" aria-labelledby="about-version"><h2 id="about-version">{{t .Lang "about.version"}}</h2><p>{{.Version}}{{if .BuildDate}} · {{t .Lang "about.built"}} {{.BuildDate}}{{end}}</p></section>{{end}}
-  </main>
+  </div></main>
 {{end}}

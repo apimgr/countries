@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612201022-git
+##@Version           :  202612271718-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -25,7 +25,7 @@ set -eo pipefail
 
 APPNAME="${0##*/}"
 # shellcheck disable=SC2034
-VERSION="202612201022-git"
+VERSION="202612271718-git"
 # shellcheck disable=SC2034
 RUN_USER="${USER:-unknown}"
 # shellcheck disable=SC2034
@@ -65,6 +65,24 @@ __say() {
   printf '%s\n' "$*"
 }
 
+__is_true() {
+  case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+    1 | y | t | yes | true | on | ok | okay | enable | enabled | yep | yup | \
+      yeah | ja | aye | si | oui | da | hai | affirmative | accept | allow | grant | agree | \
+      approve | confirm | permit | include | active | sure | totally | always) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+__is_false() {
+  case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+    0 | n | f | no | false | off | disable | disabled | nope | nah | nay | nee | \
+      nix | nein | non | niet | iie | lie | negative | reject | block | revoke | deny | disagree | \
+      decline | cancel | forbid | exclude | inactive | noway | never | none) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 __fail() {
   printf '%sFAIL:%s %s\n' "${DOCKER_TEST_RED}" "${DOCKER_TEST_RESET}" "$*" >&2
   exit 1
@@ -91,7 +109,12 @@ __cleanup() {
     if [[ "${exit_status}" -ne 0 && -n "${DOCKER_TEST_ARTIFACT_DIR}" ]]; then
       timeout 10s docker logs --tail 300 "${DOCKER_TEST_CONTAINER_NAME}" >"${DOCKER_TEST_ARTIFACT_DIR}/container.log" 2>&1 || true
     fi
-    if ! timeout 15s docker rm --force "${DOCKER_TEST_CONTAINER_NAME}" >/dev/null 2>&1; then
+    if __is_true "$(timeout 10s docker inspect --format '{{.State.Running}}' "${DOCKER_TEST_CONTAINER_NAME}" 2>/dev/null)" &&
+      ! timeout 15s docker stop --time 10 "${DOCKER_TEST_CONTAINER_NAME}" >/dev/null 2>&1; then
+      __say "Unable to stop test container ${DOCKER_TEST_CONTAINER_NAME}." >&2
+      exit_status=1
+    fi
+    if ! timeout 15s docker rm "${DOCKER_TEST_CONTAINER_NAME}" >/dev/null 2>&1; then
       __say "Unable to remove test container ${DOCKER_TEST_CONTAINER_NAME}." >&2
       exit_status=1
     fi
@@ -104,7 +127,7 @@ __cleanup() {
   fi
   if [[ -n "${DOCKER_TEST_ARTIFACT_DIR}" ]]; then
     if [[ "${exit_status}" -eq 0 && "${DOCKER_TEST_KEEP_ARTIFACTS}" -eq 0 ]]; then
-      if ! rm -rf -- "${DOCKER_TEST_ARTIFACT_DIR}"; then
+      if ! rm -r -- "${DOCKER_TEST_ARTIFACT_DIR}"; then
         __say "Unable to remove test artifacts at ${DOCKER_TEST_ARTIFACT_DIR}." >&2
         exit_status=1
       fi
@@ -172,7 +195,9 @@ __assert_post_contains() {
       __record_failure "${label} request failed (${endpoint})."
       return 0
     fi
-  elif ! body="$(timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" wget -qO- --header='Content-Type: application/json' --post-data="${payload}" "${DOCKER_TEST_BASE_URL}${endpoint}" 2>/dev/null)"; then
+  elif ! body="$(timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" wget -qO- \
+    --header='Content-Type: application/json' --post-data="${payload}" \
+    "${DOCKER_TEST_BASE_URL}${endpoint}" 2>/dev/null)"; then
     __record_failure "${label} request failed (${endpoint})."
     return 0
   fi
@@ -205,7 +230,9 @@ __assert_content_type() {
   local accept="$3"
   local expected="$4"
   local headers
-  if ! headers="$(timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" curl -q -sS --dump-header - --output /dev/null --header "Accept: ${accept}" "${DOCKER_TEST_BASE_URL}${endpoint}" 2>/dev/null)"; then
+  if ! headers="$(timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" curl -q -sS \
+    --dump-header - --output /dev/null --header "Accept: ${accept}" \
+    "${DOCKER_TEST_BASE_URL}${endpoint}" 2>/dev/null)"; then
     __record_failure "${label} request failed (${endpoint})."
     return 0
   fi
@@ -239,36 +266,68 @@ __test_operator_routes() {
     __assert_http_status "operator route ${route}: missing token" 401 "${DOCKER_TEST_BASE_URL}${route}"
     __assert_http_status "operator route ${route}: wrong token" 401 --header 'Authorization: Bearer adm_invalid_test_token' "${DOCKER_TEST_BASE_URL}${route}"
     __assert_http_status "operator route ${route}: owner token" 403 --header "Authorization: Bearer ${DOCKER_TEST_OWNER_TOKEN}" "${DOCKER_TEST_BASE_URL}${route}"
-    __assert_http_status "operator route ${route}: valid server token" "${expected}" --header "Authorization: Bearer ${DOCKER_TEST_OPERATOR_TOKEN}" "${DOCKER_TEST_BASE_URL}${route}"
+    __assert_http_status "operator route ${route}: valid server token" "${expected}" \
+      --header "Authorization: Bearer ${DOCKER_TEST_OPERATOR_TOKEN}" \
+      "${DOCKER_TEST_BASE_URL}${route}"
     __assert_http_status "operator route ${route}: query token rejected" 401 "${query_url}"
   done
 }
 
 __test_owner_and_cli() {
   local cli_output response_status response_shape response_preview
-  if ! response_status="$(timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" curl -q -sS --output /tmp/owner-token-response.json --write-out '%{http_code}' --header 'Accept: application/json' --header 'Content-Type: application/json' --data '{}' "${DOCKER_TEST_BASE_URL}/api/v1/server/preferences/tokens/primary" 2>/dev/null)" || [[ "${response_status}" != 201 ]]; then
+  if ! response_status="$(timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" curl -q -sS \
+    --output /artifacts/owner-token-response.json --write-out '%{http_code}' \
+    --header 'Accept: application/json' --header 'Content-Type: application/json' \
+    --data '{}' "${DOCKER_TEST_BASE_URL}/api/v1/server/preferences/tokens/primary" \
+    2>/dev/null)" || [[ "${response_status}" != 201 ]]; then
     __fail "The one-time owner-token issue request failed."
   fi
-  if ! DOCKER_TEST_OWNER_TOKEN="$(timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" jq -er '.data.owner_token | select(type == "string" and length > 0)' /tmp/owner-token-response.json 2>/dev/null)"; then
-    response_shape="$(timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" sh -c 'printf "bytes="; wc -c < /tmp/owner-token-response.json; printf " jq="; jq --version; printf " first_byte="; od -An -tu1 -N1 /tmp/owner-token-response.json; printf " root_fields="; jq -c "keys" /tmp/owner-token-response.json 2>/dev/null || printf invalid; printf " data_fields="; jq -c "(.data // {}) | keys" /tmp/owner-token-response.json 2>/dev/null || printf invalid')"
-    response_preview="$(timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" sed -E 's/own_[[:alnum:]_-]+/own_[redacted]/g; s/adm_[[:alnum:]_-]+/adm_[redacted]/g' /tmp/owner-token-response.json)"
+  timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" chmod 600 /artifacts/owner-token-response.json
+  if ! DOCKER_TEST_OWNER_TOKEN="$(timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" jq -er \
+    '.data.owner_token | select(type == "string" and length > 0)' \
+    /artifacts/owner-token-response.json 2>/dev/null)"; then
+    response_shape="$(timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" sh -c '
+      printf "bytes="; wc -c < /artifacts/owner-token-response.json
+      printf " jq="; jq --version
+      printf " first_byte="; od -An -tu1 -N1 /artifacts/owner-token-response.json
+      printf " root_fields="; jq -c "keys" /artifacts/owner-token-response.json 2>/dev/null || printf invalid
+      printf " data_fields="; jq -c "(.data // {}) | keys" /artifacts/owner-token-response.json 2>/dev/null || printf invalid
+    ')"
+    response_preview="$(timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" sed -E \
+      's/own_[[:alnum:]_-]+/own_[redacted]/g; s/adm_[[:alnum:]_-]+/adm_[redacted]/g' \
+      /artifacts/owner-token-response.json)"
     __fail "The owner-token response was not parseable (${response_shape}): ${response_preview}"
   fi
-  if ! response_status="$(timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" curl -q -sS --output /tmp/linked-token-response.json --write-out '%{http_code}' --header 'Accept: application/json' --header 'Content-Type: application/json' --header "Authorization: Bearer ${DOCKER_TEST_OWNER_TOKEN}" --data '{"name":"countries-cli-test","expires":"7d"}' "${DOCKER_TEST_BASE_URL}/api/v1/server/preferences/tokens" 2>/dev/null)" || [[ "${response_status}" != 201 ]]; then
+  if ! response_status="$(timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" curl -q -sS \
+    --output /artifacts/linked-token-response.json --write-out '%{http_code}' \
+    --header 'Accept: application/json' --header 'Content-Type: application/json' \
+    --header "Authorization: Bearer ${DOCKER_TEST_OWNER_TOKEN}" \
+    --data '{"name":"countries-cli-test","expires":"7d"}' \
+    "${DOCKER_TEST_BASE_URL}/api/v1/server/preferences/tokens" 2>/dev/null)" ||
+    [[ "${response_status}" != 201 ]]; then
     __fail "The linked CLI token request failed."
   fi
-  DOCKER_TEST_LINKED_TOKEN="$(timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" jq -er '.data.linked_token | select(type == "string" and length > 0)' /tmp/linked-token-response.json 2>/dev/null)" || __fail "The linked-token response did not contain a token."
+  timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" chmod 600 /artifacts/linked-token-response.json
+  DOCKER_TEST_LINKED_TOKEN="$(timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" jq -er \
+    '.data.linked_token | select(type == "string" and length > 0)' \
+    /artifacts/linked-token-response.json 2>/dev/null)" ||
+    __fail "The linked-token response did not contain a token."
   __say "Checking CLI operations with a linked API token..."
   __assert_cli_contains "CLI list with linked token" "Afghanistan" --token "${DOCKER_TEST_LINKED_TOKEN}" list
   __assert_cli_contains "CLI lookup with linked token" "United States" --token "${DOCKER_TEST_LINKED_TOKEN}" get US
   __assert_cli_contains "CLI search with linked token" "Japan" --token "${DOCKER_TEST_LINKED_TOKEN}" search Japan
   __assert_cli_contains "CLI health request with linked token" '"status"' --token "${DOCKER_TEST_LINKED_TOKEN}" request GET /api/v1/server/healthz
-  if ! cli_output="$(timeout 20s docker exec "${DOCKER_TEST_CONTAINER_NAME}" "/app/${DOCKER_TEST_PROJECT_NAME}-cli" --server "${DOCKER_TEST_BASE_URL}" --token "${DOCKER_TEST_LINKED_TOKEN}" list 2>&1)" || [[ "${cli_output}" != *"Afghanistan"* || "${cli_output}" == *"<html"* ]]; then
+  if ! cli_output="$(timeout 20s docker exec "${DOCKER_TEST_CONTAINER_NAME}" \
+    "/app/${DOCKER_TEST_PROJECT_NAME}-cli" --server "${DOCKER_TEST_BASE_URL}" \
+    --token "${DOCKER_TEST_LINKED_TOKEN}" list 2>&1)" ||
+    [[ "${cli_output}" != *"Afghanistan"* || "${cli_output}" == *"<html"* ]]; then
     __record_failure "The CLI did not render its default formatted text response."
   else
     printf '%sPASS:%s CLI selects formatted text output\n' "${DOCKER_TEST_GREEN}" "${DOCKER_TEST_RESET}"
   fi
-  if cli_output="$(timeout 20s docker exec "${DOCKER_TEST_CONTAINER_NAME}" "/app/${DOCKER_TEST_PROJECT_NAME}-cli" --server "${DOCKER_TEST_BASE_URL}" --token "${DOCKER_TEST_LINKED_TOKEN}" --output json get XX 2>&1)"; then
+  if cli_output="$(timeout 20s docker exec "${DOCKER_TEST_CONTAINER_NAME}" \
+    "/app/${DOCKER_TEST_PROJECT_NAME}-cli" --server "${DOCKER_TEST_BASE_URL}" \
+    --token "${DOCKER_TEST_LINKED_TOKEN}" --format json get XX 2>&1)"; then
     __record_failure "The CLI accepted an unknown country code."
   elif [[ "${cli_output,,}" != *"not found"* ]]; then
     __record_failure "The CLI unknown-country error did not explain that the country was not found."
@@ -282,7 +341,7 @@ __assert_cli_contains() {
   local expected="$2"
   shift 2
   local body
-  if ! body="$(timeout 20s docker exec "${DOCKER_TEST_CONTAINER_NAME}" "/app/${DOCKER_TEST_PROJECT_NAME}-cli" --server "${DOCKER_TEST_BASE_URL}" --output json "$@")"; then
+  if ! body="$(timeout 20s docker exec "${DOCKER_TEST_CONTAINER_NAME}" "/app/${DOCKER_TEST_PROJECT_NAME}-cli" --server "${DOCKER_TEST_BASE_URL}" --format json "$@")"; then
     __record_failure "${label} command failed."
     return 0
   fi
@@ -304,6 +363,7 @@ __health_core_ready() {
 
 __test_overlay_health() {
   local external_network=0
+  local require_overlay="${REQUIRE_OVERLAY:-false}"
   local elapsed
   local health=""
   local tor_hostname=""
@@ -313,23 +373,27 @@ __test_overlay_health() {
   if [[ ! "${tor_wait}" =~ ^[0-9]+$ || "${tor_wait}" -lt 1 || ! "${i2p_wait}" =~ ^[0-9]+$ || "${i2p_wait}" -lt 1 ]]; then
     __fail "TOR_WAIT and I2P_WAIT must be positive integer seconds."
   fi
-  if [[ "${REQUIRE_OVERLAY:-0}" != 0 && "${REQUIRE_OVERLAY:-0}" != 1 ]]; then
-    __fail "REQUIRE_OVERLAY must be 0 or 1."
+  if [[ -z "${require_overlay}" ]]; then
+    require_overlay=false
+  elif ! __is_true "${require_overlay}" && ! __is_false "${require_overlay}"; then
+    __fail "REQUIRE_OVERLAY must be a recognized boolean value."
   fi
   if timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" curl -q -LSsf --connect-timeout 5 --max-time 10 https://www.torproject.org/ >/dev/null 2>&1; then
     external_network=1
   fi
-  if [[ "${external_network}" -eq 0 && "${REQUIRE_OVERLAY:-0}" -eq 1 ]]; then
-    __record_failure "Overlay bootstrap has no outbound network access and REQUIRE_OVERLAY=1."
+  if [[ "${external_network}" -eq 0 ]] && __is_true "${require_overlay}"; then
+    __record_failure "Overlay bootstrap has no outbound network access and REQUIRE_OVERLAY is enabled."
     return 0
   fi
   if [[ "${external_network}" -eq 0 ]]; then
-    __say "SKIP: overlay bootstrap requires outbound networking (set REQUIRE_OVERLAY=1 for release checks)." >&2
-    return
+    __say "SKIP: overlay bootstrap requires outbound networking " \
+      "(set REQUIRE_OVERLAY=true for release checks)." >&2
+    return 0
   fi
   __say "Checking Tor health in the binary test container..."
   for ((elapsed = 0; elapsed < tor_wait; elapsed++)); do
-    health="$(timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" curl -q -LSsf --header 'Accept: text/plain' "${DOCKER_TEST_BASE_URL}/api/v1/server/healthz" 2>/dev/null || true)"
+    health="$(timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" curl -q -LSsf \
+      --header 'Accept: text/plain' "${DOCKER_TEST_BASE_URL}/api/v1/server/healthz" 2>/dev/null || true)"
     if [[ "${health}" == *$'features.tor: healthy'* ]]; then
       break
     fi
@@ -346,14 +410,17 @@ __test_overlay_health() {
   if [[ ! "${tor_hostname}" =~ ^[a-z2-7]{56}\.onion$ ]]; then
     __record_failure "Tor health did not include a valid v3 onion hostname."
   fi
-  if ! timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" sh -c 'test -s /data/tor/site/hostname && test "$(stat -c %a /config/tor)" = 700 && test "$(stat -c %a /data/tor)" = 700 && test "$(stat -c %a /data/tor/site)" = 700'; then
+  if ! timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" sh -c \
+    'test -s /data/tor/site/hostname && test "$(stat -c %a /config/tor)" = 700 &&
+      test "$(stat -c %a /data/tor)" = 700 && test "$(stat -c %a /data/tor/site)" = 700'; then
     __record_failure "Tor state was not persisted with the required private directory permissions."
   else
     printf '%sPASS:%s binary Tor health and persisted hostname\n' "${DOCKER_TEST_GREEN}" "${DOCKER_TEST_RESET}"
   fi
   __say "Checking I2P health in the binary test container..."
   for ((elapsed = 0; elapsed < i2p_wait; elapsed++)); do
-    health="$(timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" curl -q -LSsf --header 'Accept: text/plain' "${DOCKER_TEST_BASE_URL}/api/v1/server/healthz" 2>/dev/null || true)"
+    health="$(timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" curl -q -LSsf \
+      --header 'Accept: text/plain' "${DOCKER_TEST_BASE_URL}/api/v1/server/healthz" 2>/dev/null || true)"
     if [[ "${health}" == *$'features.i2p: healthy'* ]]; then
       break
     fi
@@ -366,12 +433,17 @@ __test_overlay_health() {
   if [[ ! "${i2p_hostname}" =~ ^[a-z2-7]{52}\.b32\.i2p$ || "${health}" != *'provider=i2pd'* ]]; then
     __record_failure "I2P health did not include the i2pd provider and required b32 hostname."
   fi
-  if ! timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" sh -c '! awk '\''$4 == "0A" { split($2, local, ":"); if (local[2] == "1B9E" || local[2] == "115C" || local[2] == "115F" || local[2] == "1DE6") found = 1 } END { exit found ? 0 : 1 }'\'' /proc/net/tcp /proc/net/tcp6'; then
+  if ! timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" sh -c \
+    '! awk '\''$4 == "0A" { split($2, local, ":"); if (local[2] == "1B9E" ||
+      local[2] == "115C" || local[2] == "115F" || local[2] == "1DE6") found = 1 }
+      END { exit found ? 0 : 1 }'\'' /proc/net/tcp /proc/net/tcp6'; then
     __record_failure "The managed i2pd process opened a forbidden listener port (7070, 4444, 4447, or 7654)."
   else
     printf '%sPASS:%s binary i2pd has no forbidden listener ports\n' "${DOCKER_TEST_GREEN}" "${DOCKER_TEST_RESET}"
   fi
-  if ! timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" sh -c 'test -s /data/i2p/site/site-keys.dat && test "$(stat -c %a /config/i2p)" = 700 && test "$(stat -c %a /data/i2p)" = 700 && test "$(stat -c %a /data/i2p/site)" = 700'; then
+  if ! timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" sh -c \
+    'test -s /data/i2p/site/site-keys.dat && test "$(stat -c %a /config/i2p)" = 700 &&
+      test "$(stat -c %a /data/i2p)" = 700 && test "$(stat -c %a /data/i2p/site)" = 700'; then
     __record_failure "I2P destination key was not persisted with the required private directory permissions."
   else
     printf '%sPASS:%s binary I2P health and persisted destination key\n' "${DOCKER_TEST_GREEN}" "${DOCKER_TEST_RESET}"
@@ -454,15 +526,28 @@ DOCKER_TEST_OFFICIAL_SITE=""
 if [[ -s "${DOCKER_TEST_PROJECT_DIR}/site.txt" ]]; then
   DOCKER_TEST_OFFICIAL_SITE="$(cat "${DOCKER_TEST_PROJECT_DIR}/site.txt")"
 fi
-DOCKER_TEST_BUILD_LDFLAGS="-X 'main.Version=${DOCKER_TEST_VERSION}' -X 'main.CommitID=${DOCKER_TEST_COMMIT_ID}' -X 'main.BuildEpoch=${DOCKER_TEST_BUILD_EPOCH}' -X 'main.OfficialSite=${DOCKER_TEST_OFFICIAL_SITE}'"
+DOCKER_TEST_BUILD_LDFLAGS="-X 'main.Version=${DOCKER_TEST_VERSION}'"
+DOCKER_TEST_BUILD_LDFLAGS+=" -X 'main.CommitID=${DOCKER_TEST_COMMIT_ID}'"
+DOCKER_TEST_BUILD_LDFLAGS+=" -X 'main.BuildEpoch=${DOCKER_TEST_BUILD_EPOCH}'"
+DOCKER_TEST_BUILD_LDFLAGS+=" -X 'main.OfficialSite=${DOCKER_TEST_OFFICIAL_SITE}'"
 if ! DOCKER_TEST_BUILD_OUTPUT="$(timeout 600s docker run --rm --name "${DOCKER_TEST_PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
-  --memory=8g --cpus=2 --cpu-shares=256 --tmpfs /tmp:rw,size=4g \
+  --memory=8g --cpus=2 --cpu-shares=256 --tmpfs /tmp:rw,exec,nosuid,nodev,size=4g \
   -v "${DOCKER_TEST_PROJECT_DIR}:/app" -v "${DOCKER_TEST_TEMP_ROOT}:/project-tmp" \
   -v "${DOCKER_TEST_GO_CACHE}:/usr/local/share/go/pkg/mod" -v "${DOCKER_TEST_GO_BUILD}:/usr/local/share/go/cache" \
   -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
   -e "BUILD_DIR=${DOCKER_TEST_CONTAINER_BUILD_DIR}" -e "PROJECT_NAME=${DOCKER_TEST_PROJECT_NAME}" \
   -e "BUILD_LDFLAGS=${DOCKER_TEST_BUILD_LDFLAGS}" -e 'BUILD_GCFLAGS=all=-N -l' \
-  casjaysdev/go:latest sh -c 'set -eu; mkdir -p "$BUILD_DIR"; go mod download; go build -buildvcs=false -gcflags "$BUILD_GCFLAGS" -ldflags "$BUILD_LDFLAGS" -o "$BUILD_DIR/$PROJECT_NAME" ./src; if [ -d src/client ]; then go build -buildvcs=false -gcflags "$BUILD_GCFLAGS" -ldflags "$BUILD_LDFLAGS" -o "$BUILD_DIR/$PROJECT_NAME-cli" ./src/client; fi' \
+  casjaysdev/go:latest sh -c '
+    set -eu
+    mkdir -p "$BUILD_DIR"
+    go mod download
+    go build -buildvcs=false -gcflags "$BUILD_GCFLAGS" -ldflags "$BUILD_LDFLAGS" \
+      -o "$BUILD_DIR/$PROJECT_NAME" ./src
+    if [ -d src/client ]; then
+      go build -buildvcs=false -gcflags "$BUILD_GCFLAGS" -ldflags "$BUILD_LDFLAGS" \
+        -o "$BUILD_DIR/$PROJECT_NAME-cli" ./src/client
+    fi
+  ' \
   2>&1)"; then
   __say "${DOCKER_TEST_BUILD_OUTPUT}" >&2
   DOCKER_TEST_KEEP_ARTIFACTS=1
@@ -489,11 +574,18 @@ timeout 30s docker run --detach --init --name "${DOCKER_TEST_CONTAINER_NAME}" --
   --volume "${DOCKER_TEST_CONFIG_DIR}:/config:rw" \
   --volume "${DOCKER_TEST_DATA_DIR}:/data:rw" \
   --volume "${DOCKER_TEST_LOG_DIR}:/logs:rw" \
+  --volume "${DOCKER_TEST_ARTIFACT_DIR}:/artifacts:rw" \
   --entrypoint sh "${DOCKER_TEST_ALPINE_IMAGE}" -c 'sleep 1800' >/dev/null
 timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" mkdir -p /app || __fail "Unable to create the binary directory in the Alpine container."
-timeout 15s docker cp "${DOCKER_TEST_BUILD_DIR}/${DOCKER_TEST_PROJECT_NAME}" "${DOCKER_TEST_CONTAINER_NAME}:/app/${DOCKER_TEST_PROJECT_NAME}" || __fail "Unable to copy the server binary into the Alpine container."
-timeout 15s docker cp "${DOCKER_TEST_BUILD_DIR}/${DOCKER_TEST_PROJECT_NAME}-cli" "${DOCKER_TEST_CONTAINER_NAME}:/app/${DOCKER_TEST_PROJECT_NAME}-cli" || __fail "Unable to copy the CLI binary into the Alpine container."
-timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" chmod 0755 "/app/${DOCKER_TEST_PROJECT_NAME}" "/app/${DOCKER_TEST_PROJECT_NAME}-cli" || __fail "Unable to make copied binaries executable."
+timeout 15s docker cp "${DOCKER_TEST_BUILD_DIR}/${DOCKER_TEST_PROJECT_NAME}" \
+  "${DOCKER_TEST_CONTAINER_NAME}:/app/${DOCKER_TEST_PROJECT_NAME}" ||
+  __fail "Unable to copy the server binary into the Alpine container."
+timeout 15s docker cp "${DOCKER_TEST_BUILD_DIR}/${DOCKER_TEST_PROJECT_NAME}-cli" \
+  "${DOCKER_TEST_CONTAINER_NAME}:/app/${DOCKER_TEST_PROJECT_NAME}-cli" ||
+  __fail "Unable to copy the CLI binary into the Alpine container."
+timeout 10s docker exec "${DOCKER_TEST_CONTAINER_NAME}" chmod 0755 \
+  "/app/${DOCKER_TEST_PROJECT_NAME}" "/app/${DOCKER_TEST_PROJECT_NAME}-cli" ||
+  __fail "Unable to make copied binaries executable."
 __say "Installing Alpine runtime tools in the binary test container..."
 if ! timeout 180s docker exec "${DOCKER_TEST_CONTAINER_NAME}" apk add --no-cache curl bash file jq tor i2pd tzdata ca-certificates >/dev/null; then
   __fail "The Alpine binary test container could not install the required test tools."
@@ -525,7 +617,9 @@ __assert_command "server --help" timeout 15s docker exec "${DOCKER_TEST_CONTAINE
 __assert_command "server --version" timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" "/app/${DOCKER_TEST_PROJECT_NAME}" --version
 __assert_command "CLI --help" timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" "/app/${DOCKER_TEST_PROJECT_NAME}-cli" --help
 __assert_command "CLI --version" timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" "/app/${DOCKER_TEST_PROJECT_NAME}-cli" --version
-__assert_command "server --status while running" timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" "/app/${DOCKER_TEST_PROJECT_NAME}" --port "${DOCKER_TEST_PORT}" --config /config --data /data --log /logs --status
+__assert_command "server --status while running" timeout 15s docker exec \
+  "${DOCKER_TEST_CONTAINER_NAME}" "/app/${DOCKER_TEST_PROJECT_NAME}" \
+  --port "${DOCKER_TEST_PORT}" --config /config --data /data --log /logs --status
 
 __say "Checking binary metadata and rename behavior..."
 if ! DOCKER_TEST_FILE_INFO="$(timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" file "/app/${DOCKER_TEST_PROJECT_NAME}")" || [[ "${DOCKER_TEST_FILE_INFO}" != *"ELF"* ]]; then
@@ -534,14 +628,22 @@ else
   printf '%sPASS:%s server binary metadata is Linux ELF\n' "${DOCKER_TEST_GREEN}" "${DOCKER_TEST_RESET}"
 fi
 __assert_command "CLI binary metadata" timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" file "/app/${DOCKER_TEST_PROJECT_NAME}-cli"
-__assert_command "copy server binary for rename check" timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" cp "/app/${DOCKER_TEST_PROJECT_NAME}" "/app/${DOCKER_TEST_PROJECT_NAME}-renamed-server"
-if ! DOCKER_TEST_RENAMED_HELP="$(timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" "/app/${DOCKER_TEST_PROJECT_NAME}-renamed-server" --help 2>&1)" || [[ "${DOCKER_TEST_RENAMED_HELP}" != *"${DOCKER_TEST_PROJECT_NAME}-renamed-server"* ]]; then
+__assert_command "copy server binary for rename check" timeout 15s docker exec \
+  "${DOCKER_TEST_CONTAINER_NAME}" cp "/app/${DOCKER_TEST_PROJECT_NAME}" \
+  "/app/${DOCKER_TEST_PROJECT_NAME}-renamed-server"
+if ! DOCKER_TEST_RENAMED_HELP="$(timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" \
+  "/app/${DOCKER_TEST_PROJECT_NAME}-renamed-server" --help 2>&1)" ||
+  [[ "${DOCKER_TEST_RENAMED_HELP}" != *"${DOCKER_TEST_PROJECT_NAME}-renamed-server"* ]]; then
   __record_failure "The renamed server binary did not use its executable name in help."
 else
   printf '%sPASS:%s server binary rename behavior\n' "${DOCKER_TEST_GREEN}" "${DOCKER_TEST_RESET}"
 fi
-__assert_command "copy CLI binary for rename check" timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" cp "/app/${DOCKER_TEST_PROJECT_NAME}-cli" "/app/${DOCKER_TEST_PROJECT_NAME}-cli-renamed"
-if ! DOCKER_TEST_RENAMED_HELP="$(timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" "/app/${DOCKER_TEST_PROJECT_NAME}-cli-renamed" --help 2>&1)" || [[ "${DOCKER_TEST_RENAMED_HELP}" != *"${DOCKER_TEST_PROJECT_NAME}-cli-renamed"* ]]; then
+__assert_command "copy CLI binary for rename check" timeout 15s docker exec \
+  "${DOCKER_TEST_CONTAINER_NAME}" cp "/app/${DOCKER_TEST_PROJECT_NAME}-cli" \
+  "/app/${DOCKER_TEST_PROJECT_NAME}-cli-renamed"
+if ! DOCKER_TEST_RENAMED_HELP="$(timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" \
+  "/app/${DOCKER_TEST_PROJECT_NAME}-cli-renamed" --help 2>&1)" ||
+  [[ "${DOCKER_TEST_RENAMED_HELP}" != *"${DOCKER_TEST_PROJECT_NAME}-cli-renamed"* ]]; then
   __record_failure "The renamed client binary did not use its executable name in help."
 else
   printf '%sPASS:%s CLI binary rename behavior\n' "${DOCKER_TEST_GREEN}" "${DOCKER_TEST_RESET}"
@@ -601,7 +703,9 @@ __assert_http_status "preferences API rejects malformed JSON" 400 --header 'Cont
 __assert_http_status "preferences sync API rejects malformed JSON" 400 --header 'Content-Type: application/json' --data '{' "${DOCKER_TEST_BASE_URL}/api/v1/server/preferences/sync"
 __assert_http_status "contact API rejects malformed JSON" 400 --header 'Content-Type: application/json' --data '{' "${DOCKER_TEST_BASE_URL}/api/v1/server/contact"
 __assert_http_status "report API rejects unsupported content type" 415 --header 'Content-Type: application/json' --data '{}' "${DOCKER_TEST_BASE_URL}/api/v1/server/reports/csp"
-__assert_http_status "report API rejects unknown report type" 404 --header 'Content-Type: application/csp-report' --data '{}' "${DOCKER_TEST_BASE_URL}/api/v1/server/reports/unknown"
+__assert_http_status "report API rejects unknown report type" 404 \
+  --header 'Content-Type: application/csp-report' --data '{}' \
+  "${DOCKER_TEST_BASE_URL}/api/v1/server/reports/unknown"
 __assert_contains "versioned API root" "/api/v1" "countries"
 __assert_contains "homepage data API" "/api/v1/homepage" "country-count"
 __assert_contains "Swagger JSON API" "/api/v1/server/swagger" "openapi"
@@ -621,7 +725,9 @@ __assert_contains "GraphQL countries GET query" "/api/v1/server/graphql?query=%7
 __assert_post_contains "GraphQL countries API" "/api/v1/server/graphql" '{"query":"{ countries { name { common } } }"}' "Japan"
 __assert_post_contains "GraphQL alias" "/api/graphql" '{"query":"{ countries { name { common } } }"}' "Japan"
 __assert_post_contains "nearest country POST API" "/api/v1/coordinates" '{"lat":40.7128,"lon":-74.0060}' "Bermuda"
-__assert_post_contains "MCP tool discovery" "/api/v1/server/mcp" '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}' '"name":"getcountries"' "${DOCKER_TEST_LINKED_TOKEN}" "tools/list"
+__assert_post_contains "MCP tool discovery" "/api/v1/server/mcp" \
+  '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}' \
+  '"name":"getCountries"' "${DOCKER_TEST_LINKED_TOKEN}" "tools/list"
 
 __assert_cli_contains "CLI list" "Afghanistan" list
 __assert_cli_contains "CLI country lookup" "United States" get US

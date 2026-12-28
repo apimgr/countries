@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"io"
@@ -117,7 +119,7 @@ func TestMaintenanceAndModeCommands(t *testing.T) {
 	t.Cleanup(func() { flag.CommandLine = oldFlags })
 	flag.CommandLine = flag.NewFlagSet("test", flag.ContinueOnError)
 	if output := captureOutput(t, func() {
-		handleMaintenanceCommand("mode", "", testutil.TempDir(t), testutil.TempDir(t), configPath)
+		handleMaintenanceCommand("mode", "", testutil.TempDir(t), testutil.TempDir(t), configPath, config.CommandOptions{}, testutil.TempDir(t), testutil.TempDir(t), false)
 	}); !strings.Contains(output, "development") {
 		t.Fatalf("maintenance mode output = %q", output)
 	}
@@ -126,7 +128,7 @@ func TestMaintenanceAndModeCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	if output := captureOutput(t, func() {
-		handleMaintenanceCommand("setup", "", testutil.TempDir(t), testutil.TempDir(t), configPath)
+		handleMaintenanceCommand("setup", "", testutil.TempDir(t), testutil.TempDir(t), configPath, config.CommandOptions{}, testutil.TempDir(t), testutil.TempDir(t), false)
 	}); !strings.Contains(output, "Setup complete") {
 		t.Fatalf("maintenance setup output = %q", output)
 	}
@@ -134,8 +136,22 @@ func TestMaintenanceAndModeCommands(t *testing.T) {
 	if err := flag.CommandLine.Parse(nil); err != nil {
 		t.Fatal(err)
 	}
-	if output := captureOutput(t, func() { _ = handleUpdateCommand("check", cfg) }); !strings.Contains(output, "up to date") {
+	updateDataDir := testutil.TempDir(t)
+	if output := captureOutput(t, func() {
+		_ = handleUpdateCommandWithArgsElevation("check", cfg, nil, false, updateDataDir, configPath)
+	}); !strings.Contains(output, "up to date") {
 		t.Fatalf("update check output = %q", output)
+	}
+	updateDB, err := database.Open(filepath.Join(updateDataDir, "db", "server.db"))
+	if err != nil {
+		t.Fatalf("open update check state database: %v", err)
+	}
+	state, err := database.LoadUpdateCheckState(context.Background(), updateDB)
+	if closeErr := database.Close(updateDB); closeErr != nil {
+		t.Errorf("close update check state database: %v", closeErr)
+	}
+	if err != nil || state == nil || state.Channel != "stable" || state.CurrentVersion != Version || state.LatestVersion != Version || state.Available {
+		t.Fatalf("persisted update check state = (%+v, %v), want current stable result", state, err)
 	}
 	if output := captureOutput(t, func() { _ = handleUpdateCommand("yes", cfg) }); !strings.Contains(output, "up to date") {
 		t.Fatalf("update install output = %q", output)
@@ -157,13 +173,15 @@ func TestMaintenanceAndModeCommands(t *testing.T) {
 	if err := flag.CommandLine.Parse(nil); err != nil {
 		t.Fatal(err)
 	}
-	if output := captureOutput(t, func() { handleMaintenanceCommand("update", "", testutil.TempDir(t), testutil.TempDir(t), configPath) }); !strings.Contains(output, "up to date") {
+	if output := captureOutput(t, func() {
+		handleMaintenanceCommand("update", "", testutil.TempDir(t), testutil.TempDir(t), configPath, config.CommandOptions{}, testutil.TempDir(t), testutil.TempDir(t), false)
+	}); !strings.Contains(output, "up to date") {
 		t.Fatalf("maintenance update output = %q", output)
 	}
 }
 
 func TestServiceHelpAndRunCommand(t *testing.T) {
-	if output := captureOutput(t, func() { handleServiceCommand("--help", testutil.TempDir(t)) }); !strings.Contains(output, "Service commands:") {
+	if output := captureOutput(t, func() { handleServiceCommand("--help", testutil.TempDir(t), "en") }); !strings.Contains(output, "Service commands:") {
 		t.Fatalf("service help output = %q", output)
 	}
 	runCmd("true")
@@ -174,6 +192,11 @@ func TestMaintenanceBackupAndRestoreUseTempPaths(t *testing.T) {
 	tempDir := testutil.TempDir(t)
 	configDir := filepath.Join(tempDir, "config")
 	dataDir := filepath.Join(tempDir, "data")
+	cacheDir := filepath.Join(tempDir, "cache")
+	if err := os.MkdirAll(filepath.Join(cacheDir, "tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CACHE_DIR", cacheDir)
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -182,6 +205,7 @@ func TestMaintenanceBackupAndRestoreUseTempPaths(t *testing.T) {
 	}
 	configPath := filepath.Join(configDir, "server.yml")
 	cfg := config.DefaultConfig()
+	cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32))
 	cfg.Server.Backup.Password = "test-backup-password"
 	if err := config.Save(configPath, cfg); err != nil {
 		t.Fatal(err)
@@ -218,7 +242,9 @@ func TestMaintenanceBackupAndRestoreUseTempPaths(t *testing.T) {
 	restoredData := filepath.Join(tempDir, "restored-data")
 	restoredDatabase := filepath.Join(restoredData, "db", "server.db")
 	if _, err := backup.Restore(t.Context(), archive, options.Password, backup.RestoreOptions{
-		ConfigDir: restoredConfig, DataDir: restoredData, DatabasePath: restoredDatabase, Limits: options.Limits,
+		ConfigDir: restoredConfig, DataDir: restoredData, DatabasePath: restoredDatabase,
+		EncryptionKey:           cfg.Server.Security.EncryptionKey,
+		ScheduledBackupPassword: "restored-backup-password", Limits: options.Limits,
 	}); err != nil {
 		t.Fatalf("backup.Restore() error = %v", err)
 	}
@@ -237,7 +263,17 @@ func TestMaintenanceBackupAndRestoreUseTempPaths(t *testing.T) {
 }
 
 func TestVerifyBackupArchivesReportsEveryResult(t *testing.T) {
-	archives := []string{"full.tar.gz", "daily.tar.gz.enc", "hourly.tar.gz"}
+	root := t.TempDir()
+	archives := []string{filepath.Join(root, "full.tar.gz"), filepath.Join(root, "daily.tar.gz.enc"), filepath.Join(root, "hourly.tar.gz.enc")}
+	for _, archive := range archives {
+		content := []byte("plain archive")
+		if strings.HasSuffix(archive, ".enc") {
+			content = []byte("BKUP1encrypted archive")
+		}
+		if err := os.WriteFile(archive, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var prompted, verified, output, errorOutput strings.Builder
 	err := verifyBackupArchives(
 		t.Context(), archives, backup.Limits{},
@@ -254,19 +290,19 @@ func TestVerifyBackupArchivesReportsEveryResult(t *testing.T) {
 		},
 		&output, &errorOutput,
 	)
-	if err == nil || !strings.Contains(err.Error(), "1 backup archive") {
-		t.Fatalf("verifyBackupArchives() error = %v, want one reported failure", err)
+	if err == nil || !strings.Contains(err.Error(), "2 backup archive") {
+		t.Fatalf("verifyBackupArchives() error = %v, want two reported failures", err)
 	}
-	if got, want := prompted.String(), "full.tar.gz\ndaily.tar.gz.enc\nhourly.tar.gz\n"; got != want {
+	if got, want := prompted.String(), archives[1]+"\n"; got != want {
 		t.Fatalf("prompted paths = %q, want %q", got, want)
 	}
-	if got, want := verified.String(), "full.tar.gz=password\nhourly.tar.gz=password\n"; got != want {
+	if got, want := verified.String(), archives[0]+"=\n"; got != want {
 		t.Fatalf("verified paths = %q, want %q", got, want)
 	}
-	if !strings.Contains(output.String(), "Backup verified: full.tar.gz") || !strings.Contains(output.String(), "Backup verified: hourly.tar.gz") {
+	if !strings.Contains(output.String(), "Backup verified: "+archives[0]) {
 		t.Fatalf("successful results were not reported: %q", output.String())
 	}
-	if !strings.Contains(errorOutput.String(), "daily.tar.gz.enc: password unavailable") {
+	if !strings.Contains(errorOutput.String(), archives[1]+": password unavailable") {
 		t.Fatalf("failed result was not reported: %q", errorOutput.String())
 	}
 }

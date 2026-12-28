@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +30,9 @@ func newTokenTestServer(t *testing.T) (*Server, *sql.DB) {
 	if err != nil {
 		t.Fatalf("database.Open(): %v", err)
 	}
+	if err := database.EnsureGeneratedSecrets(context.Background(), db); err != nil {
+		t.Fatalf("database.EnsureGeneratedSecrets(): %v", err)
+	}
 	t.Cleanup(func() { _ = db.Close() })
 	cfg := config.DefaultConfig()
 	cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
@@ -43,14 +48,14 @@ func TestSetTokenRevocationClearSiteData(t *testing.T) {
 	s := &Server{config: cfg}
 	response := httptest.NewRecorder()
 	s.setTokenRevocationClearSiteData(response)
-	if got := response.Header().Get("Clear-Site-Data"); got != `"cache", "cookies", "storage"` {
+	if got := response.Header().Get("Clear-Site-Data"); got != `"cache", "storage"` {
 		t.Fatalf("default Clear-Site-Data=%q", got)
 	}
 
 	cfg.Web.Headers.ClearSiteData.ExecutionContexts = true
 	response = httptest.NewRecorder()
 	s.setTokenRevocationClearSiteData(response)
-	if got := response.Header().Get("Clear-Site-Data"); got != `"cache", "cookies", "storage", "executionContexts"` {
+	if got := response.Header().Get("Clear-Site-Data"); got != `"cache", "storage", "executionContexts"` {
 		t.Fatalf("execution-context Clear-Site-Data=%q", got)
 	}
 
@@ -59,6 +64,83 @@ func TestSetTokenRevocationClearSiteData(t *testing.T) {
 	s.setTokenRevocationClearSiteData(response)
 	if got := response.Header().Get("Clear-Site-Data"); got != "" {
 		t.Fatalf("disabled revocation Clear-Site-Data=%q", got)
+	}
+}
+
+func TestTokenViewCookieUsesSignatureNonceAndPreviousSigningKeyGrace(t *testing.T) {
+	s, db := newTokenTestServer(t)
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	cookie, err := s.signTokenViewCookie("primary", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, nonce, expiry, valid := s.verifyTokenViewCookie(cookie, now)
+	if !valid || target != "primary" || nonce == "" || !expiry.After(now) {
+		t.Fatalf("signed cookie decoded as (%q, %q, %v, %v)", target, nonce, expiry, valid)
+	}
+	if _, _, _, valid := s.verifyTokenViewCookie(cookie+"x", now); valid {
+		t.Fatal("tampered token view cookie signature was accepted")
+	}
+	oldKey, found, err := database.GetAppSecret(context.Background(), db, "cookie_signing_key")
+	if err != nil || !found {
+		t.Fatalf("read current signing key: found=%v error=%v", found, err)
+	}
+	if err := database.SetAppSecret(context.Background(), db, "cookie_signing_key_previous", oldKey, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SetAppSecret(context.Background(), db, "cookie_signing_key_previous_until", now.Add(time.Hour).Format(time.RFC3339Nano), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SetAppSecret(context.Background(), db, "cookie_signing_key", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, valid := s.verifyTokenViewCookie(cookie, now); !valid {
+		t.Fatal("cookie signed by the previous key was rejected during grace period")
+	}
+}
+
+func TestOwnerTokensHEADDoesNotRefreshOrConsumeState(t *testing.T) {
+	s, db := newTokenTestServer(t)
+	_, ownerToken, err := database.CreateOwnerToken(context.Background(), db, s.config.Server.Security.EncryptionKey)
+	if err != nil {
+		t.Fatalf("CreateOwnerToken(): %v", err)
+	}
+	if _, err := db.Exec(`UPDATE api_tokens SET last_used_at = 123 WHERE token_prefix = ?`, ownerToken[:12]); err != nil {
+		t.Fatalf("set last_used_at: %v", err)
+	}
+	viewCookie, err := s.signTokenViewCookie("primary", time.Now().UTC())
+	if err != nil {
+		t.Fatalf("sign token view cookie: %v", err)
+	}
+	request := httptest.NewRequest(http.MethodHead, "/server/preferences/tokens", nil)
+	request.AddCookie(&http.Cookie{Name: ownerTokenCookieName, Value: ownerToken})
+	request.AddCookie(&http.Cookie{Name: tokenViewCookieName, Value: viewCookie})
+	response := httptest.NewRecorder()
+	s.router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || response.Body.Len() != 0 {
+		t.Fatalf("HEAD token page = %d with %d body bytes, want 200 with empty body", response.Code, response.Body.Len())
+	}
+	if response.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("HEAD token page set a cookie: %q", response.Header().Get("Set-Cookie"))
+	}
+	var lastUsed int64
+	if err := db.QueryRow(`SELECT last_used_at FROM api_tokens WHERE token_prefix = ?`, ownerToken[:12]).Scan(&lastUsed); err != nil || lastUsed != 123 {
+		t.Fatalf("last_used_at after HEAD = %d, %v; want unchanged 123", lastUsed, err)
+	}
+	var nonceCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM token_view_nonces`).Scan(&nonceCount); err != nil || nonceCount != 0 {
+		t.Fatalf("token-view nonce count after HEAD = %d, %v; want 0", nonceCount, err)
+	}
+	apiRequest := httptest.NewRequest(http.MethodHead, api.APIBasePath()+"/server/preferences/tokens", nil)
+	apiRequest.Header.Set("Authorization", "Bearer "+ownerToken)
+	apiRequest.Header.Set("Accept", "application/json")
+	apiResponse := httptest.NewRecorder()
+	s.router.ServeHTTP(apiResponse, apiRequest)
+	if apiResponse.Code != http.StatusOK || apiResponse.Body.Len() != 0 {
+		t.Fatalf("HEAD token API = %d with %d body bytes, want 200 with empty body", apiResponse.Code, apiResponse.Body.Len())
+	}
+	if err := db.QueryRow(`SELECT last_used_at FROM api_tokens WHERE token_prefix = ?`, ownerToken[:12]).Scan(&lastUsed); err != nil || lastUsed != 123 {
+		t.Fatalf("last_used_at after HEAD token API = %d, %v; want unchanged 123", lastUsed, err)
 	}
 }
 
@@ -108,7 +190,7 @@ func TestOwnerTokenPageIssueRestoreAndMasking(t *testing.T) {
 	if ownerCookie == nil || !ownerCookie.HttpOnly || ownerCookie.SameSite != http.SameSiteStrictMode || ownerCookie.Path != "/" || ownerCookie.Value == "" {
 		t.Fatalf("owner cookie = %+v, want HttpOnly SameSite=Strict Path=/", ownerCookie)
 	}
-	if viewCookie == nil || viewCookie.Value != "primary" || viewCookie.Path != "/server/preferences/tokens" || viewCookie.MaxAge != 60 {
+	if viewCookie == nil || viewCookie.Value == "primary" || viewCookie.Path != "/server/preferences/tokens" || viewCookie.MaxAge != 60 {
 		t.Fatalf("token view cookie = %+v", viewCookie)
 	}
 
@@ -151,6 +233,14 @@ func TestOwnerTokenPageIssueRestoreAndMasking(t *testing.T) {
 	s.router.ServeHTTP(revealedPage, revealPage)
 	if revealedPage.Code != http.StatusOK || !strings.Contains(revealedPage.Body.String(), ownerCookie.Value) {
 		t.Fatalf("one-use primary reveal page status=%d body=%q", revealedPage.Code, revealedPage.Body.String())
+	}
+	replayedPage := httptest.NewRecorder()
+	replayRequest := httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil)
+	replayRequest.AddCookie(ownerCookie)
+	replayRequest.AddCookie(revealView)
+	s.router.ServeHTTP(replayedPage, replayRequest)
+	if replayedPage.Code != http.StatusOK || strings.Contains(replayedPage.Body.String(), ownerCookie.Value) {
+		t.Fatalf("replayed token view cookie exposed token: status=%d body=%q", replayedPage.Code, replayedPage.Body.String())
 	}
 
 	restorePage := httptest.NewRecorder()
@@ -349,6 +439,97 @@ func TestAuthCheckAcceptsOperatorAndOwnerWithoutUsageMutation(t *testing.T) {
 	s.router.ServeHTTP(missing, missingRequest)
 	if missing.Code != http.StatusUnauthorized || missing.Header().Get("WWW-Authenticate") != `Bearer realm="countries"` {
 		t.Fatalf("missing token check = %d headers=%v body=%s", missing.Code, missing.Header(), missing.Body.String())
+	}
+}
+
+func TestAuthCheckPadsBearerResponses(t *testing.T) {
+	s, _ := newTokenTestServer(t)
+	s.rateLimiter.config.Read.Requests = 500
+	s.rateLimiter.config.GlobalBurst = 1000
+	s.config.Server.Token = "adm_0123456789abcdefghijklmnopqrstuv"
+	timings := map[string][]time.Duration{"valid": make([]time.Duration, 0, 200), "invalid": make([]time.Duration, 0, 200)}
+	for attempt := 0; attempt < 200; attempt++ {
+		for _, outcome := range []struct {
+			name  string
+			token string
+		}{{name: "valid", token: s.config.Server.Token}, {name: "invalid", token: "adm_0123456789abcdefghijklmnopqrstw"}} {
+			request := httptest.NewRequest(http.MethodGet, api.APIBasePath()+"/server/auth/check", nil)
+			request.RemoteAddr = "192.0.2." + strconv.Itoa(attempt+1) + ":1234"
+			request.Header.Set("Authorization", "Bearer "+outcome.token)
+			response := httptest.NewRecorder()
+			started := time.Now()
+			s.router.ServeHTTP(response, request)
+			timings[outcome.name] = append(timings[outcome.name], time.Since(started))
+			if response.Code != map[string]int{"valid": http.StatusOK, "invalid": http.StatusUnauthorized}[outcome.name] {
+				t.Fatalf("%s token auth check status = %d", outcome.name, response.Code)
+			}
+		}
+	}
+	for outcome, samples := range timings {
+		sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+		if samples[len(samples)/2] < 100*time.Millisecond {
+			t.Errorf("%s token auth check median = %s, want at least 100ms", outcome, samples[len(samples)/2])
+		}
+	}
+	validMedian := timings["valid"][len(timings["valid"])/2]
+	invalidMedian := timings["invalid"][len(timings["invalid"])/2]
+	if difference := validMedian - invalidMedian; difference > 25*time.Millisecond || difference < -25*time.Millisecond {
+		t.Errorf("valid and invalid auth-check medians differ by %s, want at most 25ms", difference)
+	}
+}
+
+func TestTokensAPIAuthResponsesHaveTimingFloor(t *testing.T) {
+	s, db := newTokenTestServer(t)
+	_, primary, err := database.CreateOwnerToken(context.Background(), db, s.config.Server.Security.EncryptionKey)
+	if err != nil {
+		t.Fatalf("CreateOwnerToken(): %v", err)
+	}
+	s.rateLimiter.config.Read.Requests = 500
+	s.rateLimiter.config.GlobalBurst = 1000
+	invalidToken := primary[:len(primary)-1] + "z"
+	timings := map[string][]time.Duration{"valid": make([]time.Duration, 0, 5), "invalid": make([]time.Duration, 0, 5)}
+	for attempt := 0; attempt < 5; attempt++ {
+		for _, outcome := range []struct {
+			name  string
+			token string
+		}{{name: "valid", token: primary}, {name: "invalid", token: invalidToken}} {
+			request := httptest.NewRequest(http.MethodGet, api.APIBasePath()+"/server/preferences/tokens", nil)
+			request.RemoteAddr = "192.0.2." + strconv.Itoa(attempt+1) + ":1234"
+			request.Header.Set("Authorization", "Bearer "+outcome.token)
+			started := time.Now()
+			response := httptest.NewRecorder()
+			s.router.ServeHTTP(response, request)
+			timings[outcome.name] = append(timings[outcome.name], time.Since(started))
+			if outcome.name == "valid" && response.Code != http.StatusOK || outcome.name == "invalid" && response.Code != http.StatusUnauthorized {
+				t.Fatalf("%s token-list response = %d %s", outcome.name, response.Code, response.Body.String())
+			}
+		}
+	}
+	for outcome, samples := range timings {
+		sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+		if samples[len(samples)/2] < 100*time.Millisecond {
+			t.Errorf("%s token-list median = %s, want at least 100ms", outcome, samples[len(samples)/2])
+		}
+	}
+	validMedian := timings["valid"][len(timings["valid"])/2]
+	invalidMedian := timings["invalid"][len(timings["invalid"])/2]
+	if difference := validMedian - invalidMedian; difference > 25*time.Millisecond || difference < -25*time.Millisecond {
+		t.Errorf("valid and invalid token-list medians differ by %s, want at most 25ms", difference)
+	}
+}
+
+func TestAuthenticationResponseFloorSkipsRateLimitedResponses(t *testing.T) {
+	handler := authenticationResponseFloor(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "RATE_LIMITED"})
+	})
+	started := time.Now()
+	response := httptest.NewRecorder()
+	handler(response, httptest.NewRequest(http.MethodPost, "/api/v1/server/preferences/tokens", nil))
+	if response.Code != http.StatusTooManyRequests {
+		t.Fatalf("rate-limited response status = %d, want 429", response.Code)
+	}
+	if elapsed := time.Since(started); elapsed >= 95*time.Millisecond {
+		t.Fatalf("rate-limited response took %s; response floor must not pad 429s", elapsed)
 	}
 }
 

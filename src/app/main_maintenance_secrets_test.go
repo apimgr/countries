@@ -76,6 +76,83 @@ func TestSecretRotationAESHelpers(t *testing.T) {
 	}
 }
 
+func TestScheduledCookieKeyRotationRespectsAgeAndGracePeriod(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(filepath.Join(testutil.TempDir(t), "cookie-rotation.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close(db) }()
+	now := time.Date(2026, 12, 22, 3, 20, 0, 0, time.UTC)
+	oldKey := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
+	if err := database.SetAppSecret(ctx, db, "cookie_signing_key", oldKey, now.Add(-91*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := rotateCookieSigningKeyIfDue(ctx, db, filepath.Join(testutil.TempDir(t), "logs"), now)
+	if err != nil || !rotated {
+		t.Fatalf("rotateCookieSigningKeyIfDue() = (%t, %v), want (true, nil)", rotated, err)
+	}
+	previous, found, err := database.GetAppSecret(ctx, db, "cookie_signing_key_previous")
+	if err != nil || !found || previous != oldKey {
+		t.Fatalf("previous cookie signing key = (%q, %t, %v)", previous, found, err)
+	}
+	current, found, err := database.GetAppSecret(ctx, db, "cookie_signing_key")
+	if err != nil || !found || current == oldKey {
+		t.Fatalf("current cookie signing key did not rotate: (%q, %t, %v)", current, found, err)
+	}
+}
+
+func TestCookieSigningKeyDoesNotRotateWithIncompletePreviousGraceState(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(filepath.Join(testutil.TempDir(t), "incomplete-cookie-grace.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close(db) }()
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	oldKey := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	if err := database.SetAppSecret(ctx, db, "cookie_signing_key", oldKey, now.Add(-91*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SetAppSecret(ctx, db, "cookie_signing_key_previous", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32)), now); err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := rotateCookieSigningKeyIfDue(ctx, db, "", now)
+	if err != nil || rotated {
+		t.Fatalf("rotation = %v, error = %v; want unchanged while previous key has no expiry", rotated, err)
+	}
+}
+
+func TestCSRFTokenSecretAutomaticAgeAndForcedRotation(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(filepath.Join(testutil.TempDir(t), "csrf-secret-rotation.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close(db) }()
+	if err := database.EnsureGeneratedSecrets(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	oldKey := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{6}, 32))
+	if err := database.SetAppSecret(ctx, db, "csrf_token_secret", oldKey, now.Add(-181*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := rotateCSRFTokenSecretIfDue(ctx, db, now, false)
+	current, found, readErr := database.GetAppSecret(ctx, db, "csrf_token_secret")
+	if err != nil || !rotated || readErr != nil || !found || current == oldKey {
+		t.Fatalf("age-based CSRF rotation = (%v, %v), current present=%v changed=%v", rotated, err, found, current != oldKey)
+	}
+	if err := database.SetAppSecret(ctx, db, "csrf_token_secret", oldKey, now); err != nil {
+		t.Fatal(err)
+	}
+	rotated, err = rotateCSRFTokenSecretIfDue(ctx, db, now, true)
+	current, _, readErr = database.GetAppSecret(ctx, db, "csrf_token_secret")
+	if err != nil || !rotated || readErr != nil || current == oldKey {
+		t.Fatalf("forced CSRF rotation = (%v, %v), changed=%v", rotated, err, current != oldKey)
+	}
+}
+
 func TestSecretRotationPreviousStateLifecycle(t *testing.T) {
 	db, _ := maintenanceTestDB(t)
 	ctx := context.Background()
@@ -185,6 +262,38 @@ func TestSecretRotationAtomicFilesAndSecretsYAML(t *testing.T) {
 	}
 	if err := updateSecretsFile(configDir, "", false, nil); err == nil {
 		t.Fatal("updateSecretsFile() accepted malformed YAML")
+	}
+}
+
+func TestUpdateSecretsFileReencryptsScheduledBackupPassword(t *testing.T) {
+	configDir := testutil.TempDir(t)
+	key := bytes.Repeat([]byte{6}, 32)
+	keyText := base64.StdEncoding.EncodeToString(key)
+	if err := updateSecretsFile(configDir, keyText, true, nil, "scheduled-backup-secret"); err != nil {
+		t.Fatalf("updateSecretsFile() error = %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("scheduled-backup-secret")) {
+		t.Fatal("secrets.yml contains the plaintext scheduled-backup password")
+	}
+	var values map[string]interface{}
+	if err := yaml.Unmarshal(data, &values); err != nil {
+		t.Fatalf("parse secrets.yml: %v", err)
+	}
+	stored := mapValue(mapValue(values["server"])["backup"])["encryption_password"].(string)
+	if !strings.HasPrefix(stored, "enc:v1:") {
+		t.Fatalf("stored scheduled-backup password = %q, want enc:v1 ciphertext", stored)
+	}
+	sealed, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, "enc:v1:"))
+	if err != nil {
+		t.Fatalf("decode encrypted scheduled-backup password: %v", err)
+	}
+	plaintext, err := openAESValue(key, sealed)
+	if err != nil || string(plaintext) != "scheduled-backup-secret" {
+		t.Fatalf("decrypt scheduled-backup password = %q, %v", plaintext, err)
 	}
 }
 

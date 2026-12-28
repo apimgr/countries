@@ -21,11 +21,11 @@ func replaceClientBinary(currentPath, newBinaryPath string, selectedLanguage ...
 		return clientUpdateWrap(lang, "inspect_current", err)
 	}
 	directory := filepath.Dir(currentPath)
-	staged, err := os.CreateTemp(directory, ".countries-cli-update-*")
+	stagedPath := filepath.Join(directory, "."+filepath.Base(currentPath)+".new")
+	staged, err := os.OpenFile(stagedPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
 	if err != nil {
 		return clientUpdateWrap(lang, "stage_beside", err)
 	}
-	stagedPath := staged.Name()
 	defer func() { _ = os.Remove(stagedPath) }()
 	source, err := os.Open(newBinaryPath)
 	if err != nil {
@@ -35,6 +35,7 @@ func replaceClientBinary(currentPath, newBinaryPath string, selectedLanguage ...
 	_, copyErr := io.Copy(staged, source)
 	sourceErr := source.Close()
 	modeErr := staged.Chmod(info.Mode().Perm())
+	syncErr := staged.Sync()
 	closeErr := staged.Close()
 	if copyErr != nil {
 		return clientUpdateWrap(lang, "stage_download", copyErr)
@@ -44,6 +45,9 @@ func replaceClientBinary(currentPath, newBinaryPath string, selectedLanguage ...
 	}
 	if modeErr != nil {
 		return clientUpdateWrap(lang, "binary_permissions", modeErr)
+	}
+	if syncErr != nil {
+		return clientUpdateWrap(lang, "sync_staged", syncErr)
 	}
 	if closeErr != nil {
 		return clientUpdateWrap(lang, "close_staged", closeErr)

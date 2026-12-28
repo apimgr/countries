@@ -13,26 +13,28 @@ import (
 
 	sharedformat "github.com/apimgr/countries/src/common/format"
 	"github.com/apimgr/countries/src/common/i18n"
+	"github.com/apimgr/countries/src/database"
 	"github.com/apimgr/countries/src/mode"
 )
 
 type HealthResponse struct {
-	Project        HealthProjectInfo  `json:"project"`
-	Status         string             `json:"status"`
-	PendingRestart bool               `json:"pending_restart,omitempty"`
-	RestartReason  []string           `json:"restart_reason,omitempty"`
-	Version        string             `json:"version"`
-	GoVersion      string             `json:"go_version"`
-	Build          HealthBuildInfo    `json:"build"`
-	Uptime         string             `json:"uptime"`
-	Mode           string             `json:"mode"`
-	Timestamp      time.Time          `json:"timestamp"`
-	Features       HealthFeatures     `json:"features"`
-	Checks         HealthChecks       `json:"checks"`
-	Stats          HealthStats        `json:"stats"`
-	DBType         string             `json:"db_type"`
-	DBLocality     string             `json:"db_locality"`
-	Maintenance    *HealthMaintenance `json:"maintenance,omitempty"`
+	Project         HealthProjectInfo  `json:"project"`
+	Status          string             `json:"status"`
+	PendingRestart  bool               `json:"pending_restart,omitempty"`
+	RestartReason   []string           `json:"restart_reason,omitempty"`
+	DegradedReasons []string           `json:"degraded_reasons,omitempty"`
+	Version         string             `json:"version"`
+	GoVersion       string             `json:"go_version"`
+	Build           HealthBuildInfo    `json:"build"`
+	Uptime          string             `json:"uptime"`
+	Mode            string             `json:"mode"`
+	Timestamp       time.Time          `json:"timestamp"`
+	Features        HealthFeatures     `json:"features"`
+	Checks          HealthChecks       `json:"checks"`
+	Stats           HealthStats        `json:"stats"`
+	DBType          string             `json:"db_type"`
+	DBLocality      string             `json:"db_locality"`
+	Maintenance     *HealthMaintenance `json:"maintenance,omitempty"`
 }
 
 type HealthMaintenance struct {
@@ -62,10 +64,15 @@ type HealthBuildInfo struct {
 }
 
 type HealthFeatures struct {
-	Tor   HealthOverlayInfo `json:"tor"`
-	I2P   HealthI2PInfo     `json:"i2p"`
-	GeoIP bool              `json:"geoip"`
-	Cache HealthCacheInfo   `json:"cache"`
+	Database HealthDatabaseInfo `json:"database"`
+	Tor      HealthOverlayInfo  `json:"tor"`
+	I2P      HealthI2PInfo      `json:"i2p"`
+	GeoIP    bool               `json:"geoip"`
+	Cache    HealthCacheInfo    `json:"cache"`
+}
+
+type HealthDatabaseInfo struct {
+	Fallback bool `json:"fallback"`
 }
 
 type HealthCacheInfo struct {
@@ -164,6 +171,7 @@ type healthTemplateData struct {
 	StatusText             string
 	RestartNotice          string
 	RestartReasons         []string
+	DegradedReasons        []string
 	UptimeText             string
 	TimestampText          string
 	BuildDateText          string
@@ -256,6 +264,10 @@ func newHealthTemplateData(r *http.Request, response HealthResponse, lang string
 	for _, reason := range response.RestartReason {
 		reason = strings.NewReplacer(".", " ", "_", " ").Replace(reason)
 		data.RestartReasons = append(data.RestartReasons, humanizeHealthWord(reason))
+	}
+	for _, reason := range response.DegradedReasons {
+		key := "health.degraded_reasons." + reason
+		data.DegradedReasons = append(data.DegradedReasons, healthLabel(lang, key, reason))
 	}
 	for _, stat := range response.Stats.Project {
 		data.ProjectStats = append(data.ProjectStats, healthStatTemplateRow{
@@ -487,6 +499,10 @@ func (s *Server) buildHealthResponse() HealthResponse {
 	} else if s.db != nil {
 		databaseStatus = "ok"
 	}
+	databaseFallback := s.db != nil && database.IsDegraded(s.db)
+	if databaseFallback {
+		databaseStatus = "degraded"
+	}
 	commit := strings.TrimSpace(s.commit)
 	if len(commit) > 7 {
 		commit = commit[:7]
@@ -552,6 +568,9 @@ func (s *Server) buildHealthResponse() HealthResponse {
 		}
 	}
 	status := overallHealthStatus(s.shuttingDown.Load(), s.maintenance.Load(), databaseStatus, cacheStatus, diskStatus, schedulerStatus, datasets, pendingRestart)
+	if len(s.degradedReasons) > 0 && (status == "healthy" || status == "restart_required") {
+		status = "degraded"
+	}
 	if status == "healthy" || status == "restart_required" {
 		if torCheck == "degraded" || i2pCheck == "degraded" {
 			status = "degraded"
@@ -603,14 +622,15 @@ func (s *Server) buildHealthResponse() HealthResponse {
 	}
 	return HealthResponse{
 		Project: HealthProjectInfo{Name: s.config.Server.Branding.Title, Tagline: s.config.Server.Branding.Tagline, Description: s.config.Server.Branding.Description},
-		Status:  status, PendingRestart: pendingRestart, RestartReason: restartReasons, Version: version, GoVersion: runtime.Version(),
+		Status:  status, PendingRestart: pendingRestart, RestartReason: restartReasons, DegradedReasons: append([]string(nil), s.degradedReasons...), Version: version, GoVersion: runtime.Version(),
 		Build: HealthBuildInfo{Commit: commit, Date: buildDate}, Uptime: compactHealthUptime(now.Sub(started)),
 		Mode: modeName, Timestamp: now,
 		Features: HealthFeatures{
-			Tor:   torInfo,
-			I2P:   i2pInfo,
-			GeoIP: s.config.Server.GeoIP.Enabled,
-			Cache: HealthCacheInfo{Fallback: s.cacheDegraded.Load()},
+			Database: HealthDatabaseInfo{Fallback: databaseFallback},
+			Tor:      torInfo,
+			I2P:      i2pInfo,
+			GeoIP:    s.config.Server.GeoIP.Enabled,
+			Cache:    HealthCacheInfo{Fallback: s.cacheDegraded.Load()},
 		},
 		Checks: checks, Stats: stats, DBType: dbType, DBLocality: dbLocality, Maintenance: maintenance,
 	}
@@ -626,7 +646,7 @@ func overallHealthStatus(shuttingDown, maintenance bool, database, cache, disk, 
 	if database == "error" || disk == "error" {
 		return "unhealthy"
 	}
-	degraded := cache != "ok" || disk != "ok" || scheduler != "ok"
+	degraded := database == "degraded" || cache != "ok" || disk != "ok" || scheduler != "ok"
 	for _, check := range datasets {
 		if check.Status == "ok" {
 			continue
@@ -825,9 +845,13 @@ func (h HealthResponse) apiText() string {
 			fmt.Fprintf(&output, "restart_reason: %s\n", reason)
 		}
 	}
+	for _, reason := range h.DegradedReasons {
+		fmt.Fprintf(&output, "degraded_reasons: %s\n", reason)
+	}
 	fmt.Fprintf(&output, "version: %s\ngo_version: %s\nbuild.commit: %s\nbuild.date: %s\n", h.Version, h.GoVersion, h.Build.Commit, h.Build.Date)
 	fmt.Fprintf(&output, "uptime: %s\nmode: %s\ntimestamp: %s\n", h.Uptime, h.Mode, h.Timestamp.UTC().Format(time.RFC3339))
 	fmt.Fprintf(&output, "features.tor: %s\nfeatures.i2p: %s\nfeatures.geoip: %s\n", torText(h.Features.Tor), i2pText(h.Features.I2P), enabledText(h.Features.GeoIP))
+	fmt.Fprintf(&output, "features.database.fallback: %t\n", h.Features.Database.Fallback)
 	fmt.Fprintf(&output, "features.cache.fallback: %t\n", h.Features.Cache.Fallback)
 	fmt.Fprintf(&output, "checks.database: %s\nchecks.cache: %s\nchecks.disk: %s\nchecks.scheduler: %s\n", h.Checks.Database, h.Checks.Cache, h.Checks.Disk, h.Checks.Scheduler)
 	if h.Checks.Tor != "" {
@@ -856,6 +880,12 @@ func (h HealthResponse) frontendText(r *http.Request, lang string) string {
 		for _, reason := range h.RestartReason {
 			name := humanizeHealthWord(strings.NewReplacer(".", " ", "_", " ").Replace(reason))
 			fmt.Fprintf(&output, "  %s\n", name)
+		}
+	}
+	if len(h.DegradedReasons) > 0 {
+		fmt.Fprintf(&output, "%s\n", healthLabel(lang, "health.degraded_reasons_title", "Configuration issues"))
+		for _, reason := range h.DegradedReasons {
+			fmt.Fprintf(&output, "  %s\n", healthLabel(lang, "health.degraded_reasons."+reason, reason))
 		}
 	}
 	fmt.Fprintf(&output, "%s:   %s\n", healthLabel(lang, "health.label.version", "Version"), h.Version)

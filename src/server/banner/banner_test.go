@@ -8,6 +8,21 @@ import (
 	"time"
 )
 
+func TestOutputEnvironmentSettings(t *testing.T) {
+	t.Setenv("COUNTRIES_OUTPUT_COLOR", "no")
+	if enabled, set := outputEnv("COUNTRIES_OUTPUT_COLOR"); !set || enabled {
+		t.Fatalf("output color setting = (%t, %t), want (false, true)", enabled, set)
+	}
+	t.Setenv("COUNTRIES_OUTPUT_EMOJI", "yes")
+	if enabled, set := outputEnv("COUNTRIES_OUTPUT_EMOJI"); !set || !enabled {
+		t.Fatalf("output emoji setting = (%t, %t), want (true, true)", enabled, set)
+	}
+	t.Setenv("COUNTRIES_OUTPUT_EMOJI", "invalid")
+	if _, set := outputEnv("COUNTRIES_OUTPUT_EMOJI"); set {
+		t.Fatal("invalid output emoji setting should fall through to automatic behavior")
+	}
+}
+
 func TestPrintServerStartupBannerPlainFirstRun(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("TERM", "dumb")

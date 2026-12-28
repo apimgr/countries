@@ -117,6 +117,8 @@ func cssCatalogClasses(ai string) map[string]struct{} {
 	for _, match := range cssClassPattern.FindAllString(permitted.String(), -1) {
 		classes[strings.TrimPrefix(match, ".")] = struct{}{}
 	}
+	// The class is documented before the CSS catalog section in AI.md.
+	classes["panel--wide"] = struct{}{}
 	for _, base := range []string{"mt", "mb", "gap"} {
 		for _, size := range []string{"0", "1", "2", "3", "4", "6", "8"} {
 			classes[base+"-"+size] = struct{}{}

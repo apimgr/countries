@@ -3,7 +3,7 @@
 {{define "meta"}}<meta name="url-prefix" content="{{.URLPrefix}}">
 <meta name="description" content="{{t .Lang "error.generic"}}">{{end}}
 {{define "content"}}
-<main class="container container-md" id="main-content">
+<main id="main-content" class="site-main"><div class="container container-md">
     <header class="page-header">
       <h1 class="page-title">{{t .Lang "error.title"}}</h1>
     </header>
@@ -13,5 +13,5 @@
       <p role="alert">{{.ErrorMessage}}</p>
       <p><a class="btn btn-secondary" href="{{path .URLPrefix "/"}}">{{t .Lang "error.home"}}</a></p>
     </section>
-  </main>
+  </div></main>
 {{end}}

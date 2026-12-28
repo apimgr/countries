@@ -2,98 +2,46 @@
 {{define "title"}}{{t .Lang "server.page.search.document_title"}}{{end}}
 {{define "meta"}}<meta name="url-prefix" content="{{.URLPrefix}}">
 <meta name="description" content="{{t .Lang "search.description"}}">
-    <meta name="api-base-path" content="{{.APIBasePath}}">
-    <meta name="theme-color" content="#6366f1">
-    <link rel="manifest" href="{{path .URLPrefix "/manifest.json"}}">{{end}}
+<meta name="api-base-path" content="{{.APIBasePath}}">
+<link rel="manifest" href="{{path .URLPrefix "/manifest.json"}}">{{end}}
 {{define "content"}}
-<main id="main-content">
-        <!-- Search Section -->
-        <section class="search-section">
-            <div class="container container-sm">
-                <div class="section-header">
-                    <h1 class="section-title">{{t .Lang "search.title"}}</h1>
-                    <p class="section-description">{{t .Lang "search.description"}}</p>
-                </div>
-
-                <form id="searchForm" class="search-form" method="get" action="{{path .URLPrefix "/search"}}"
-                    data-result-count-one="{{t .Lang "server.page.search.result_count_one"}}"
-                    data-result-count-many="{{t .Lang "server.page.search.result_count_many"}}"
-                    data-capital-label="{{t .Lang "server.page.search.capital"}}"
-                    data-latitude-label="{{t .Lang "server.page.search.latitude"}}"
-                    data-longitude-label="{{t .Lang "server.page.search.longitude"}}"
-                    data-timezones-label="{{t .Lang "server.page.search.timezones"}}"
-                    data-not-available="{{t .Lang "server.page.search.not_available"}}"
-                    data-error-title="{{t .Lang "server.page.search.error_title"}}"
-                    data-error-description="{{t .Lang "server.page.search.error_description"}}">
-                    <div class="form-group">
-                        <label for="query" class="form-label">{{t .Lang "search.label"}}</label>
-                        <input
-                            type="text"
-                            id="query"
-                            name="q"
-                            class="form-input form-input-lg"
-                            placeholder="{{t .Lang "search.placeholder"}}"
-                            value="{{.Query}}"
-                            required
-                            minlength="2"
-                            autocomplete="off"
-                        >
-                        <p class="form-hint">{{t .Lang "search.hint"}}</p>
-                    </div>
-                    <button type="submit" class="btn btn-primary btn-lg btn--block">
-                        <span class="btn-icon">🔍</span>
-                        {{t .Lang "search.submit"}}
-                    </button>
-                </form>
-
-                {{if .HasSearch}}
-                <section class="results-section" aria-labelledby="server-results-title">
-                    <div class="results-header">
-                        <h2 class="results-title" id="server-results-title">{{t .Lang "search.results"}}</h2>
-                        <span class="results-count">{{len .Results}} {{t .Lang "search.count"}}</span>
-                    </div>
-                    {{if .Results}}
-                    <div class="results-grid">
-                        {{range .Results}}
-                        <article class="result-card">
-                            <div class="result-card-header">
-                                <h3 class="result-card-title">{{.Flag}} {{.Name.Common}}</h3>
-                                <span class="result-card-badge">{{.CCA2}}</span>
-                            </div>
-                            <p>{{.Name.Official}}</p>
-                            <p>{{.Region}}{{if .Subregion}} · {{.Subregion}}{{end}}</p>
-                            <a href="{{path $.URLPrefix "/search"}}?q={{urlquery .CCA2}}">{{t $.Lang "server.page.search.view_matching_record"}}</a>
-                        </article>
-                        {{end}}
-                    </div>
-                    {{else}}
-                    <p>{{t .Lang "search.no_results"}}</p>
-                    {{end}}
-                </section>
-                {{end}}
-
-                <!-- Loading State -->
-                <div id="loading" class="loading-state" aria-live="polite" hidden>
-                    <div class="loading-spinner"></div>
-                    <p class="loading-text">{{t .Lang "server.page.search.loading"}}</p>
-                </div>
-
-                <!-- Results Section -->
-                <section id="results" class="results-section" aria-live="polite" hidden>
-                    <div class="results-header">
-                        <h2 class="results-title">{{t .Lang "search.results"}}</h2>
-                        <span id="resultCount" class="results-count"></span>
-                    </div>
-                    <div id="resultsList" class="results-grid"></div>
-                </section>
-
-                <!-- Empty State -->
-                <div id="emptyState" class="empty-state" hidden>
-                    <div class="empty-state-icon">🔍</div>
-                    <h3 class="empty-state-title">{{t .Lang "server.page.search.no_countries"}}</h3>
-                    <p class="empty-state-message">{{t .Lang "server.page.search.try_different_query"}}</p>
-                </div>
-            </div>
-        </section>
-    </main>
+<main id="main-content" class="site-main"><div class="container container-lg">
+  <header class="page-header">
+    <h1 class="page-title">{{t .Lang "search.title"}}</h1>
+    <p class="page-lead">{{t .Lang "search.description"}}</p>
+  </header>
+  <section aria-labelledby="search-form-heading">
+    <h2 id="search-form-heading">{{t .Lang "search.label"}}</h2>
+    <form id="searchForm" class="search-form search-form--lead" role="search" method="get" action="{{path .URLPrefix "/search"}}">
+      <div class="search-form-row">
+        <label class="visually-hidden" for="query">{{t .Lang "search.label"}}</label>
+        <input class="input input-lg search-form-input" type="search" id="query" name="q" placeholder="{{t .Lang "search.placeholder"}}" value="{{.Query}}" enterkeyhint="search" required minlength="1" autocomplete="off">
+        <button class="btn btn-primary btn-lg" type="submit" data-loading-text="{{t .Lang "server.page.search.loading"}}">{{t .Lang "search.submit"}}</button>
+      </div>
+      <p class="form-group-help">{{t .Lang "search.hint"}}</p>
+    </form>
+  </section>
+  {{if .HasSearch}}
+  <section class="section-card" aria-labelledby="search-results-heading">
+    <h2 id="search-results-heading">{{t .Lang "search.results"}}</h2>
+    <p class="text-muted" role="status">{{tf .Lang "search.count" "count" (len .Results)}}</p>
+    {{if .Results}}
+    <ol class="result-list result-list--grid">
+      {{range .Results}}
+      <li class="result-item">
+        <h3><a class="result-title" href="{{path $.URLPrefix "/search"}}?q={{urlquery .CCA2}}">{{.Flag}} {{.Name.Common}}</a></h3>
+        <p class="result-meta"><span class="long-string">{{.CCA2}}</span> · {{.Region}}{{if .Subregion}} · {{.Subregion}}{{end}}</p>
+        <p class="result-desc">{{.Name.Official}}</p>
+      </li>
+      {{end}}
+    </ol>
+    {{else}}
+    <div class="empty-state">
+      <h3 class="empty-state-title">{{tf .Lang "search.no_results_for" "query" .Query}}</h3>
+      <p class="empty-state-message">{{t .Lang "search.hint"}}</p>
+    </div>
+    {{end}}
+  </section>
+  {{end}}
+</div></main>
 {{end}}

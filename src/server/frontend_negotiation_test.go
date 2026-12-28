@@ -16,6 +16,7 @@ func TestFrontendResponseFormatPriority(t *testing.T) {
 		{name: "plain text", accept: "text/plain", userAgent: "Mozilla/5.0", want: "text"},
 		{name: "own CLI", userAgent: "countries-cli/1.0", want: "json"},
 		{name: "text browser", userAgent: "Lynx/2.9", want: "html"},
+		{name: "Links text browser", userAgent: "Links (2.29; Linux 6.0 x86_64)", want: "html"},
 		{name: "HTTP tool", userAgent: "curl/8.0", want: "text"},
 		{name: "empty agent", want: "text"},
 		{name: "unknown browser", userAgent: "Mozilla/5.0", want: "html"},

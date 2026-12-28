@@ -17,7 +17,7 @@ func withHeadRoutes(router chi.Router) chi.Router {
 
 func (router headRouter) Get(pattern string, handler http.HandlerFunc) {
 	router.Router.Get(pattern, handler)
-	router.Router.Head(pattern, handler)
+	router.Head(pattern, handler)
 }
 
 func (router headRouter) Route(pattern string, fn func(chi.Router)) chi.Router {

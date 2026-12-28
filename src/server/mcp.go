@@ -90,7 +90,7 @@ func (s *Server) registerFrontendPageRoutes(r chi.Router) {
 		}
 		switch page.Path {
 		case "/server/preferences/tokens":
-			r.Get(page.Path, s.handleTokensPage)
+			r.Get(page.Path, authenticationResponseFloor(s.handleTokensPage))
 		case "/server/preferences/sync":
 			r.Get(page.Path, s.handlePreferencesSyncPage)
 		case "/server/help/mcp":
@@ -107,7 +107,7 @@ func (s *Server) registerAPIPageRoutes(r chi.Router) {
 		path := strings.TrimPrefix(page.Path, api.APIBasePath())
 		switch page.Path {
 		case "/server/preferences/tokens":
-			r.Get(path, s.handleTokensAPI)
+			r.Get(path, authenticationResponseFloor(s.handleTokensAPI))
 		case "/server/preferences/sync":
 			r.Get(path, s.handlePreferencesSyncPage)
 		case "/server/help/mcp":

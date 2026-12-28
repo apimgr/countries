@@ -79,7 +79,7 @@ func TestRunShellHelpUsesConfiguredAndFlagLanguage(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(configPath, []byte("lang: es\n"), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte("defaults:\n  lang: es\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

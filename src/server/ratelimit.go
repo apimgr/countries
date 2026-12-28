@@ -71,6 +71,7 @@ type rateLimiter struct {
 	clientKey     func(*http.Request) string
 	authRequired  func(*http.Request) bool
 	authValid     func(*http.Request) bool
+	authPrefix    func(*http.Request) (string, error)
 }
 
 func newRateLimiter(cfg config.RateLimitConfig, db ...*sql.DB) *rateLimiter {
@@ -220,12 +221,42 @@ func (l *rateLimiter) middleware(next http.Handler) http.Handler {
 				return
 			}
 			if l.authValid != nil && !l.authValid(r) {
+				prefixAllowed, prefixRetry := true, ""
+				globalAllowed, globalRetry := true, ""
+				window := time.Duration(l.config.AuthFailures.Window) * time.Second
+				var err error
+				if l.authPrefix != nil {
+					prefix, prefixErr := l.authPrefix(r)
+					if prefixErr != nil {
+						writeRateLimitUnavailable(w)
+						return
+					}
+					if prefix != "" && l.config.AuthFailures.PrefixRequests > 0 {
+						prefixAllowed, prefixRetry, err = l.recordClass(r.Context(), prefix, "auth_prefix", l.now(), l.config.AuthFailures.PrefixRequests, window)
+						if err != nil {
+							writeRateLimitUnavailable(w)
+							return
+						}
+					}
+				}
+				if l.config.AuthFailures.GlobalRequests > 0 {
+					globalAllowed, globalRetry, err = l.recordClass(r.Context(), "server", "auth_global", l.now(), l.config.AuthFailures.GlobalRequests, window)
+					if err != nil {
+						writeRateLimitUnavailable(w)
+						return
+					}
+				}
 				allowed, retry, err := l.recordAuthFailure(r.Context(), ip)
 				if err != nil {
 					writeRateLimitUnavailable(w)
 					return
 				}
-				if !allowed {
+				if !prefixAllowed || !globalAllowed || !allowed {
+					if !prefixAllowed {
+						retry = prefixRetry
+					} else if !globalAllowed {
+						retry = globalRetry
+					}
 					writeRateLimited(w, retry)
 					return
 				}
@@ -385,6 +416,8 @@ func (s *Server) rateLimitClientKey(r *http.Request) string {
 		var err error
 		if r.URL.Path == api.APIBasePath()+"/server/auth/check" {
 			_, err = database.CheckOwnerToken(r.Context(), s.db, raw, time.Now())
+		} else if r.Method == http.MethodHead {
+			_, err = database.CheckOwnerToken(r.Context(), s.db, raw, time.Now())
 		} else {
 			_, err = database.LookupOwnerToken(r.Context(), s.db, raw, time.Now())
 		}
@@ -437,7 +470,12 @@ func (s *Server) rateLimitAuthValid(r *http.Request) bool {
 		if token == "" || s.db == nil {
 			return false
 		}
-		_, err := database.LookupOwnerToken(r.Context(), s.db, token, time.Now())
+		var err error
+		if r.Method == http.MethodHead {
+			_, err = database.CheckOwnerToken(r.Context(), s.db, token, time.Now())
+		} else {
+			_, err = database.LookupOwnerToken(r.Context(), s.db, token, time.Now())
+		}
 		return err == nil
 	}
 	if strings.HasPrefix(path, "/server/preferences/") {
@@ -445,15 +483,39 @@ func (s *Server) rateLimitAuthValid(r *http.Request) bool {
 		if err != nil || s.db == nil {
 			return false
 		}
-		identity, err := database.LookupOwnerToken(r.Context(), s.db, cookie.Value, time.Now())
+		var identity database.TokenIdentity
+		if r.Method == http.MethodHead {
+			identity, err = database.CheckOwnerToken(r.Context(), s.db, cookie.Value, time.Now())
+		} else {
+			identity, err = database.LookupOwnerToken(r.Context(), s.db, cookie.Value, time.Now())
+		}
 		return err == nil && identity.Kind == "primary"
 	}
 	token := bearerValue(r)
 	if token == "" || s.db == nil {
 		return false
 	}
-	_, err := database.LookupOwnerToken(r.Context(), s.db, token, time.Now())
+	var err error
+	if r.Method == http.MethodHead {
+		_, err = database.CheckOwnerToken(r.Context(), s.db, token, time.Now())
+	} else {
+		_, err = database.LookupOwnerToken(r.Context(), s.db, token, time.Now())
+	}
 	return err == nil
+}
+
+func (s *Server) rateLimitAuthPrefix(r *http.Request) (string, error) {
+	raw := bearerValue(r)
+	if strings.HasPrefix(r.URL.Path, "/server/preferences/") {
+		if cookie, err := r.Cookie(ownerTokenCookieName); err == nil {
+			raw = cookie.Value
+		}
+	}
+	prefix, found, err := database.ExistingOwnerTokenPrefix(r.Context(), s.db, raw)
+	if err != nil || !found {
+		return "", err
+	}
+	return prefix, nil
 }
 
 func rateLimitMetricName(class string) string {
@@ -797,7 +859,7 @@ func (l *rateLimiter) classWindow(class string) time.Duration {
 		return time.Duration(l.config.Health.Window) * time.Second
 	case "strict":
 		return time.Duration(l.config.Strict.Window) * time.Second
-	case "auth_failures":
+	case "auth_failures", "auth_prefix", "auth_global":
 		return time.Duration(l.config.AuthFailures.Window) * time.Second
 	case "reports_minute":
 		return time.Minute

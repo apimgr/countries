@@ -14,7 +14,9 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN go generate ./src/graphql && mkdir -p /app/binary && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
+RUN PROJECT_TMP_DIR=/tmp/apimgr/countries bash ./scripts/verify-generated-api.sh \
+    && mkdir -p /app/binary \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
     -buildvcs=false -trimpath \
     -ldflags "-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'" \
     -o /app/binary/countries ./src

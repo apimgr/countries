@@ -26,7 +26,7 @@ func apiContentNegotiation(next http.Handler) http.Handler {
 		path := request.URL.Path
 		txtPath := strings.HasSuffix(path, ".txt")
 		explicitTextRoute := isExplicitTextAPIRoute(path)
-		if txtPath && !explicitTextRoute {
+		if txtPath && !explicitTextRoute && !isUnversionedHealthTextSuffix(path) {
 			request.URL.Path = strings.TrimSuffix(path, ".txt")
 			request.URL.RawPath = strings.TrimSuffix(request.URL.RawPath, ".txt")
 		}
@@ -84,6 +84,10 @@ func apiContentNegotiation(next http.Handler) http.Handler {
 	})
 }
 
+func isUnversionedHealthTextSuffix(path string) bool {
+	return path == "/api/healthz.txt"
+}
+
 func setAPIResponseCacheHeaders(header http.Header, r *http.Request, status int) {
 	if status >= http.StatusBadRequest {
 		header.Set("Cache-Control", "no-store")
@@ -92,7 +96,7 @@ func setAPIResponseCacheHeaders(header http.Header, r *http.Request, status int)
 	if status >= http.StatusOK && status < http.StatusMultipleChoices &&
 		(r.Method == http.MethodGet || r.Method == http.MethodHead) && isPublicCountryDataAPIPath(r.URL.Path) &&
 		header.Get("Set-Cookie") == "" {
-		header.Set("Cache-Control", "public, max-age=60")
+		header.Set("Cache-Control", "public, max-age=30")
 		header.Set("Vary", "Accept-Language, Cookie")
 		return
 	}

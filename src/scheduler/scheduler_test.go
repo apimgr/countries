@@ -161,6 +161,50 @@ func TestRunNowAppliesConfiguredTaskTimeout(t *testing.T) {
 	}
 }
 
+func TestDefaultTaskTimeoutTracksScheduleGap(t *testing.T) {
+	now := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		schedule string
+		want     time.Duration
+	}{
+		{schedule: "@every 30s", want: 15 * time.Second},
+		{schedule: "@every 1s", want: 10 * time.Second},
+		{schedule: "@every 3h", want: time.Hour},
+		{schedule: "@daily", want: time.Hour},
+	} {
+		if got := defaultTaskTimeout(tc.schedule, now, time.UTC); got != tc.want {
+			t.Errorf("defaultTaskTimeout(%q) = %s, want %s", tc.schedule, got, tc.want)
+		}
+	}
+}
+
+func TestTaskCallbacksRecordEveryAttemptAndNotifyOnlyAfterRetries(t *testing.T) {
+	attempts := 0
+	results := 0
+	s := NewWithOptions(Options{
+		OnTaskAttempt: func(Task, error) { attempts++ },
+		OnTaskResult:  func(Task, error) { results++ },
+	})
+	if err := s.Register(Task{
+		ID: "retry", Name: "retry", Schedule: "@hourly", Enabled: true,
+		RetryOnFail: true, MaxRetries: 1, Func: func(context.Context) error { return errors.New("temporary") },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		s.mu.Lock()
+		current := s.tasks["retry"]
+		current.running = true
+		current.startedAt = time.Now()
+		task := *current
+		s.mu.Unlock()
+		s.execute(task)
+	}
+	if attempts != 2 || results != 1 {
+		t.Fatalf("attempt callbacks = %d, terminal result callbacks = %d; want 2 and 1", attempts, results)
+	}
+}
+
 func TestRunNowWithHolderSerializesCLIAndServerRuns(t *testing.T) {
 	store := &memoryStore{}
 	started := make(chan struct{}, 1)
@@ -330,6 +374,51 @@ func TestRestoreUsesStoredStateForRegisteredTasks(t *testing.T) {
 	tasks := s.GetTasks()
 	if len(tasks) != 1 || tasks[0].Enabled || tasks[0].RunCount != 7 || tasks[0].LastStatus != StatusSuccess {
 		t.Fatalf("restored tasks = %+v", tasks)
+	}
+}
+
+func TestRestoreNormalizesUnknownStatusToInterrupted(t *testing.T) {
+	store := &memoryStore{tasks: map[string]Task{
+		"legacy": {ID: "legacy", Enabled: true, Schedule: "@every 1h", LastStatus: "complete", LastError: "preserved", FailCount: 3},
+	}}
+	s := NewWithOptions(Options{Store: store})
+	if err := s.Register(Task{ID: "legacy", Name: "legacy", Schedule: "@every 1h", Enabled: true, Func: func(context.Context) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore() error = %v", err)
+	}
+	state := s.GetTasks()[0]
+	if state.LastStatus != StatusInterrupted || state.LastError != "preserved" || state.FailCount != 3 || state.NextRun.After(time.Now()) {
+		t.Fatalf("normalized legacy state = %+v", state)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if stored := store.tasks["legacy"]; stored.LastStatus != StatusInterrupted || stored.LastError != "preserved" || stored.FailCount != 3 {
+		t.Fatalf("persisted normalized state = %+v", stored)
+	}
+}
+
+func TestRestoreLeavesUnknownStatusHeldByLiveRemoteNodeUntouched(t *testing.T) {
+	lockedAt := time.Now()
+	store := &memoryStore{tasks: map[string]Task{
+		"legacy": {ID: "legacy", Enabled: true, Schedule: "@every 1h", LastStatus: "complete", LastError: "preserved", LockedBy: "node-b", LockedAt: lockedAt},
+	}}
+	s := NewWithOptions(Options{Store: store, NodeID: "node-a", ProcessAlive: func(int) bool { return true }})
+	if err := s.Register(Task{ID: "legacy", Name: "legacy", Schedule: "@every 1h", Enabled: true, Func: func(context.Context) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore() error = %v", err)
+	}
+	state := s.GetTasks()[0]
+	if state.LastStatus != "complete" || state.LastError != "preserved" || state.LockedBy != "node-b" {
+		t.Fatalf("live remote legacy state = %+v", state)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if stored := store.tasks["legacy"]; stored.LastStatus != "complete" || stored.LockedBy != "node-b" || len(store.entries) != 0 {
+		t.Fatalf("restore changed live remote legacy state: task=%+v history=%+v", stored, store.entries)
 	}
 }
 

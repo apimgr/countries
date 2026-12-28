@@ -97,10 +97,6 @@ const graphiQLThemeCSS = `#graphiql {
   align-items: center;
 }
 
-#graphiql:not(:empty) ~ #graphql-form {
-  display: none;
-}
-
 @media (max-width: 767px) {
   #graphiql,
   .graphiql-container {

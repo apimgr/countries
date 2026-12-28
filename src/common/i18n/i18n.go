@@ -2,19 +2,21 @@
 package i18n
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
-	"net"
 	"net/http"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"golang.org/x/text/currency"
 	"golang.org/x/text/feature/plural"
 	xlanguage "golang.org/x/text/language"
+	"golang.org/x/text/message"
+	"golang.org/x/text/number"
 )
 
 //go:embed locales/*.json
@@ -142,40 +144,96 @@ func TranslateFormat(lang, key string, args map[string]string) string {
 	return message
 }
 
-// FormatTime formats a timestamp using the request's locale and configured
-// timezone. Tor requests always use UTC to avoid disclosing a local timezone.
-func FormatTime(r *http.Request, value time.Time, lang string) string {
-	zone := strings.TrimSpace(os.Getenv("TZ"))
-	if zone == "" {
-		zone = "America/New_York"
-	}
-	if r != nil {
-		host := strings.ToLower(r.Host)
-		if parsedHost, _, err := net.SplitHostPort(host); err == nil {
-			host = parsedHost
-		}
-		if strings.HasSuffix(host, ".onion") || strings.HasSuffix(host, ".b32.i2p") {
-			zone = "UTC"
-		}
-	}
-	return FormatTimeInZone(value, lang, zone)
+// FormatNumber formats a decimal number with the locale's grouping and decimal separators.
+func FormatNumber(value float64, lang string) string {
+	return localizedPrinter(lang).Sprint(number.Decimal(value))
 }
 
-// FormatTimeInZone formats using the locale's date-time layout and an explicit
-// IANA timezone. Invalid locale or zone values fall back to English and UTC.
-func FormatTimeInZone(value time.Time, lang, zone string) string {
+// FormatPercent formats a ratio as a locale-aware percentage.
+func FormatPercent(value float64, lang string) string {
+	return FormatNumber(value*100, lang) + localizedPrinter(lang).Sprint("%")
+}
+
+// FormatCurrency formats an amount using a recognized ISO 4217 currency code.
+func FormatCurrency(value float64, code, lang string) string {
+	unit, err := currency.ParseISO(strings.ToUpper(strings.TrimSpace(code)))
+	if err != nil {
+		return strings.TrimSpace(code) + " " + FormatNumber(value, lang)
+	}
+	formatted := localizedPrinter(lang).Sprint(currency.Symbol.Default(unit)(value))
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "en") {
+		formatted = strings.Replace(formatted, " ", "", 1)
+	}
+	return formatted
+}
+
+func localizedPrinter(lang string) *message.Printer {
+	if _, ok := registeredLanguage(strings.ToLower(strings.TrimSpace(lang))); !ok {
+		lang = "en"
+	}
+	tag, err := xlanguage.Parse(lang)
+	if err != nil {
+		tag = xlanguage.English
+	}
+	return message.NewPrinter(tag)
+}
+
+type timeZoneContextKey struct{}
+
+// WithTimeZone stores the request's already-resolved location in its context.
+func WithTimeZone(r *http.Request, zone *time.Location) *http.Request {
+	if r == nil || zone == nil {
+		return r
+	}
+	return r.WithContext(context.WithValue(r.Context(), timeZoneContextKey{}, zone))
+}
+
+// RequestTimeZone returns the location resolved for a request, or the configured default.
+func RequestTimeZone(r *http.Request) *time.Location {
+	if r != nil {
+		if zone, ok := r.Context().Value(timeZoneContextKey{}).(*time.Location); ok && zone != nil {
+			return zone
+		}
+	}
+	zone, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		return time.UTC
+	}
+	return zone
+}
+
+// FormatTime formats a timestamp using the request's pre-resolved locale and timezone.
+func FormatTime(r *http.Request, value time.Time, lang string) string {
+	return FormatTimeInZone(value, lang, RequestTimeZone(r))
+}
+
+// FormatTimeInZone formats using the locale's date-time layout and an explicit location.
+func FormatTimeInZone(value time.Time, lang string, zone *time.Location) string {
+	return formatDateTimeInZone(value, lang, zone, "format.datetime", "01/02/2006 3:04 PM")
+}
+
+// FormatDateInZone formats a date using the locale's Go reference-time layout.
+func FormatDateInZone(value time.Time, lang string, zone *time.Location) string {
+	return formatDateTimeInZone(value, lang, zone, "format.date", "01/02/2006")
+}
+
+// FormatClockInZone formats a time of day using the locale's Go reference-time layout.
+func FormatClockInZone(value time.Time, lang string, zone *time.Location) string {
+	return formatDateTimeInZone(value, lang, zone, "format.time", "3:04 PM")
+}
+
+func formatDateTimeInZone(value time.Time, lang string, zone *time.Location, key, fallback string) string {
 	if _, ok := registeredLanguage(lang); !ok {
 		lang = "en"
 	}
-	location, err := time.LoadLocation(strings.TrimSpace(zone))
-	if err != nil {
-		location = time.UTC
+	if zone == nil {
+		zone = time.UTC
 	}
-	layout := Translate(lang, "format.datetime")
-	if layout == "format.datetime" {
-		layout = "01/02/2006 3:04 PM"
+	layout := Translate(lang, key)
+	if layout == key {
+		layout = fallback
 	}
-	localized := value.In(location)
+	localized := value.In(zone)
 	formatted := localized.Format(layout)
 	if am, pm := Translate(lang, "format.am"), Translate(lang, "format.pm"); am != "format.am" && pm != "format.pm" {
 		formatted = strings.ReplaceAll(formatted, "AM", am)

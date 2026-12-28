@@ -143,6 +143,23 @@ func TestExplicitTextAPIRoutesPreserveTheirRegisteredPath(t *testing.T) {
 	}
 }
 
+func TestUnversionedHealthAliasHasNoTextSuffixRoute(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/healthz" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"healthy"}`))
+	})
+	request := httptest.NewRequest(http.MethodGet, "/api/healthz.txt", nil)
+	response := httptest.NewRecorder()
+	apiContentNegotiation(next).ServeHTTP(response, request)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/healthz.txt status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+}
+
 func TestMetricsAPIRoutesPreserveProtocolSuccessBodies(t *testing.T) {
 	cases := []struct {
 		path        string
@@ -181,7 +198,7 @@ func TestAPIContentNegotiationSetsSafeCacheHeaders(t *testing.T) {
 		status int
 		cache  string
 	}{
-		{name: "public country data", method: http.MethodGet, path: api.APIPath("countries/US"), status: http.StatusOK, cache: "public, max-age=60"},
+		{name: "public country data", method: http.MethodGet, path: api.APIPath("countries/US"), status: http.StatusOK, cache: "public, max-age=30"},
 		{name: "private server page", method: http.MethodGet, path: api.APIPath("server/healthz"), status: http.StatusOK, cache: "private, no-store"},
 		{name: "public route error", method: http.MethodGet, path: api.APIPath("countries/unknown"), status: http.StatusNotFound, cache: "no-store"},
 		{name: "public route write", method: http.MethodPost, path: api.APIPath("coordinates"), status: http.StatusOK, cache: "private, no-store"},

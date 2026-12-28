@@ -211,23 +211,28 @@ const swaggerThemeCSS = `.swagger-ui {
 }
 
 .swagger-ui .opblock.opblock-get .opblock-summary-method {
-  color: var(--swagger-get);
-  background: color-mix(in srgb, var(--swagger-get) 10%, var(--swagger-bg));
+  color: var(--swagger-text);
+  background: var(--swagger-bg-elevated);
 }
 
 .swagger-ui .opblock.opblock-post .opblock-summary-method {
-  color: var(--swagger-post);
-  background: color-mix(in srgb, var(--swagger-post) 10%, var(--swagger-bg));
+  color: var(--swagger-text);
+  background: var(--swagger-bg-elevated);
 }
 
 .swagger-ui .opblock.opblock-put .opblock-summary-method {
-  color: var(--swagger-put);
-  background: color-mix(in srgb, var(--swagger-put) 10%, var(--swagger-bg));
+  color: var(--swagger-text);
+  background: var(--swagger-bg-elevated);
 }
 
 .swagger-ui .opblock.opblock-delete .opblock-summary-method {
-  color: var(--swagger-delete);
-  background: color-mix(in srgb, var(--swagger-delete) 10%, var(--swagger-bg));
+  color: var(--swagger-text);
+  background: var(--swagger-bg-elevated);
+}
+
+.swagger-ui .opblock.opblock-patch .opblock-summary-method {
+  color: var(--swagger-text);
+  background: var(--swagger-bg-elevated);
 }
 
 .swagger-ui .opblock.opblock-deprecated .opblock-summary-method {
@@ -271,6 +276,11 @@ const swaggerThemeCSS = `.swagger-ui {
 .swagger-ui .opblock-summary a,
 .swagger-ui .authorize .btn span {
   color: var(--swagger-link);
+}
+
+.swagger-ui .opblock .opblock-summary .opblock-summary-path .nostyle,
+.swagger-ui .opblock .opblock-summary .opblock-summary-path .nostyle * {
+  color: var(--swagger-text);
 }
 
 .swagger-ui .info .title small pre,

@@ -11,9 +11,10 @@ import (
 )
 
 type yamlConfigSource struct {
-	Path string
-	Node *yaml.Node
-	Err  error
+	Path     string
+	Node     *yaml.Node
+	Err      error
+	ReadOnly bool
 }
 
 type yamlConfigIssue struct {
@@ -38,7 +39,7 @@ func readYAMLConfigSources(serverConfigPath string) ([]yamlConfigSource, []yamlC
 	configDirectory := filepath.Dir(serverConfigPath)
 	sources := make([]yamlConfigSource, 0)
 	issues := make([]yamlConfigIssue, 0)
-	appendYAMLConfigSource(&sources, serverConfigPath, serverConfigPath)
+	appendYAMLConfigSource(&sources, serverConfigPath, serverConfigPath, false)
 
 	dropInDirectory, hasDropIns := resolveConfigDropInDirectory(configDirectory, &issues)
 	if hasDropIns {
@@ -55,7 +56,7 @@ func readYAMLConfigSources(serverConfigPath string) ([]yamlConfigSource, []yamlC
 						continue
 					}
 					path := filepath.Join(dropInDirectory, entry.Name())
-					resolvedPath, eligible, err := resolveYAMLConfigDropIn(dropInDirectory, path)
+					resolvedPath, eligible, readOnly, err := resolveYAMLConfigDropIn(path)
 					if err != nil {
 						issues = append(issues, yamlConfigIssue{Path: path, Reason: err.Error()})
 						continue
@@ -63,13 +64,13 @@ func readYAMLConfigSources(serverConfigPath string) ([]yamlConfigSource, []yamlC
 					if !eligible {
 						continue
 					}
-					appendYAMLConfigSource(&sources, path, resolvedPath)
+					appendYAMLConfigSource(&sources, path, resolvedPath, readOnly)
 				}
 			}
 		}
 	}
 	secretsPath := filepath.Join(configDirectory, "secrets.yml")
-	appendYAMLConfigSource(&sources, secretsPath, secretsPath)
+	appendYAMLConfigSource(&sources, secretsPath, secretsPath, false)
 	return sources, issues
 }
 
@@ -101,40 +102,44 @@ func resolveConfigDropInDirectory(configDirectory string, issues *[]yamlConfigIs
 	return current, false
 }
 
-func appendYAMLConfigSource(sources *[]yamlConfigSource, sourcePath, filePath string) {
-	info, err := os.Lstat(filePath)
+func appendYAMLConfigSource(sources *[]yamlConfigSource, sourcePath, filePath string, readOnly bool) {
+	info, err := os.Stat(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return
 		}
-		*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: err})
+		*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: err, ReadOnly: readOnly})
 		return
 	}
 	if !info.Mode().IsRegular() {
-		*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: fmt.Errorf("configuration source is not a regular file")})
+		*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: fmt.Errorf("configuration source is not a regular file"), ReadOnly: readOnly})
 		return
 	}
 	if info.Mode().Perm() != 0o600 {
+		if readOnly {
+			*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: fmt.Errorf("symlinked drop-in target must already have mode 0600"), ReadOnly: readOnly})
+			return
+		}
 		if err := os.Chmod(filePath, 0o600); err != nil {
-			*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: fmt.Errorf("secure configuration source: %w", err)})
+			*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: fmt.Errorf("secure configuration source: %w", err), ReadOnly: readOnly})
 			return
 		}
 	}
 	data, err := os.ReadFile(filePath)
 	if err != nil {
-		*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: err})
+		*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: err, ReadOnly: readOnly})
 		return
 	}
 	var document yaml.Node
 	if err := yaml.Unmarshal(data, &document); err != nil {
-		*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: err})
+		*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: err, ReadOnly: readOnly})
 		return
 	}
 	if len(document.Content) != 1 || document.Content[0].Kind != yaml.MappingNode {
-		*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: fmt.Errorf("configuration document must be a mapping")})
+		*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: fmt.Errorf("configuration document must be a mapping"), ReadOnly: readOnly})
 		return
 	}
-	*sources = append(*sources, yamlConfigSource{Path: sourcePath, Node: document.Content[0]})
+	*sources = append(*sources, yamlConfigSource{Path: sourcePath, Node: document.Content[0], ReadOnly: readOnly})
 }
 
 func ensurePrivateYAMLDirectory(directory string) error {
@@ -184,36 +189,29 @@ func isYAMLConfigDropInName(name string) bool {
 	return strings.HasSuffix(name, ".yml") || strings.HasSuffix(name, ".yaml")
 }
 
-func resolveYAMLConfigDropIn(directory, path string) (string, bool, error) {
+func resolveYAMLConfigDropIn(path string) (string, bool, bool, error) {
 	linkInfo, err := os.Lstat(path)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	resolvedPath := path
-	if linkInfo.Mode()&os.ModeSymlink != 0 {
+	readOnly := linkInfo.Mode()&os.ModeSymlink != 0
+	if readOnly {
 		resolvedPath, err = filepath.EvalSymlinks(path)
 		if err != nil {
-			return "", false, err
-		}
-		resolvedDirectory, directoryErr := filepath.EvalSymlinks(directory)
-		if directoryErr != nil {
-			return "", false, directoryErr
-		}
-		relativePath, err := filepath.Rel(resolvedDirectory, resolvedPath)
-		if err != nil || relativePath == ".." || strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) {
-			return "", false, fmt.Errorf("drop-in symlink target is outside server.d")
+			return "", false, true, err
 		}
 	} else if !linkInfo.Mode().IsRegular() {
-		return "", false, nil
+		return "", false, false, nil
 	}
 	info, err := os.Stat(resolvedPath)
 	if err != nil {
-		return "", false, err
+		return "", false, readOnly, err
 	}
 	if !info.Mode().IsRegular() {
-		return "", false, nil
+		return "", false, readOnly, nil
 	}
-	return resolvedPath, true, nil
+	return resolvedPath, true, readOnly, nil
 }
 
 func mergeYAMLConfigNodes(destination, defaults, override *yaml.Node, source string) []yamlConfigIssue {
@@ -222,6 +220,39 @@ func mergeYAMLConfigNodes(destination, defaults, override *yaml.Node, source str
 		return append(issues, yamlConfigIssue{Path: source, Reason: "configuration merge requires mapping nodes"})
 	}
 	mergeYAMLConfigMapping(destination, defaults, override, source, nil, &issues)
+	return issues
+}
+
+func yamlConfigContainerIssues(lower, override *yaml.Node, source string) []yamlConfigIssue {
+	issues := make([]yamlConfigIssue, 0)
+	if lower == nil || override == nil || lower.Kind != yaml.MappingNode || override.Kind != yaml.MappingNode {
+		return issues
+	}
+	var visit func(*yaml.Node, *yaml.Node, []string)
+	visit = func(base, values *yaml.Node, prefix []string) {
+		for index := 0; index+1 < len(values.Content); index += 2 {
+			key, value := values.Content[index], values.Content[index+1]
+			if key.Kind != yaml.ScalarNode {
+				continue
+			}
+			if value.Tag == "!!null" || (value.Kind == yaml.ScalarNode && value.Value == "") || (value.Kind == yaml.MappingNode && len(value.Content) == 0) || (value.Kind == yaml.SequenceNode && len(value.Content) == 0) {
+				continue
+			}
+			path := append(append([]string(nil), prefix...), key.Value)
+			fallback := mappingNodeValue(base, key.Value)
+			if fallback == nil {
+				continue
+			}
+			if fallback.Kind != value.Kind && (fallback.Kind == yaml.MappingNode || fallback.Kind == yaml.SequenceNode || value.Kind == yaml.MappingNode || value.Kind == yaml.SequenceNode) {
+				issues = append(issues, yamlConfigIssue{Path: source, Line: value.Line, Key: strings.Join(path, "."), Reason: "configuration container type changed"})
+				continue
+			}
+			if fallback.Kind == yaml.MappingNode && value.Kind == yaml.MappingNode {
+				visit(fallback, value, path)
+			}
+		}
+	}
+	visit(lower, override, nil)
 	return issues
 }
 

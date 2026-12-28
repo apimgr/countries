@@ -1,4 +1,4 @@
-# AI Rules (PART 0, 1)
+# AI Rules (PART 0, 1, 33)
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
@@ -26,8 +26,11 @@
 |------|---------|
 | Authoritative spec | The project's read-only `AI.md` |
 
+## IDEA.md REFERENCE
+`IDEA.md` provides project values and business logic where AI.md requests them. It does not override AI.md implementation requirements.
+
 ## QUICK REFERENCE
 Do not claim done until requirements are implemented and applicable checks pass. Keep each rule file at 200 lines or fewer; regenerate all rule files when AI.md is newer.
 
 ---
-For complete details, see AI.md PART 0 and PART 1.
+For complete details, see AI.md PART 0, PART 1, and PART 33.

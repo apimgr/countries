@@ -62,6 +62,23 @@ func TestRemoteAndDumbTerminalPredicates(t *testing.T) {
 	}
 }
 
+func TestSupportsUnicodeRequiresConfiguredInteractiveNonDumbTerminal(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		env  DisplayEnv
+	}{
+		{name: "disabled by config", env: DisplayEnv{IsTerminal: true, TerminalType: "xterm"}},
+		{name: "not a terminal", env: DisplayEnv{UnicodeEnabled: true, TerminalType: "xterm"}},
+		{name: "dumb terminal", env: DisplayEnv{UnicodeEnabled: true, IsTerminal: true, TerminalType: "dumb"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.env.SupportsUnicode() {
+				t.Fatal("SupportsUnicode() = true when a required terminal condition is false")
+			}
+		})
+	}
+}
+
 func TestDetectDisplayAndSystemTheme(t *testing.T) {
 	for _, name := range []string{"DISPLAY", "WAYLAND_DISPLAY", "SSH_CLIENT", "SSH_TTY", "SSH_CONNECTION", "MOSH", "STY", "TMUX"} {
 		t.Setenv(name, "")

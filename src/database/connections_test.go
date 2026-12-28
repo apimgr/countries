@@ -57,7 +57,7 @@ func TestSQLitePathAndConfiguredOpen(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenConfigured(DatabaseOptions{Driver: "mysql", URL: "mysql://localhost/db", DataDir: root}); err == nil {
+	if _, err := OpenConfigured(DatabaseOptions{Driver: "custom", DataDir: root}); err == nil {
 		t.Fatal("OpenConfigured() accepted an unsupported driver")
 	}
 	if _, err := OpenConfigured(DatabaseOptions{URL: "http://8.8.8.8/db", DataDir: root}); err == nil {
@@ -76,6 +76,163 @@ func TestLibSQLConnectorValidation(t *testing.T) {
 	}
 	if _, err := libSQLConnector("http://127.0.0.1:8080/db", ""); err != nil {
 		t.Fatalf("libSQLConnector(private HTTP): %v", err)
+	}
+}
+
+func TestRemoteDatabaseDSNNormalization(t *testing.T) {
+	tests := []struct {
+		name    string
+		driver  string
+		options DatabaseOptions
+		want    string
+	}{
+		{
+			name:    "postgres defaults to disabled TLS",
+			driver:  "pgx",
+			options: DatabaseOptions{Host: "db.example", Name: "countries"},
+			want:    "postgres://db.example:5432/countries?sslmode=disable",
+		},
+		{
+			name:    "postgres adds configured credentials and TLS",
+			driver:  "pgx",
+			options: DatabaseOptions{Host: "db.example", Name: "countries", Username: "app", Password: "secret", SSLMode: "verify-full", SSLCa: "/etc/countries/ca.pem"},
+			want:    "postgres://app:secret@db.example:5432/countries?sslmode=verify-full&sslrootcert=%2Fetc%2Fcountries%2Fca.pem",
+		},
+		{
+			name:    "mysql native URL becomes driver DSN",
+			driver:  "mysql",
+			options: DatabaseOptions{URL: "mysql://app:secret@db.example/countries"},
+			want:    "app:secret@tcp(db.example:3306)/countries?tls=false",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := remoteDatabaseDSN(test.driver, test.options)
+			if err != nil || got != test.want {
+				t.Fatalf("remoteDatabaseDSN() = (%q, %v), want %q", got, err, test.want)
+			}
+		})
+	}
+}
+
+func TestPostgresURLTLSFilesAreValidated(t *testing.T) {
+	tests := []struct {
+		name      string
+		url       string
+		wantError bool
+	}{
+		{name: "disabled TLS rejects URL CA file", url: "postgres://db.example/countries?sslmode=disable&sslrootcert=ca.pem", wantError: true},
+		{name: "client certificate requires URL key", url: "postgres://db.example/countries?sslmode=require&sslcert=client.pem", wantError: true},
+		{name: "paired client certificate is accepted", url: "postgres://db.example/countries?sslmode=require&sslcert=client.pem&sslkey=client-key.pem"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := remoteDatabaseDSN("pgx", DatabaseOptions{URL: test.url})
+			if (err != nil) != test.wantError {
+				t.Fatalf("remoteDatabaseDSN() error = %v, wantError %t", err, test.wantError)
+			}
+		})
+	}
+}
+
+func TestSQLServerTLSFilesAreValidatedAndMapped(t *testing.T) {
+	tests := []struct {
+		name    string
+		url     string
+		options DatabaseOptions
+		want    string
+		wantErr bool
+	}{
+		{
+			name:    "CA selects verified TLS",
+			url:     "sqlserver://db.example?database=countries",
+			options: DatabaseOptions{SSLCa: "/config/ssl/ca.pem"},
+			want:    "sqlserver://db.example?TrustServerCertificate=false&certificate=%2Fconfig%2Fssl%2Fca.pem&database=countries&encrypt=true",
+		},
+		{
+			name: "URL client certificate pair is mapped",
+			url:  "sqlserver://db.example?database=countries&ssl_cert=client.pem&ssl_key=client-key.pem&sslmode=require",
+			want: "sqlserver://db.example?TrustServerCertificate=true&database=countries&encrypt=true",
+		},
+		{
+			name:    "URL client certificate requires key",
+			url:     "sqlserver://db.example?database=countries&ssl_cert=client.pem",
+			wantErr: true,
+		},
+		{
+			name:    "disabled TLS rejects CA file",
+			url:     "sqlserver://db.example?database=countries&encrypt=disable&ssl_ca=ca.pem",
+			wantErr: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			test.options.URL = test.url
+			got, err := remoteDatabaseDSN("sqlserver", test.options)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("remoteDatabaseDSN() error = %v, wantError %t", err, test.wantErr)
+			}
+			if err == nil && got != test.want {
+				t.Fatalf("remoteDatabaseDSN() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestSQLServerURLTLSSettingsOverrideFieldMode(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		dsn     string
+		mode    string
+		wantErr bool
+	}{
+		{
+			name: "URL disable overrides field verify-ca",
+			dsn:  "sqlserver://db.example?database=countries&encrypt=disable",
+			mode: "verify-ca",
+		},
+		{
+			name: "URL trusted certificate overrides field verify-ca",
+			dsn:  "sqlserver://db.example?database=countries&encrypt=true&TrustServerCertificate=true",
+			mode: "verify-ca",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			connector, err := remoteDatabaseConnectorWithOptions("sqlserver", test.dsn, DatabaseOptions{SSLMode: test.mode})
+			if (err != nil) != test.wantErr {
+				t.Fatalf("remoteDatabaseConnectorWithOptions() error = %v, wantError %t", err, test.wantErr)
+			}
+			if err == nil && connector == nil {
+				t.Fatal("remoteDatabaseConnectorWithOptions() returned a nil connector")
+			}
+		})
+	}
+}
+
+func TestSQLServerNativeConnectionUsesFieldTLSMode(t *testing.T) {
+	connector, err := remoteDatabaseConnectorWithOptions("sqlserver", "Server=db.example;Database=countries", DatabaseOptions{SSLMode: "verify-ca"})
+	if err != nil || connector == nil {
+		t.Fatalf("remoteDatabaseConnectorWithOptions(native): connector=%v error=%v", connector, err)
+	}
+	connector, err = remoteDatabaseConnectorWithOptions("sqlserver", "Server=db.example;Database=countries;Encrypt=True", DatabaseOptions{SSLMode: "verify-ca"})
+	if err != nil || connector == nil {
+		t.Fatalf("remoteDatabaseConnectorWithOptions(native Encrypt=True): connector=%v error=%v", connector, err)
+	}
+}
+
+func TestRemoteDatabaseDriverConnectorsRegister(t *testing.T) {
+	for _, test := range []struct {
+		driver string
+		dsn    string
+	}{
+		{"pgx", "postgres://app:secret@127.0.0.1:5432/countries?sslmode=disable"},
+		{"mysql", "app:secret@tcp(127.0.0.1:3306)/countries?tls=false"},
+		{"sqlserver", "sqlserver://app:secret@127.0.0.1:1433?database=countries&encrypt=disable"},
+	} {
+		connector, err := remoteDatabaseConnector(test.driver, test.dsn)
+		if err != nil || connector == nil {
+			t.Errorf("remoteDatabaseConnector(%q) = (%v, %v)", test.driver, connector, err)
+		}
 	}
 }
 

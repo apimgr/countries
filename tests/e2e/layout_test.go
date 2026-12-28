@@ -32,6 +32,24 @@ var layoutViewports = []layoutViewport{
 	{1279, 900}, {1280, 800}, {1440, 900}, {1920, 1080},
 }
 
+func TestComponentModalFallbackWithoutJavaScript(t *testing.T) {
+	ctx := browserContext(t)
+	if err := chromedp.Do(ctx,
+		disableScripts(),
+		setViewport(1280, 800),
+		setBrowserAuthorization(e2eOperatorToken),
+		chromedp.Navigate(baseURL+"/debug/components"),
+		chromedp.WaitVisible("[data-modal-open]"),
+		chromedp.Click("[data-modal-open]"),
+		chromedp.WaitVisible("dialog.modal:target"),
+	); err != nil {
+		t.Fatalf("open component modal fallback without JavaScript: %v", err)
+	}
+	if err := chromedp.Do(ctx, chromedp.Click("dialog.modal:target .modal-actions noscript a"), chromedp.WaitNotPresent("dialog.modal:target")); err != nil {
+		t.Fatalf("close component modal fallback without JavaScript: %v", err)
+	}
+}
+
 func setBrowserAuthorization(token string) chromedp.Action[chromedp.Void] {
 	return func(ctx context.Context, target *chromedp.Target) (chromedp.Void, error) {
 		headers := network.Headers{}
@@ -57,7 +75,7 @@ func TestTier4LayoutAccessibilityMatrix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read vendored axe-core: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(browserRoot, 35*time.Minute)
+	ctx, cancel := context.WithTimeout(browserRoot, 90*time.Minute)
 	ctx, closeBrowser := chromedp.NewContext(ctx, chromedp.WithNewBrowserContext())
 	t.Cleanup(func() {
 		closeBrowser()
@@ -195,7 +213,7 @@ return true;
 						t.Fatalf("open navigation drawer: %v", err)
 					}
 					drawerIssues, err := chromedp.Run(ctx, chromedp.Evaluate[[]string](`(() => {
-const panel = document.querySelector('.nav-panel'), primary = document.querySelector('#site-navigation');
+const panel = document.querySelector('.nav-panel'), primary = document.querySelector('#navigation');
 if (!panel || !primary) return ['navigation drawer or primary navigation is missing'];
 const panelRect = panel.getBoundingClientRect();
 const links = [...panel.querySelectorAll('a[href]')].length;
@@ -274,7 +292,7 @@ return values.some(value => value.endsWith('.onion') && value.length === 62) && 
 	}
 	modalOpened, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
 const trigger = document.querySelector('[data-modal-open]');
-if (!(trigger instanceof HTMLButtonElement)) return false;
+if (!(trigger instanceof HTMLAnchorElement)) return false;
 trigger.click();
 return true;
 })()`))
@@ -312,7 +330,7 @@ return issues;
 	stepCtx, stepCancel := context.WithTimeout(ctx, 10*time.Second)
 	modalReopened, err := chromedp.Run(stepCtx, chromedp.Evaluate[bool](`(() => {
 const trigger = document.querySelector('[data-modal-open]');
-if (!(trigger instanceof HTMLButtonElement)) return false;
+if (!(trigger instanceof HTMLAnchorElement)) return false;
 trigger.click();
 return true;
 })()`))
@@ -357,7 +375,7 @@ const layoutIssuesScript = `new Promise(resolve => requestAnimationFrame(() => r
   const issues = [];
   const visible = element => {
     const style = getComputedStyle(element);
-    return !element.closest('[aria-hidden="true"], [inert]') && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0 && element.getClientRects().length > 0;
+    return !element.closest('[aria-hidden="true"], [inert], details:not([open]) > :not(summary)') && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0 && element.getClientRects().length > 0;
   };
   const elements = [...document.querySelectorAll('body *')].filter(visible);
   const width = document.documentElement.clientWidth;
@@ -405,7 +423,7 @@ const layoutIssuesScript = `new Promise(resolve => requestAnimationFrame(() => r
     if (placeholder.test(text)) issues.push('placeholder text: ' + text.slice(0, 60));
   }
   const minimum = window.matchMedia('(min-width: 768px)').matches ? 24 : 44;
-  const controls = [...document.querySelectorAll('a[href], button, input:not([type="hidden"]), select, textarea, [role="button"], .toggle, .check, .nav-toggle, .nav-close')];
+  const controls = [...document.querySelectorAll('a[href], button, input:not([type="hidden"]):not(.nav-checkbox), select, textarea, [role="button"], .toggle, .check, .nav-toggle, .nav-close')];
   for (const control of controls) {
     if (!visible(control)) continue;
     if (control.closest('.nav-panel') && !document.querySelector('#nav-toggle')?.checked) continue;

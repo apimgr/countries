@@ -205,7 +205,7 @@ Country-data and public information routes below require no authentication. Owne
 | `/server/preferences/tokens/{id}/update` | POST | Update linked token | Owner cookie, CSRF | Rename or change linked-token expiry. | Name, expiry, CSRF token | `/api/{api_version}/server/preferences/tokens/{id}` |
 | `/server/preferences/tokens/{id}/revoke` | POST | Revoke linked token | Owner cookie, CSRF | Revoke a linked token. | CSRF token | `/api/{api_version}/server/preferences/tokens/{id}` |
 | `/server/consent` | POST | Save consent | Public, CSRF | Save or withdraw consent choices. | Consent choices, CSRF token | N/A |
-| `/announcements/dismiss` | POST | Dismiss announcement | Public, CSRF | Dismiss a visible announcement for the browser. | Announcement ID, CSRF token | N/A |
+| `/server/announcements/dismiss` | POST | Dismiss announcement | Public, CSRF | Dismiss a visible announcement for the browser. | Announcement ID, CSRF token | N/A |
 | `/server/docs/swagger` | GET | Swagger page | Public | Render REST API documentation. | N/A | `/api/{api_version}/server/swagger` |
 | `/server/docs/graphql` | GET | GraphiQL page | Public | Render GraphiQL and its no-JavaScript fallback. | N/A | `/api/{api_version}/server/graphql` |
 | `/manifest.json` | GET | PWA manifest | Public | Serve PWA metadata. | N/A | N/A |

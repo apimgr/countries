@@ -90,3 +90,53 @@ func TestConfigWatcherRejectCallbackRunsOncePerInvalidSnapshot(t *testing.T) {
 		t.Fatalf("rejection callback count = %d, want one event per invalid file snapshot", rejected)
 	}
 }
+
+func TestConfigWatcherFallsBackForInvalidScalarLayer(t *testing.T) {
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "server.yml")
+	initial := DefaultConfig()
+	initial.Limit.Read.Requests = 123
+	if err := Save(configPath, initial); err != nil {
+		t.Fatal(err)
+	}
+	dropInDirectory := filepath.Join(configDir, "server.d")
+	if err := os.Mkdir(dropInDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var applied *Config
+	var rejected int
+	watcher := NewConfigWatcher(configPath, initial, func(_, next *Config, _ []string) { applied = next }, func(error) { rejected++ })
+	dropInPath := filepath.Join(dropInDirectory, "20-read.yml")
+	if err := os.WriteFile(dropInPath, []byte("server:\n  rate_limit:\n    read:\n      requests: 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	watcher.Check()
+	if rejected != 0 {
+		t.Fatalf("rejection callback count = %d, want 0 for an invalid scalar value", rejected)
+	}
+	if applied == nil {
+		t.Fatal("watcher did not apply valid values from the changed source")
+	}
+	if got := applied.Limit.Read.Requests; got != 123 {
+		t.Fatalf("read requests = %d, want lower-layer value 123", got)
+	}
+}
+
+func TestConfigWatcherRejectsWrongContainerType(t *testing.T) {
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "server.yml")
+	initial := DefaultConfig()
+	if err := Save(configPath, initial); err != nil {
+		t.Fatal(err)
+	}
+	var applied int
+	var rejected int
+	watcher := NewConfigWatcher(configPath, initial, func(_, _ *Config, _ []string) { applied++ }, func(error) { rejected++ })
+	if err := os.WriteFile(configPath, []byte("web: [invalid]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	watcher.Check()
+	if applied != 0 || rejected != 1 {
+		t.Fatalf("reload callbacks: applied=%d rejected=%d, want applied=0 rejected=1", applied, rejected)
+	}
+}

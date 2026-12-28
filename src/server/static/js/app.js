@@ -242,7 +242,7 @@ if ('serviceWorker' in navigator) {
 
 // Helper function to format numbers
 function formatNumber(num) {
-    return new Intl.NumberFormat().format(num);
+    return new Intl.NumberFormat(document.documentElement.lang || 'en').format(num);
 }
 
 // API helper
@@ -272,255 +272,12 @@ async function fetchAPI(endpoint) {
   document.addEventListener('click', (event) => {
     const trigger = event.target.closest('[data-modal-open]');
     if (!trigger) return;
+    if (trigger instanceof HTMLAnchorElement) event.preventDefault();
     const dialog = document.getElementById(trigger.dataset.modalOpen);
     if (!(dialog instanceof HTMLDialogElement) || dialog.open) return;
     triggers.set(dialog, trigger);
     dialog.showModal();
   });
-})();
-
-(() => {
-const searchForm = document.getElementById('searchForm');
-        const loading = document.getElementById('loading');
-        const results = document.getElementById('results');
-        const resultsList = document.getElementById('resultsList');
-        const resultCount = document.getElementById('resultCount');
-        const emptyState = document.getElementById('emptyState');
-        if (!searchForm) return;
-
-        searchForm.addEventListener('submit', async (e) => {
-            e.preventDefault();
-
-            const query = document.getElementById('query').value.trim();
-
-            // Show loading state
-            loading.hidden = false;
-            results.hidden = true;
-            emptyState.hidden = true;
-
-            try {
-                const apiBasePath = document.querySelector('meta[name="api-base-path"]').content;
-                const response = await fetch(`${apiBasePath}/countries/search?q=${encodeURIComponent(query)}`);
-                const data = await response.json();
-
-                loading.hidden = true;
-
-                if (!data.ok || !data.data || data.data.length === 0) {
-                    emptyState.hidden = false;
-                    return;
-                }
-
-                results.hidden = false;
-                const countTemplate = data.data.length === 1 ? searchForm.dataset.resultCountOne : searchForm.dataset.resultCountMany;
-                resultCount.textContent = countTemplate.replace('{count}', String(data.data.length));
-
-                resultsList.innerHTML = data.data.map(country => `
-                    <div class="result-card">
-                        <div class="result-card-header">
-                            <h3 class="result-card-title">${escapeHtml(country.name.common)}</h3>
-                            <span class="result-card-badge">${escapeHtml(country.cca2)}</span>
-                        </div>
-                        <div class="result-card-body">
-                            <div class="result-card-stat">
-                                <span class="result-card-stat-label">${escapeHtml(searchForm.dataset.capitalLabel)}</span>
-                                <span class="result-card-stat-value">${country.capital && country.capital.length ? escapeHtml(country.capital.join(', ')) : escapeHtml(searchForm.dataset.notAvailable)}</span>
-                            </div>
-                            <div class="result-card-stat">
-                                <span class="result-card-stat-label">${escapeHtml(searchForm.dataset.latitudeLabel)}</span>
-                                <span class="result-card-stat-value">${country.latlng && country.latlng[0] ? country.latlng[0].toFixed(2) : escapeHtml(searchForm.dataset.notAvailable)}</span>
-                            </div>
-                            <div class="result-card-stat">
-                                <span class="result-card-stat-label">${escapeHtml(searchForm.dataset.longitudeLabel)}</span>
-                                <span class="result-card-stat-value">${country.latlng && country.latlng[1] ? country.latlng[1].toFixed(2) : escapeHtml(searchForm.dataset.notAvailable)}</span>
-                            </div>
-                        </div>
-                        ${country.timezones && country.timezones.length > 0 ? `
-                        <div class="result-card-footer">
-                            <span class="result-card-stat-label">${escapeHtml(searchForm.dataset.timezonesLabel)}</span>
-                            <span class="result-card-timezones">${country.timezones.slice(0, 3).join(', ')}${country.timezones.length > 3 ? '...' : ''}</span>
-                        </div>
-                        ` : ''}
-                    </div>
-                `).join('');
-            } catch (error) {
-                loading.hidden = true;
-                console.error('Search error:', error);
-                emptyState.querySelector('.empty-state-title').textContent = searchForm.dataset.errorTitle;
-                emptyState.querySelector('.empty-state-message').textContent = searchForm.dataset.errorDescription;
-                emptyState.hidden = false;
-            }
-        });
-
-        function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
-        }
-
-        // Focus input on page load
-        document.getElementById('query').focus();
-})();
-
-(() => {
-const coordForm = document.getElementById('coordForm');
-        const useLocationBtn = document.getElementById('useLocation');
-        const locationStatus = document.getElementById('locationStatus');
-        const loading = document.getElementById('loading');
-        const results = document.getElementById('results');
-        const resultCard = document.getElementById('resultCard');
-        const emptyState = document.getElementById('emptyState');
-        if (!coordForm || !useLocationBtn) return;
-
-        // Use My Location button
-        useLocationBtn.addEventListener('click', () => {
-            if (!navigator.geolocation) {
-                locationStatus.querySelector('.location-status-text').textContent = coordForm.dataset.geolocationUnsupported;
-                locationStatus.hidden = false;
-                return;
-            }
-
-            locationStatus.hidden = false;
-            locationStatus.querySelector('.location-status-text').textContent = coordForm.dataset.gettingLocation;
-
-            navigator.geolocation.getCurrentPosition(
-                (position) => {
-                    document.getElementById('lat').value = position.coords.latitude.toFixed(6);
-                    document.getElementById('lon').value = position.coords.longitude.toFixed(6);
-                    locationStatus.querySelector('.location-status-text').textContent = coordForm.dataset.locationFound;
-                    setTimeout(() => {
-                        locationStatus.hidden = true;
-                    }, 2000);
-                },
-                (error) => {
-                    locationStatus.hidden = true;
-                    let message = coordForm.dataset.unableLocation;
-                    switch (error.code) {
-                        case error.PERMISSION_DENIED:
-                            message = coordForm.dataset.locationPermissionDenied;
-                            break;
-                        case error.POSITION_UNAVAILABLE:
-                            message = coordForm.dataset.locationUnavailable;
-                            break;
-                        case error.TIMEOUT:
-                            message = coordForm.dataset.locationTimeout;
-                            break;
-                    }
-                    locationStatus.querySelector('.location-status-text').textContent = message;
-                    locationStatus.hidden = false;
-                },
-                { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-            );
-        });
-
-        // Form submission
-        coordForm.addEventListener('submit', async (e) => {
-            e.preventDefault();
-
-            const lat = parseFloat(document.getElementById('lat').value);
-            const lon = parseFloat(document.getElementById('lon').value);
-
-            // Validate coordinates
-            if (lat < -90 || lat > 90) {
-                emptyState.querySelector('.empty-state-title').textContent = coordForm.dataset.invalidLatitude;
-                emptyState.querySelector('.empty-state-message').textContent = coordForm.dataset.invalidLatitudeDescription;
-                emptyState.hidden = false;
-                return;
-            }
-            if (lon < -180 || lon > 180) {
-                emptyState.querySelector('.empty-state-title').textContent = coordForm.dataset.invalidLongitude;
-                emptyState.querySelector('.empty-state-message').textContent = coordForm.dataset.invalidLongitudeDescription;
-                emptyState.hidden = false;
-                return;
-            }
-
-            // Show loading state
-            loading.hidden = false;
-            results.hidden = true;
-            emptyState.hidden = true;
-
-            try {
-                const apiBasePath = document.querySelector('meta[name="api-base-path"]').content;
-                const response = await fetch(`${apiBasePath}/coordinates?lat=${lat}&lon=${lon}`);
-                const data = await response.json();
-
-                loading.hidden = true;
-
-                if (!data.ok || !data.data) {
-                    emptyState.hidden = false;
-                    return;
-                }
-
-                const country = data.data;
-                results.hidden = false;
-
-                resultCard.innerHTML = `
-                    <div class="result-card result-card-featured">
-                        <div class="result-card-header">
-                            <h3 class="result-card-title">${escapeHtml(country.name.common)}</h3>
-                            <span class="result-card-badge">${escapeHtml(country.cca2)}</span>
-                        </div>
-                        <div class="result-card-body">
-                            <div class="result-card-stat result-card-stat-highlight">
-                                <span class="result-card-stat-label">${escapeHtml(coordForm.dataset.distanceLabel)}</span>
-                                <span class="result-card-stat-value">${country.distance ? country.distance.toFixed(2) + ' km' : escapeHtml(coordForm.dataset.notAvailable)}</span>
-                            </div>
-                            <div class="result-card-stat">
-                                <span class="result-card-stat-label">${escapeHtml(coordForm.dataset.capitalLabel)}</span>
-                                <span class="result-card-stat-value">${country.capital && country.capital.length ? escapeHtml(country.capital.join(', ')) : escapeHtml(searchForm.dataset.notAvailable)}</span>
-                            </div>
-                            <div class="result-card-stat">
-                                <span class="result-card-stat-label">${escapeHtml(coordForm.dataset.coordinatesLabel)}</span>
-                                <span class="result-card-stat-value">${country.latlng ? country.latlng.join(', ') : escapeHtml(coordForm.dataset.notAvailable)}</span>
-                            </div>
-                        </div>
-                        ${country.timezones && country.timezones.length > 0 ? `
-                        <div class="result-card-footer">
-                            <span class="result-card-stat-label">${escapeHtml(coordForm.dataset.timezonesLabel)}</span>
-                            <span class="result-card-timezones">${country.timezones.join(', ')}</span>
-                        </div>
-                        ` : ''}
-                    </div>
-                `;
-            } catch (error) {
-                loading.hidden = true;
-                console.error('Search error:', error);
-                emptyState.querySelector('.empty-state-title').textContent = coordForm.dataset.errorTitle;
-                emptyState.querySelector('.empty-state-message').textContent = coordForm.dataset.errorDescription;
-                emptyState.hidden = false;
-            }
-        });
-
-        function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
-        }
-})();
-
-(() => {
-"use strict";
-
-const form = document.querySelector("#graphql-form");
-const queryInput = document.querySelector("#graphql-query");
-const resultOutput = document.querySelector("#graphql-result");
-if (!form || !queryInput || !resultOutput) return;
-
-form.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  resultOutput.textContent = resultOutput.dataset.loading;
-  try {
-    const apiBasePath = document.querySelector('meta[name="api-base-path"]').content;
-    const response = await fetch(`${apiBasePath}/server/graphql`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Accept": "application/json" },
-      body: JSON.stringify({ query: queryInput.value })
-    });
-    const payload = await response.json();
-    resultOutput.textContent = JSON.stringify(payload, null, 2);
-  } catch {
-    resultOutput.textContent = resultOutput.dataset.requestFailed;
-  }
-});
 })();
 
 (() => {
@@ -563,7 +320,7 @@ form.addEventListener("submit", async (event) => {
     }
   });
   const updateNavigation = () => {
-    const links = document.querySelector('.header .nav-links');
+    const links = document.querySelector('.site-header .nav-links');
     const collapsed = window.innerWidth >= 768 && links && links.scrollWidth > links.clientWidth;
     document.documentElement.classList.toggle('is-nav-collapsed', Boolean(collapsed));
   };
@@ -572,17 +329,6 @@ form.addEventListener("submit", async (event) => {
 })();
 
 (() => {
-  const storageKey = document.querySelector('meta[name="owner-token-storage-key"]')?.content;
-  const primarySecret = document.querySelector('[data-token-secret][data-token-kind="primary"]');
-
-  if (storageKey && primarySecret) {
-    try {
-      localStorage.setItem(storageKey, primarySecret.textContent.trim());
-    } catch {
-      // The HttpOnly owner cookie remains the authoritative browser credential.
-    }
-  }
-
   document.addEventListener('click', async (event) => {
     const button = event.target.closest('.copy-btn');
     if (!button) return;

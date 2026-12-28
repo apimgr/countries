@@ -1,5 +1,5 @@
 {{define "consent-banner"}}
-{{if not .HasConsentCookie}}
+{{if and (not .HasConsentCookie) (ne .Path "/server/preferences")}}
 <aside class="cookie-banner" aria-label="Cookie consent">
   <p class="cookie-message">{{t .Lang "consent.message"}} <a class="policy-link" href="{{path .URLPrefix "/server/privacy"}}">{{t .Lang "consent.policy"}}</a></p>
   <div class="cookie-buttons">

@@ -323,16 +323,35 @@ func writableOrCreatable(path string) bool {
 	return os.Remove(name) == nil
 }
 
-// CreateTempDir creates a private, project-scoped directory in the OS temp root.
+// CreateTempDir creates a private, disposable run directory in the project temp root.
 func CreateTempDir(appName string) (string, error) {
 	if appName == "" || appName == "." || appName == ".." || filepath.Base(appName) != appName || strings.ContainsAny(appName, "/\\\x00") {
 		return "", fmt.Errorf("invalid application name %q", appName)
 	}
-	orgDir := filepath.Join(os.TempDir(), orgName)
-	if err := os.MkdirAll(orgDir, 0o755); err != nil {
-		return "", fmt.Errorf("create project temp namespace: %w", err)
+	tempRoot := strings.TrimSpace(os.Getenv("TMPDIR"))
+	if tempRoot == "" {
+		if runtime.GOOS == "windows" {
+			tempRoot = os.TempDir()
+		} else {
+			home, err := os.UserHomeDir()
+			if err != nil || strings.TrimSpace(home) == "" {
+				return "", fmt.Errorf("resolve project temp root: home directory is unavailable")
+			}
+			tempRoot = filepath.Join(home, ".local", "tmp")
+		}
 	}
-	dir, err := os.MkdirTemp(orgDir, appName+"-")
+	projectRoot := filepath.Join(tempRoot, orgName, appName)
+	runsRoot := filepath.Join(projectRoot, "runs")
+	if err := os.MkdirAll(runsRoot, 0o700); err != nil {
+		return "", fmt.Errorf("create project run namespace: %w", err)
+	}
+	if err := os.Chmod(projectRoot, 0o700); err != nil {
+		return "", fmt.Errorf("secure project temp namespace: %w", err)
+	}
+	if err := os.Chmod(runsRoot, 0o700); err != nil {
+		return "", fmt.Errorf("secure project run namespace: %w", err)
+	}
+	dir, err := os.MkdirTemp(runsRoot, appName+"-")
 	if err != nil {
 		return "", fmt.Errorf("create project temp directory: %w", err)
 	}

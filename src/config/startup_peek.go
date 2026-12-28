@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,6 +15,7 @@ import (
 type StartupSettings struct {
 	Port      string
 	Address   string
+	BackupDir string
 	Daemonize bool
 	PIDFile   bool
 }
@@ -34,7 +36,7 @@ func PeekStartupSettings(serverConfigPath string) StartupSettings {
 	appendStartupYAMLConfigSource(&sources, startupConfigPath, startupConfigPath)
 
 	dropInDirectory := filepath.Join(filepath.Dir(serverConfigPath), "server.d")
-	if info, err := os.Lstat(dropInDirectory); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+	if info, err := os.Stat(dropInDirectory); err == nil && info.IsDir() {
 		entries, err := os.ReadDir(dropInDirectory)
 		if err == nil {
 			sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
@@ -43,7 +45,7 @@ func PeekStartupSettings(serverConfigPath string) StartupSettings {
 					continue
 				}
 				path := filepath.Join(dropInDirectory, entry.Name())
-				resolved, eligible, resolveErr := resolveYAMLConfigDropIn(dropInDirectory, path)
+				resolved, eligible, _, resolveErr := resolveYAMLConfigDropIn(path)
 				if resolveErr != nil || !eligible {
 					continue
 				}
@@ -61,6 +63,20 @@ func PeekStartupSettings(serverConfigPath string) StartupSettings {
 			continue
 		}
 		values := yamlConfigMappingValues(server)
+		backupDir := ""
+		backup := yamlConfigMappingValues(source.Node)["backup"]
+		if dir := yamlConfigMappingValues(backup)["dir"]; dir != nil && dir.Kind == yaml.ScalarNode && dir.Tag != "!!null" {
+			backupDir = strings.TrimSpace(dir.Value)
+		}
+		if backupDir == "" {
+			legacyBackup := values["backup"]
+			if dir := yamlConfigMappingValues(legacyBackup)["dir"]; dir != nil && dir.Kind == yaml.ScalarNode && dir.Tag != "!!null" {
+				backupDir = strings.TrimSpace(dir.Value)
+			}
+		}
+		if backupDir != "" {
+			settings.BackupDir = backupDir
+		}
 		if value := values["port"]; value != nil && value.Kind == yaml.ScalarNode && value.Tag != "!!null" {
 			settings.Port = value.Value
 		}
@@ -97,7 +113,12 @@ func PrepareStartupConfig(serverConfigPath string) error {
 			startupConfigPath = legacyPath
 		}
 	}
-	paths := []string{startupConfigPath}
+	type startupConfigFile struct {
+		path     string
+		source   string
+		readOnly bool
+	}
+	paths := []startupConfigFile{{path: startupConfigPath, source: startupConfigPath}}
 	if hasDropIns {
 		entries, err := os.ReadDir(dropInDirectory)
 		if err != nil {
@@ -106,29 +127,32 @@ func PrepareStartupConfig(serverConfigPath string) error {
 		for _, entry := range entries {
 			if isYAMLConfigDropInName(entry.Name()) {
 				path := filepath.Join(dropInDirectory, entry.Name())
-				resolved, eligible, err := resolveYAMLConfigDropIn(dropInDirectory, path)
+				resolved, eligible, readOnly, err := resolveYAMLConfigDropIn(path)
 				if err != nil {
 					continue
 				}
 				if eligible {
-					paths = append(paths, resolved)
+					paths = append(paths, startupConfigFile{path: resolved, source: path, readOnly: readOnly})
 				}
 			}
 		}
 	}
-	for _, path := range paths {
-		info, err := os.Lstat(path)
+	for _, source := range paths {
+		info, err := os.Stat(source.path)
 		if os.IsNotExist(err) {
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		if !info.Mode().IsRegular() {
 			continue
 		}
 		if info.Mode().Perm() != 0o600 {
-			if err := os.Chmod(path, 0o600); err != nil {
+			if source.readOnly {
+				return fmt.Errorf("symlinked drop-in %s target must already have mode 0600", source.source)
+			}
+			if err := os.Chmod(source.path, 0o600); err != nil {
 				return err
 			}
 		}
@@ -137,7 +161,7 @@ func PrepareStartupConfig(serverConfigPath string) error {
 }
 
 func appendStartupYAMLConfigSource(sources *[]yamlConfigSource, sourcePath, filePath string) {
-	info, err := os.Lstat(filePath)
+	info, err := os.Stat(filePath)
 	if err != nil || !info.Mode().IsRegular() {
 		return
 	}

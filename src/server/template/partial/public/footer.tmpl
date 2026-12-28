@@ -1,10 +1,24 @@
 {{define "site-footer"}}
-<footer class="footer"><div class="footer-content">
-  <a class="footer-link" href="{{path .URLPrefix "/server/about"}}">{{t .Lang "nav.about"}}</a>
-  <a class="footer-link" href="{{path .URLPrefix "/server/privacy"}}">{{t .Lang "dpo.privacy"}}</a>
-  <a class="footer-link" href="{{path .URLPrefix (pageHubPath "help")}}">{{t .Lang "nav.help"}}</a>
-  <a class="footer-link" href="{{path .URLPrefix (pageHubPath "preferences")}}">{{t .Lang "preferences.title"}}</a>
-  <a class="footer-link" href="{{path .URLPrefix (pageHubPath "preferences")}}#language">{{languageName .Lang}}</a>
-</div></footer>
+<footer class="site-footer">
+  {{if and .TorEnabled .TorRunning .OnionAddress}}<p class="footer-row"><a class="footer-link" href="{{path .URLPrefix "/server/help"}}#tor-access" aria-label="{{t .Lang "health.feature.tor"}}">🧅</a> <code class="onion-address long-string">{{.OnionAddress}}</code> <button type="button" class="copy-btn btn btn-secondary" data-js-copy data-copy="{{.OnionAddress}}" aria-live="polite" aria-label="{{t .Lang "health.copy_address"}}">{{t .Lang "tokens.copy"}}</button></p>{{end}}
+  {{if and .I2PEnabled .I2PRunning .I2PExpose .I2PAddress}}<p class="footer-row"><a class="footer-link" href="{{path .URLPrefix "/server/help"}}#i2p-access" aria-label="{{t .Lang "health.feature.i2p"}}">🔗</a> <code class="i2p-address long-string">{{.I2PAddress}}</code> <button type="button" class="copy-btn btn btn-secondary" data-js-copy data-copy="{{.I2PAddress}}" aria-live="polite" aria-label="{{t .Lang "health.copy_address"}}">{{t .Lang "tokens.copy"}}</button></p>{{end}}
+  <p class="footer-row">
+    <a class="footer-link" href="{{path .URLPrefix "/server/about"}}">{{t .Lang "nav.about"}}</a>
+    <span aria-hidden="true">·</span>
+    <a class="footer-link" href="{{path .URLPrefix "/server/privacy"}}">{{t .Lang "dpo.privacy"}}</a>
+    <span aria-hidden="true">·</span>
+    <a class="footer-link" href="{{path .URLPrefix "/server/terms"}}">{{t .Lang "terms.title"}}</a>
+    <span aria-hidden="true">·</span>
+    <a class="footer-link" href="{{path .URLPrefix (pageHubPath "help")}}">{{t .Lang "nav.help"}}</a>
+    <span aria-hidden="true">·</span>
+    <a class="footer-link" href="{{path .URLPrefix "/server/docs/swagger"}}">{{t .Lang "nav.api_docs"}}</a>
+    <span aria-hidden="true">·</span>
+    <a class="footer-link" href="{{path .URLPrefix (pageHubPath "preferences")}}">{{t .Lang "preferences.title"}}</a>
+    <span aria-hidden="true">·</span>
+    <a class="footer-link" href="{{path .URLPrefix (pageHubPath "preferences")}}#language" lang="{{.Lang}}">{{languageName .Lang}}</a>
+  </p>
+  <p class="footer-row"><a class="footer-link" href="{{.RepositoryURL}}">{{t .Lang "footer.made_with"}}</a> ❤️ · <span>{{.Version}}</span></p>
+  {{if ne .BuildDate "unknown"}}<p class="footer-row"><a class="footer-link" href="{{path .URLPrefix "/server/healthz"}}">{{t .Lang "health.label.checked"}}: {{.BuildDate}}</a></p>{{end}}
+</footer>
 
 {{end}}

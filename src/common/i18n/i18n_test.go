@@ -19,6 +19,7 @@ import (
 
 var interpolationPattern = regexp.MustCompile(`\{[a-zA-Z][a-zA-Z0-9_]*\}`)
 var templateTranslationKeyPattern = regexp.MustCompile(`\{\{\s*t\s+[^}]*?"([^"]+)"`)
+var javascriptTranslationKeyPattern = regexp.MustCompile(`(?:i18n\.)?\b(?:t|translate)\s*\(\s*["']([^"']+)["']`)
 
 func TestKeyConsistency(t *testing.T) {
 	var english map[string]json.RawMessage
@@ -126,16 +127,40 @@ func TestKeyConsistency(t *testing.T) {
 
 func TestLocaleTimeFormattingAndTorUTC(t *testing.T) {
 	instant := time.Date(2024, time.December, 31, 19, 30, 0, 0, time.UTC)
-	if got, want := FormatTimeInZone(instant, "en", "America/New_York"), "12/31/2024 2:30 PM"; got != want {
+	newYork, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := FormatDateInZone(instant, "en", time.UTC), "12/31/2024"; got != want {
+		t.Errorf("FormatDateInZone() = %q, want %q", got, want)
+	}
+	if got, want := FormatClockInZone(instant, "de", time.UTC), "19:30"; got != want {
+		t.Errorf("FormatClockInZone() = %q, want %q", got, want)
+	}
+	if got, want := FormatTimeInZone(instant, "en", newYork), "December 31, 2024 at 14:30:00 EST"; got != want {
 		t.Errorf("FormatTimeInZone() = %q, want %q", got, want)
 	}
-	if got, want := FormatTimeInZone(instant, "de", "UTC"), "31.12.2024 19:30"; got != want {
+	if got, want := FormatTimeInZone(instant, "de", time.UTC), "31.12.2024 19:30:00 UTC"; got != want {
 		t.Errorf("German FormatTimeInZone() = %q, want %q", got, want)
 	}
-	t.Setenv("TZ", "America/New_York")
-	request := httptest.NewRequest("GET", "http://example.onion/page", nil)
-	if got, want := FormatTime(request, instant, "en"), "12/31/2024 7:30 PM"; got != want {
+	request := WithTimeZone(httptest.NewRequest("GET", "http://example.onion/page", nil), time.UTC)
+	if got, want := FormatTime(request, instant, "en"), "December 31, 2024 at 19:30:00 UTC"; got != want {
 		t.Errorf("Tor FormatTime() = %q, want UTC %q", got, want)
+	}
+}
+
+func TestLocaleNumberPercentAndCurrencyFormatting(t *testing.T) {
+	if got, want := FormatNumber(1234.56, "en"), "1,234.56"; got != want {
+		t.Errorf("FormatNumber() = %q, want %q", got, want)
+	}
+	if got, want := FormatNumber(1234.56, "de"), "1.234,56"; got != want {
+		t.Errorf("German FormatNumber() = %q, want %q", got, want)
+	}
+	if got, want := FormatPercent(0.455, "en"), "45.5%"; got != want {
+		t.Errorf("FormatPercent() = %q, want %q", got, want)
+	}
+	if got, want := FormatCurrency(1234.56, "USD", "en"), "$1,234.56"; got != want {
+		t.Errorf("FormatCurrency() = %q, want %q", got, want)
 	}
 }
 
@@ -206,6 +231,20 @@ func TestStaticTranslationReferencesHaveEnglishKeys(t *testing.T) {
 						line := 1 + strings.Count(string(contents[:match[0]]), "\n")
 						missing = append(missing, filepath.ToSlash(strings.TrimPrefix(path, root+string(filepath.Separator)))+":"+strconv.Itoa(line)+": "+staticKey)
 					}
+				}
+			}
+			return nil
+		}
+		if extension == ".js" {
+			contents, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for _, match := range javascriptTranslationKeyPattern.FindAllSubmatchIndex(contents, -1) {
+				key := string(contents[match[2]:match[3]])
+				if _, exists := englishKeys[key]; !exists {
+					line := 1 + strings.Count(string(contents[:match[0]]), "\n")
+					missing = append(missing, filepath.ToSlash(strings.TrimPrefix(path, root+string(filepath.Separator)))+":"+strconv.Itoa(line)+": "+key)
 				}
 			}
 			return nil

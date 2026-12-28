@@ -61,6 +61,7 @@ func TestSecurityIDAcceptsPreviousInstallationSecretDuringGrace(t *testing.T) {
 func TestContactSimpleCaptchaIsSingleUseAndProviderFailsClosed(t *testing.T) {
 	isolateContactState(t)
 	s := newTestServer(t)
+	s.db = nil
 	id, question, err := s.issueSimpleCaptcha()
 	if err != nil || len(id) != 32 || question == "" {
 		t.Fatalf("issueSimpleCaptcha() = (%q, %q, %v), want challenge", id, question, err)

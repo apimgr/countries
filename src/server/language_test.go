@@ -12,13 +12,13 @@ func TestLanguageForRequestUsesConfiguredFallbackOrder(t *testing.T) {
 	s := newTestServer(t)
 
 	query := httptest.NewRequest("GET", "/?lang=fr", nil)
-	query.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
+	query.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"timestamp":1}`)})
 	queryRecorder := httptest.NewRecorder()
 	if got := s.languageForRequest(queryRecorder, query); got != "fr" {
 		t.Fatalf("query language = %q, want fr", got)
 	}
 	cookies := queryRecorder.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].Name != "lang" || cookies[0].Value != "fr" {
+	if len(cookies) != 1 || cookies[0].Name != "lang" || cookies[0].Value != "fr" || !cookies[0].HttpOnly {
 		t.Fatalf("language cookies = %+v, want lang=fr", cookies)
 	}
 
@@ -37,7 +37,7 @@ func TestLanguageForRequestUsesConfiguredFallbackOrder(t *testing.T) {
 
 	cookieRequest := httptest.NewRequest("GET", "/", nil)
 	cookieRequest.AddCookie(&http.Cookie{Name: "lang", Value: "de"})
-	cookieRequest.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
+	cookieRequest.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"essential":true,"preferences":true,"timestamp":1}`)})
 	cookieRequest.Header.Set("Accept-Language", "es")
 	if got := s.languageForRequest(httptest.NewRecorder(), cookieRequest); got != "de" {
 		t.Fatalf("cookie language = %q, want de", got)

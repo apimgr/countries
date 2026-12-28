@@ -2,12 +2,15 @@ package database
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"net/url"
@@ -17,6 +20,11 @@ import (
 	"strings"
 	"time"
 
+	mysqldriver "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	mssql "github.com/microsoft/go-mssqldb"
+	"github.com/microsoft/go-mssqldb/msdsn"
 	"github.com/redis/go-redis/v9"
 	"github.com/tursodatabase/libsql-client-go/libsql"
 )
@@ -31,6 +39,15 @@ type PoolOptions struct {
 type DatabaseOptions struct {
 	Driver              string
 	URL                 string
+	Host                string
+	Port                int
+	Name                string
+	Username            string
+	Password            string
+	SSLMode             string
+	SSLCa               string
+	SSLCert             string
+	SSLKey              string
 	Token               string
 	DataDir             string
 	Pool                PoolOptions
@@ -39,17 +56,29 @@ type DatabaseOptions struct {
 	AllowOfflineStartup bool
 }
 
-// OpenConfigured opens the SQLite or remote libSQL database selected by the
-// saved server configuration. It never falls back to a different database.
+// OpenConfigured opens the database selected by the saved server configuration.
+// It never falls back to a different database.
 func OpenConfigured(options DatabaseOptions) (*sql.DB, error) {
 	driverName := normalizeDatabaseDriver(options.Driver)
-	if scheme := connectionScheme(options.URL); scheme == "libsql" || scheme == "https" || scheme == "http" {
-		driverName = "libsql"
-	} else if scheme == "file" {
-		driverName = "sqlite"
+	if scheme := connectionScheme(options.URL); scheme != "" {
+		switch scheme {
+		case "libsql", "https", "http":
+			driverName = "libsql"
+		case "file":
+			driverName = "sqlite"
+		case "postgres", "postgresql", "pgsql":
+			driverName = "pgx"
+		case "mysql", "mariadb":
+			driverName = "mysql"
+		case "sqlserver", "mssql":
+			driverName = "sqlserver"
+		}
 	}
 	if driverName == "" {
 		driverName = "sqlite"
+	}
+	if driverName == "sqlserver" {
+		options = sqlServerTLSOptions(options)
 	}
 	if driverName == "sqlite" {
 		databasePath, err := sqlitePath(options.URL, options.DataDir)
@@ -60,14 +89,93 @@ func OpenConfigured(options DatabaseOptions) (*sql.DB, error) {
 		return OpenSQLiteDatabaseWithPool(databasePath, pool)
 	}
 	if driverName != "libsql" {
-		return nil, errors.New("server.database.url: unsupported database driver; use the URL form")
+		if driverName != "pgx" && driverName != "mysql" && driverName != "sqlserver" {
+			return nil, errors.New("server.database.driver: unsupported database driver")
+		}
+		dsn, err := remoteDatabaseDSN(driverName, options)
+		if err != nil {
+			return nil, err
+		}
+		connector, err := remoteDatabaseConnectorWithOptions(driverName, dsn, options)
+		if err != nil {
+			return nil, errors.New("server.database.url: invalid connection string")
+		}
+		var replica *ReadReplica
+		if !options.SkipSchema {
+			if options.DataDir == "" {
+				return nil, errors.New("server.data.dir is required for the remote database mirror")
+			}
+			options.Cache.OfflineMode = true
+			cachePath := strings.ReplaceAll(options.Cache.Path, "{data_dir}", options.DataDir)
+			if strings.TrimSpace(cachePath) == "" {
+				cachePath = filepath.Join(options.DataDir, "db", "cache.db")
+			}
+			if !filepath.IsAbs(cachePath) {
+				cachePath = filepath.Join(options.DataDir, cachePath)
+			}
+			replica, err = OpenReadReplica(cachePath, options.Cache)
+			if err != nil {
+				return nil, fmt.Errorf("open SQLite database cache: %w", err)
+			}
+		}
+		if replica != nil {
+			remoteDB := sql.OpenDB(instrumentedConnector{base: connector, rewrite: true, dialect: driverName})
+			configureDatabasePool(remoteDB, options.Pool)
+			databaseDialects.Store(remoteDB, driverName)
+			replica.SetOwnedRemote(remoteDB)
+		}
+		db := sql.OpenDB(instrumentedConnector{base: connector, rewrite: true, replica: replica, dialect: driverName})
+		configureDatabasePool(db, options.Pool)
+		databaseDialects.Store(db, driverName)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = db.PingContext(ctx)
+		cancel()
+		if err != nil {
+			if replica != nil && options.AllowOfflineStartup && replica.HasFreshCache() {
+				replica.SetReady()
+				replica.mu.Lock()
+				replica.openedOffline = true
+				replica.mu.Unlock()
+				replica.setDegradedWithError(err)
+				replicaRegistry.Store(db, replica)
+				replica.Start()
+				return db, nil
+			}
+			_ = Close(db)
+			if replica != nil {
+				_ = replica.Close()
+			}
+			return nil, errors.New("database connection failed")
+		}
+		if !options.SkipSchema {
+			if err := EnsureSchema(context.Background(), db); err != nil {
+				log.Printf("ERROR: database schema migration failed; starting in maintenance mode: %v", err)
+			}
+		}
+		if replica != nil {
+			replica.SetReady()
+			if err := replica.syncOrRecover(context.Background()); err != nil {
+				replica.warn(err)
+			}
+			replicaRegistry.Store(db, replica)
+			replica.Start()
+		}
+		return db, nil
 	}
-	connector, err := libSQLConnector(options.URL, options.Token)
+	remoteURL := strings.TrimSpace(options.URL)
+	if remoteURL == "" && strings.TrimSpace(options.Host) != "" {
+		remoteURL = "libsql://" + strings.TrimSpace(options.Host)
+	}
+	connector, err := libSQLConnector(remoteURL, options.Token)
 	if err != nil {
 		return nil, err
 	}
 	var replica *ReadReplica
-	if options.Cache.Enabled {
+	if !options.SkipSchema {
+		if options.DataDir == "" {
+			return nil, errors.New("server.data.dir is required for the remote database mirror")
+		}
+		options.Cache.OfflineMode = true
 		cachePath := strings.ReplaceAll(options.Cache.Path, "{data_dir}", options.DataDir)
 		if strings.TrimSpace(cachePath) == "" {
 			cachePath = filepath.Join(options.DataDir, "db", "cache.db")
@@ -81,7 +189,18 @@ func OpenConfigured(options DatabaseOptions) (*sql.DB, error) {
 			return nil, fmt.Errorf("open SQLite database cache: %w", replicaErr)
 		}
 	}
-	db := sql.OpenDB(instrumentedConnector{base: connector, rewrite: true, replica: replica})
+	if replica != nil {
+		remoteDB := sql.OpenDB(instrumentedConnector{base: connector, rewrite: true, dialect: "libsql"})
+		pool := normalizePoolOptions(options.Pool)
+		remoteDB.SetMaxOpenConns(pool.MaxOpen)
+		remoteDB.SetMaxIdleConns(pool.MaxIdle)
+		remoteDB.SetConnMaxLifetime(pool.MaxLifetime)
+		remoteDB.SetConnMaxIdleTime(pool.MaxIdleTime)
+		databaseDialects.Store(remoteDB, "libsql")
+		replica.SetOwnedRemote(remoteDB)
+	}
+	db := sql.OpenDB(instrumentedConnector{base: connector, rewrite: true, replica: replica, dialect: "libsql"})
+	databaseDialects.Store(db, "libsql")
 	pool := normalizePoolOptions(options.Pool)
 	db.SetMaxOpenConns(pool.MaxOpen)
 	db.SetMaxIdleConns(pool.MaxIdle)
@@ -91,16 +210,18 @@ func OpenConfigured(options DatabaseOptions) (*sql.DB, error) {
 	err = db.PingContext(ctx)
 	cancel()
 	if err != nil {
-		if replica != nil && options.AllowOfflineStartup && options.Cache.OfflineMode && replica.HasFreshCache() {
-			replica.SetRemote(db)
+		if replica != nil && options.AllowOfflineStartup && replica.HasFreshCache() {
 			replica.SetReady()
 			replica.mu.Lock()
 			replica.openedOffline = true
 			replica.mu.Unlock()
+			replica.setDegradedWithError(err)
 			replicaRegistry.Store(db, replica)
+			replica.Start()
 			return db, nil
 		}
 		_ = db.Close()
+		databaseDialects.Delete(db)
 		if replica != nil {
 			_ = replica.Close()
 		}
@@ -108,25 +229,462 @@ func OpenConfigured(options DatabaseOptions) (*sql.DB, error) {
 	}
 	if !options.SkipSchema {
 		if err := EnsureSchema(context.Background(), db); err != nil {
-			_ = db.Close()
-			if replica != nil {
-				_ = replica.Close()
-			}
-			return nil, err
+			log.Printf("ERROR: database schema migration failed; starting in maintenance mode: %v", err)
 		}
 	}
 	if replica != nil {
-		replica.SetRemote(db)
-		if err := replica.Synchronize(context.Background()); err != nil {
+		replica.SetReady()
+		if err := replica.syncOrRecover(context.Background()); err != nil {
 			// The remote database remains authoritative; a cache sync failure only
 			// marks the replica unavailable and does not prevent online startup.
 			replica.warn(err)
 		}
-		replica.SetReady()
 		replicaRegistry.Store(db, replica)
 		replica.Start()
 	}
 	return db, nil
+}
+
+func remoteDatabaseConnector(driverName, dsn string) (driver.Connector, error) {
+	return remoteDatabaseConnectorWithOptions(driverName, dsn, DatabaseOptions{})
+}
+
+func remoteDatabaseConnectorWithOptions(driverName, dsn string, options DatabaseOptions) (driver.Connector, error) {
+	switch driverName {
+	case "pgx":
+		config, err := pgx.ParseConfig(dsn)
+		if err != nil {
+			return nil, err
+		}
+		return stdlib.GetConnector(*config), nil
+	case "mysql":
+		config, err := mysqldriver.ParseDSN(dsn)
+		if err != nil {
+			return nil, err
+		}
+		return mysqldriver.NewConnector(config)
+	case "sqlserver":
+		if options.URL == "" && strings.Contains(dsn, "://") {
+			options.URL = dsn
+		}
+		options = sqlServerTLSOptions(options)
+		config, err := msdsn.Parse(dsn)
+		if err != nil {
+			return nil, err
+		}
+		if config.Encryption == msdsn.EncryptionStrict {
+			return nil, errors.New("server.database.url: unsupported SQL Server TLS mode")
+		}
+		mode := strings.ToLower(options.SSLMode)
+		hasEncrypt := hasSQLServerParameter(config.Parameters, "encrypt")
+		if !hasEncrypt {
+			if mode == "" && options.SSLCa != "" {
+				mode = "verify-full"
+			} else if mode == "" && (options.SSLCert != "" || options.SSLKey != "") {
+				mode = "require"
+			}
+			switch mode {
+			case "", "disable", "prefer":
+				config.Encryption = msdsn.EncryptionDisabled
+			case "require":
+				config.Encryption = msdsn.EncryptionRequired
+				config.TrustServerCertificate = true
+			case "verify-ca", "verify-full":
+				config.Encryption = msdsn.EncryptionRequired
+				config.TrustServerCertificate = false
+			default:
+				return nil, errors.New("server.database.sslmode: unsupported SQL Server TLS mode")
+			}
+			if config.Encryption != msdsn.EncryptionDisabled {
+				config.TLSConfig, err = msdsn.SetupTLS("", "", config.TrustServerCertificate, config.Host, "")
+				if err != nil {
+					return nil, errors.New("server.database: could not configure SQL Server TLS")
+				}
+			}
+		} else if !strings.Contains(dsn, "://") {
+			mode = ""
+			if config.Encryption != msdsn.EncryptionDisabled && !hasSQLServerParameter(config.Parameters, "trustservercertificate") && options.SSLCa == "" {
+				config.TrustServerCertificate = true
+				config.TLSConfig, err = msdsn.SetupTLS("", "", true, config.Host, "")
+				if err != nil {
+					return nil, errors.New("server.database: could not configure SQL Server TLS")
+				}
+			}
+		}
+		if options.SSLCa != "" && config.TLSConfig != nil && !config.TrustServerCertificate && config.TLSConfig.RootCAs == nil {
+			config.TLSConfig, err = msdsn.SetupTLS(options.SSLCa, "", false, config.TLSConfig.ServerName, "")
+			if err != nil {
+				return nil, errors.New("server.database.ssl_ca: could not load CA certificate")
+			}
+		}
+		if options.SSLCert != "" {
+			certificate, err := tls.LoadX509KeyPair(options.SSLCert, options.SSLKey)
+			if err != nil {
+				return nil, errors.New("server.database.ssl_cert and server.database.ssl_key: could not load client certificate")
+			}
+			if config.TLSConfig == nil {
+				return nil, errors.New("server.database: SQL Server TLS is not enabled")
+			}
+			config.TLSConfig.Certificates = []tls.Certificate{certificate}
+		}
+		if config.TLSConfig == nil && (options.SSLCa != "" || options.SSLCert != "" || options.SSLKey != "") {
+			return nil, errors.New("server.database.sslmode=disable cannot be combined with TLS files")
+		}
+		if strings.EqualFold(mode, "verify-ca") && config.TLSConfig != nil && config.Encryption != msdsn.EncryptionDisabled && !config.TrustServerCertificate {
+			config.TLSConfig.InsecureSkipVerify = true
+			config.TLSConfig.VerifyConnection = func(state tls.ConnectionState) error {
+				if len(state.PeerCertificates) == 0 {
+					return errors.New("database server did not present a TLS certificate")
+				}
+				intermediates := x509.NewCertPool()
+				for _, certificate := range state.PeerCertificates[1:] {
+					intermediates.AddCert(certificate)
+				}
+				_, err := state.PeerCertificates[0].Verify(x509.VerifyOptions{
+					Roots:         config.TLSConfig.RootCAs,
+					Intermediates: intermediates,
+					KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+				})
+				return err
+			}
+		}
+		return mssql.NewConnectorConfig(config), nil
+	default:
+		return nil, errors.New("unsupported remote database driver")
+	}
+}
+
+func hasSQLServerParameter(parameters map[string]string, name string) bool {
+	canonicalName := strings.NewReplacer(" ", "", "_", "").Replace(strings.ToLower(name))
+	for key := range parameters {
+		if strings.NewReplacer(" ", "", "_", "").Replace(strings.ToLower(key)) == canonicalName {
+			return true
+		}
+	}
+	return false
+}
+
+func sqlServerTLSOptions(options DatabaseOptions) DatabaseOptions {
+	parsed, err := url.Parse(strings.TrimSpace(options.URL))
+	if err != nil || parsed == nil {
+		return options
+	}
+	query := parsed.Query()
+	if mode := query.Get("sslmode"); mode != "" {
+		options.SSLMode = mode
+	} else if query.Get("encrypt") != "" {
+		options.SSLMode = ""
+	}
+	if value := firstQueryValue(query, "ssl_ca", "sslrootcert", "certificate"); value != "" {
+		options.SSLCa = value
+	}
+	if value := firstQueryValue(query, "ssl_cert", "sslcert"); value != "" {
+		options.SSLCert = value
+	}
+	if value := firstQueryValue(query, "ssl_key", "sslkey"); value != "" {
+		options.SSLKey = value
+	}
+	return options
+}
+
+func firstQueryValue(query url.Values, names ...string) string {
+	for _, name := range names {
+		if value := query.Get(name); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func configureDatabasePool(db *sql.DB, value PoolOptions) {
+	pool := normalizePoolOptions(value)
+	db.SetMaxOpenConns(pool.MaxOpen)
+	db.SetMaxIdleConns(pool.MaxIdle)
+	db.SetConnMaxLifetime(pool.MaxLifetime)
+	db.SetConnMaxIdleTime(pool.MaxIdleTime)
+}
+
+func remoteDatabaseDSN(driverName string, options DatabaseOptions) (string, error) {
+	if driverName == "sqlserver" {
+		options = sqlServerTLSOptions(options)
+	}
+	value := strings.TrimSpace(options.URL)
+	if value == "" {
+		if options.Host == "" || options.Name == "" {
+			return "", errors.New("server.database: URL or host and name are required")
+		}
+		scheme := map[string]string{"pgx": "postgres", "mysql": "mysql", "sqlserver": "sqlserver"}[driverName]
+		port := options.Port
+		if port == 0 {
+			port = map[string]int{"pgx": 5432, "mysql": 3306, "sqlserver": 1433}[driverName]
+		}
+		databasePath := "/" + url.PathEscape(options.Name)
+		if driverName == "sqlserver" {
+			databasePath = "/?database=" + url.QueryEscape(options.Name)
+		}
+		value = scheme + "://" + net.JoinHostPort(options.Host, strconv.Itoa(port)) + databasePath
+		if options.Username != "" || options.Password != "" {
+			value = scheme + "://" + url.UserPassword(options.Username, options.Password).String() + "@" + net.JoinHostPort(options.Host, strconv.Itoa(port)) + databasePath
+		}
+	}
+	if strings.Contains(value, "://") {
+		parsed, err := url.Parse(value)
+		if err != nil || parsed.Hostname() == "" || parsed.Fragment != "" {
+			return "", errors.New("server.database.url: invalid connection string; use the driver's URL form")
+		}
+		query := parsed.Query()
+		if driverName == "mysql" {
+			if strings.TrimSpace(options.URL) != "" {
+				options.Username = ""
+				options.Password = ""
+				options.Name = ""
+				options.Port = 0
+			}
+			return mysqlDatabaseDSN(parsed, options)
+		}
+		if options.SSLMode != "" && query.Get("sslmode") == "" {
+			query.Set("sslmode", options.SSLMode)
+		}
+		if driverName != "sqlserver" && options.SSLCa != "" && query.Get("sslrootcert") == "" {
+			query.Set("sslrootcert", options.SSLCa)
+		}
+		if driverName != "sqlserver" && options.SSLCert != "" && query.Get("sslcert") == "" {
+			query.Set("sslcert", options.SSLCert)
+		}
+		if driverName != "sqlserver" && options.SSLKey != "" && query.Get("sslkey") == "" {
+			query.Set("sslkey", options.SSLKey)
+		}
+		if driverName == "pgx" {
+			mode := options.SSLMode
+			if queryMode := query.Get("sslmode"); queryMode != "" {
+				mode = queryMode
+			}
+			sslCA := query.Get("sslrootcert")
+			sslCert := query.Get("sslcert")
+			sslKey := query.Get("sslkey")
+			if sslCert == "" != (sslKey == "") {
+				return "", errors.New("server.database.ssl_cert and server.database.ssl_key must be configured together")
+			}
+			if strings.EqualFold(mode, "disable") && (sslCA != "" || sslCert != "" || sslKey != "") {
+				return "", errors.New("server.database.sslmode=disable cannot be combined with TLS files")
+			}
+			if query.Get("sslmode") == "" {
+				if options.SSLMode != "" {
+					query.Set("sslmode", options.SSLMode)
+				} else if options.SSLCa != "" {
+					query.Set("sslmode", "verify-full")
+				} else if options.SSLCert != "" || options.SSLKey != "" {
+					query.Set("sslmode", "require")
+				} else {
+					query.Set("sslmode", "disable")
+				}
+			}
+		}
+		if options.SSLCert != "" && options.SSLKey == "" || options.SSLKey != "" && options.SSLCert == "" {
+			return "", errors.New("server.database.ssl_cert and server.database.ssl_key must be configured together")
+		}
+		if driverName == "sqlserver" {
+			mode := strings.ToLower(options.SSLMode)
+			if queryMode := query.Get("sslmode"); queryMode != "" {
+				mode = strings.ToLower(queryMode)
+			}
+			query.Del("sslmode")
+			if query.Get("certificate") == "" && options.SSLCa != "" {
+				query.Set("certificate", options.SSLCa)
+			}
+			for _, name := range []string{"ssl_ca", "sslrootcert", "ssl_cert", "sslcert", "ssl_key", "sslkey"} {
+				query.Del(name)
+			}
+			if mode == "" && options.SSLCa != "" {
+				mode = "verify-full"
+			} else if mode == "" && (options.SSLCert != "" || options.SSLKey != "") {
+				mode = "require"
+			}
+			if query.Get("encrypt") == "" {
+				switch mode {
+				case "", "disable":
+					query.Set("encrypt", "disable")
+				case "require":
+					query.Set("encrypt", "true")
+					query.Set("TrustServerCertificate", "true")
+				case "verify-ca":
+					query.Set("encrypt", "true")
+					query.Set("TrustServerCertificate", "false")
+				case "verify-full":
+					query.Set("encrypt", "true")
+					query.Set("TrustServerCertificate", "false")
+				case "prefer":
+					query.Set("encrypt", "disable")
+				default:
+					return "", errors.New("server.database.sslmode: unsupported SQL Server TLS mode")
+				}
+			}
+			if strings.EqualFold(query.Get("encrypt"), "disable") && (options.SSLCa != "" || options.SSLCert != "" || options.SSLKey != "") {
+				return "", errors.New("server.database.encrypt=disable cannot be combined with TLS files")
+			}
+			if query.Get("TrustServerCertificate") == "" && query.Get("trustservercertificate") == "" && query.Get("encrypt") != "disable" {
+				trustServerCertificate := "true"
+				if mode == "verify-ca" || mode == "verify-full" || options.SSLCa != "" {
+					trustServerCertificate = "false"
+				}
+				query.Set("TrustServerCertificate", trustServerCertificate)
+			}
+		}
+		parsed.RawQuery = query.Encode()
+		return parsed.String(), nil
+	}
+	if driverName == "sqlserver" || driverName == "pgx" {
+		return value, nil
+	}
+	if driverName == "mysql" {
+		if _, err := mysqldriver.ParseDSN(value); err != nil {
+			return "", errors.New("server.database.url: invalid native MySQL connection string")
+		}
+		return value, nil
+	}
+	return "", errors.New("server.database.url: invalid connection string; use a URL or host and database name")
+}
+
+func mysqlDatabaseDSN(parsed *url.URL, options DatabaseOptions) (string, error) {
+	if parsed.Scheme != "mysql" && parsed.Scheme != "mariadb" || parsed.Hostname() == "" {
+		return "", errors.New("server.database.url: invalid MySQL URL")
+	}
+	username, password := options.Username, options.Password
+	if parsed.User != nil {
+		username = parsed.User.Username()
+		password, _ = parsed.User.Password()
+	}
+	databaseName := strings.TrimPrefix(parsed.Path, "/")
+	if databaseName == "" {
+		databaseName = options.Name
+	}
+	if databaseName == "" {
+		return "", errors.New("server.database: MySQL database name is required")
+	}
+	port := parsed.Port()
+	if port == "" && options.Port > 0 {
+		port = strconv.Itoa(options.Port)
+	}
+	if port == "" {
+		port = "3306"
+	}
+	query := parsed.Query()
+	mode := strings.ToLower(options.SSLMode)
+	if queryMode := query.Get("tls"); queryMode != "" {
+		mode = strings.ToLower(queryMode)
+	} else if queryMode := query.Get("sslmode"); queryMode != "" {
+		mode = strings.ToLower(queryMode)
+	} else if queryMode := query.Get("ssl"); queryMode != "" {
+		mode = strings.ToLower(queryMode)
+	}
+	if query.Get("ssl_ca") != "" {
+		options.SSLCa = query.Get("ssl_ca")
+	} else if query.Get("sslrootcert") != "" {
+		options.SSLCa = query.Get("sslrootcert")
+	}
+	if query.Get("ssl_cert") != "" {
+		options.SSLCert = query.Get("ssl_cert")
+	} else if query.Get("sslcert") != "" {
+		options.SSLCert = query.Get("sslcert")
+	}
+	if query.Get("ssl_key") != "" {
+		options.SSLKey = query.Get("ssl_key")
+	} else if query.Get("sslkey") != "" {
+		options.SSLKey = query.Get("sslkey")
+	}
+	query.Del("sslmode")
+	query.Del("ssl")
+	query.Del("ssl_ca")
+	query.Del("sslrootcert")
+	query.Del("ssl_cert")
+	query.Del("sslcert")
+	query.Del("ssl_key")
+	query.Del("sslkey")
+	if mode == "" && (options.SSLCa != "" || options.SSLCert != "" || options.SSLKey != "") {
+		mode = "verify-full"
+	}
+	if options.SSLCert != "" && options.SSLKey == "" || options.SSLKey != "" && options.SSLCert == "" {
+		return "", errors.New("server.database.ssl_cert and server.database.ssl_key must be configured together")
+	}
+	if options.SSLCert != "" || options.SSLCa != "" {
+		if mode == "disable" {
+			return "", errors.New("server.database.sslmode=disable cannot be combined with TLS files")
+		}
+		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: parsed.Hostname()}
+		if mode == "require" || mode == "true" || mode == "required" || mode == "verify-ca" {
+			tlsConfig.InsecureSkipVerify = true
+		}
+		if mode == "verify-ca" {
+			pool, err := x509.SystemCertPool()
+			if err != nil || pool == nil {
+				pool = x509.NewCertPool()
+			}
+			tlsConfig.RootCAs = pool
+			tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
+				return verifyMySQLCertificateChain(state, tlsConfig.RootCAs)
+			}
+		}
+		if options.SSLCa != "" {
+			pem, err := os.ReadFile(options.SSLCa)
+			if err != nil {
+				return "", errors.New("server.database.ssl_ca: could not read CA certificate")
+			}
+			pool, err := x509.SystemCertPool()
+			if err != nil || pool == nil {
+				pool = x509.NewCertPool()
+			}
+			if !pool.AppendCertsFromPEM(pem) {
+				return "", errors.New("server.database.ssl_ca: invalid CA certificate")
+			}
+			tlsConfig.RootCAs = pool
+		}
+		if options.SSLCert != "" {
+			certificate, err := tls.LoadX509KeyPair(options.SSLCert, options.SSLKey)
+			if err != nil {
+				return "", errors.New("server.database.ssl_cert and server.database.ssl_key: could not load client certificate")
+			}
+			tlsConfig.Certificates = []tls.Certificate{certificate}
+		}
+		profileDigest := sha256.Sum256([]byte(parsed.Host + options.SSLCa + options.SSLCert + options.SSLKey + mode))
+		profile := "countries-" + hex.EncodeToString(profileDigest[:8])
+		if err := mysqldriver.RegisterTLSConfig(profile, tlsConfig); err != nil {
+			return "", errors.New("server.database: could not register MySQL TLS profile")
+		}
+		query.Set("tls", profile)
+	}
+	if mode == "disable" && (options.SSLCa != "" || options.SSLCert != "" || options.SSLKey != "") {
+		return "", errors.New("server.database.sslmode=disable cannot be combined with TLS files")
+	}
+	switch mode {
+	case "", "disable":
+		query.Set("tls", "false")
+	case "prefer", "optional", "preferred":
+		query.Set("tls", "preferred")
+	case "require", "true", "required":
+		query.Set("tls", "skip-verify")
+	case "verify-ca", "verify-full":
+		query.Set("tls", "true")
+	default:
+		return "", errors.New("server.database.sslmode: unsupported MySQL TLS mode")
+	}
+	address := net.JoinHostPort(parsed.Hostname(), port)
+	credentials := url.UserPassword(username, password)
+	return credentials.String() + "@tcp(" + address + ")/" + databaseName + "?" + query.Encode(), nil
+}
+
+func verifyMySQLCertificateChain(state tls.ConnectionState, roots *x509.CertPool) error {
+	if len(state.PeerCertificates) == 0 {
+		return errors.New("database server did not present a TLS certificate")
+	}
+	intermediates := x509.NewCertPool()
+	for _, certificate := range state.PeerCertificates[1:] {
+		intermediates.AddCert(certificate)
+	}
+	_, err := state.PeerCertificates[0].Verify(x509.VerifyOptions{
+		Roots: roots, Intermediates: intermediates,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	})
+	return err
 }
 
 // OpenedOffline reports whether OpenConfigured returned this remote handle
@@ -148,6 +706,12 @@ func normalizeDatabaseDriver(value string) string {
 		return "sqlite"
 	case "libsql", "turso":
 		return "libsql"
+	case "postgres", "pgsql", "postgresql", "pgx":
+		return "pgx"
+	case "mariadb", "mysql":
+		return "mysql"
+	case "mssql", "sqlserver":
+		return "sqlserver"
 	default:
 		return strings.ToLower(strings.TrimSpace(value))
 	}

@@ -1,0 +1,327 @@
+scalar Int64
+
+type Query {
+  countries(page: Int, limit: Int, q: String, code: String, region: String, currency: String, language: String): [Country!]!
+  countriesCode(code: String!): Country
+  countriesSearch(q: String, code: String, region: String, currency: String, language: String): [Country!]!
+  coordinates(lat: Float!, lon: Float!): CountryDistance
+  nearby(lat: Float!, lon: Float!, radius: Float): [CountryDistance!]!
+  stats: Stats!
+  count: Count!
+  countText: String!
+  statsText: String!
+  health: Health!
+  get: Discovery!
+  autodiscover: Discovery!
+  homepage(lang: String): Homepage!
+  about: PublicInfo!
+  help: PublicInfo!
+  helpMcp: PublicInfo!
+  terms: PublicInfo!
+  security: PublicInfo!
+  securityPolicy: SecurityPolicy!
+  securityThanks: SecurityThanks!
+  dpo: DPOInfo!
+}
+
+type Count {
+  count: Int!
+}
+
+type Health {
+  project: HealthProject!
+  status: String!
+  pendingRestart: Boolean
+  restartReason: [String!]!
+  degradedReasons: [String!]!
+  version: String!
+  goVersion: String!
+  build: HealthBuild!
+  uptime: String!
+  mode: String!
+  timestamp: String!
+  features: HealthFeatures!
+  checks: [HealthCheck!]!
+  stats: [HealthStat!]!
+  dbType: String!
+  dbLocality: String!
+  maintenance: HealthMaintenance
+}
+
+type HealthMaintenance {
+  reason: String!
+  message: String!
+  since: String!
+  selfHealing: HealthSelfHealing!
+}
+
+type HealthSelfHealing {
+  enabled: Boolean!
+  exhausted: Boolean!
+  attempts: Int!
+  lastAttempt: String
+  nextAttempt: String
+}
+
+type HealthProject {
+  name: String!
+  tagline: String!
+  description: String!
+}
+
+type HealthBuild {
+  commit: String!
+  date: String!
+}
+
+type HealthFeatures {
+  database: HealthDatabase!
+  tor: Overlay!
+  i2p: I2POverlay!
+  geoip: Boolean!
+  cache: HealthCache!
+}
+
+type HealthDatabase {
+  fallback: Boolean!
+}
+
+type HealthCache {
+  fallback: Boolean!
+}
+
+type Overlay {
+  enabled: Boolean!
+  running: Boolean!
+  state: String!
+  status: String!
+  hostname: String!
+}
+
+type I2POverlay {
+  enabled: Boolean!
+  running: Boolean!
+  status: String!
+  state: String!
+  hostname: String!
+  provider: String!
+}
+
+type HealthCheck {
+  name: String!
+  status: String!
+  message: String!
+}
+
+type HealthStat {
+  name: String!
+  value: Int64!
+}
+
+type PublicInfo {
+  title: String
+  description: String
+  content: String
+  format: String
+  policy: String
+  name: String
+  email: String
+  privacyUrl: String
+  contacts: [SecurityContact!]!
+  expires: String
+  pgp: PGPInfo
+  policyUrl: String
+  thanksUrl: String
+  reportUrl: String
+  sections: [PublicInfoSection!]!
+  pages: [PublicInfoPage!]!
+  entries: [SecurityThanksEntry!]!
+}
+
+type SecurityPolicy {
+  policy: String!
+}
+
+type SecurityThanks {
+  entries: [SecurityThanksEntry!]!
+}
+
+type DPOInfo {
+  name: String!
+  email: String!
+  privacyUrl: String!
+}
+
+type PublicInfoSection {
+  id: String!
+  title: String!
+  text: String!
+  bullets: [String!]!
+  bulletKeys: [String!]!
+}
+
+type PublicInfoPage {
+  path: String!
+  title: String!
+}
+
+type SecurityThanksEntry {
+  credit: String!
+  date: String!
+  severity: String!
+}
+
+type SecurityContact {
+  type: String!
+  value: String!
+}
+
+type PGPInfo {
+  available: Boolean!
+  url: String
+  fingerprint: String
+}
+
+type Discovery {
+  name: String!
+  version: String!
+  api: DiscoveryAPI!
+  urls: [String!]!
+  cliVersions: [CLIVersionEntry!]!
+  cliMinVersion: String
+  onion: String
+  i2p: String
+}
+
+type DiscoveryAPI {
+  currentVersion: String!
+}
+
+type CLIVersionEntry {
+  key: String!
+  value: CLIVersion!
+}
+
+type CLIVersion {
+  version: String!
+  sha256: String!
+}
+
+type Homepage {
+  title: String!
+  description: String!
+  badge: HomepageBadge
+  leadComponent: String
+  actions: [HomepageAction!]!
+  stats: [HomepageStat!]!
+  sections: [HomepageSection!]!
+}
+
+type HomepageBadge {
+  label: String!
+  status: String!
+}
+
+type HomepageAction {
+  id: String!
+  label: String!
+  url: String!
+  primary: Boolean!
+}
+
+type HomepageStat {
+  id: String!
+  label: String!
+  value: String!
+}
+
+type HomepageSection {
+  id: String!
+  title: String!
+  description: String!
+  items: [HomepageItem!]!
+  commands: [HomepageCommand!]!
+  component: String
+}
+
+type HomepageItem {
+  id: String!
+  label: String!
+  url: String
+  description: String!
+}
+
+type HomepageCommand {
+  id: String!
+  lang: String!
+  command: String!
+}
+
+type Country {
+  name: CountryName!
+  cca2: String!
+  cca3: String!
+  ccn3: String!
+  capital: [String!]!
+  region: String!
+  subregion: String!
+  currencies: [CurrencyEntry!]!
+  languages: [LanguageEntry!]!
+  population: Int64
+  populationYear: Int
+  area: Float!
+  flag: String!
+  flagSvgUrl: String!
+  timezones: [String!]!
+  latlng: [Float!]!
+  borders: [String!]!
+  tld: [String!]!
+}
+
+type CountryName {
+  common: String!
+  official: String!
+}
+
+type Currency {
+  name: String!
+  symbol: String!
+}
+
+type CurrencyEntry {
+  key: String!
+  value: Currency!
+}
+
+type LanguageEntry {
+  key: String!
+  value: String!
+}
+
+type CountryDistance {
+  name: CountryName!
+  cca2: String!
+  cca3: String!
+  ccn3: String!
+  capital: [String!]!
+  region: String!
+  subregion: String!
+  currencies: [CurrencyEntry!]!
+  languages: [LanguageEntry!]!
+  population: Int64
+  populationYear: Int
+  area: Float!
+  flag: String!
+  flagSvgUrl: String!
+  timezones: [String!]!
+  latlng: [Float!]!
+  borders: [String!]!
+  tld: [String!]!
+  distance: Float!
+}
+
+type Stats {
+  totalCountries: Int!
+  version: String!
+  dataSource: String!
+}

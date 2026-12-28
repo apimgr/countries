@@ -84,15 +84,23 @@ func frontendResponseFormat(r *http.Request) string {
 	if strings.HasPrefix(userAgent, "countries-cli/") {
 		return "json"
 	}
-	for _, browser := range []string{"lynx/", "w3m/", "links/", "elinks/", "browsh/", "carbonyl/", "netsurf"} {
-		if strings.Contains(userAgent, browser) {
-			return "html"
-		}
+	if isTextBrowser(r) {
+		return "html"
 	}
 	if isHTTPTool(r) {
 		return "text"
 	}
 	return "html"
+}
+
+func isTextBrowser(r *http.Request) bool {
+	userAgent := strings.ToLower(r.UserAgent())
+	for _, browser := range []string{"lynx/", "w3m/", "links ", "links/", "elinks/", "browsh/", "carbonyl/", "netsurf"} {
+		if strings.Contains(userAgent, browser) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) frontendAPIPath(path string) (string, bool) {

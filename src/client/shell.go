@@ -22,7 +22,7 @@ func shellCommand(args []string, stdout io.Writer, selectedLanguage ...string) (
 		lang = selectedLanguage[0]
 	}
 	if len(args) < 2 || len(args) > 3 {
-		return true, errors.New(clientText(lang, "shell.usage"))
+		return true, withClientExitCode(2, errors.New(clientText(lang, "shell.usage")))
 	}
 	command := args[1]
 	shell := ""
@@ -34,15 +34,21 @@ func shellCommand(args []string, stdout io.Writer, selectedLanguage ...string) (
 	binaryName := filepath.Base(os.Args[0])
 	if command == "help" || command == "--help" || command == "-h" {
 		_, err := io.WriteString(stdout, i18n.TranslateFormat(lang, "client.shell.help", map[string]string{"binary": binaryName})+"\n")
-		return true, err
+		return true, withClientExitCode(74, err)
 	}
 	switch command {
 	case "completions":
-		return true, writeCompletions(stdout, shell, binaryName, lang)
+		if !contains([]string{"bash", "zsh", "fish", "sh", "dash", "ksh", "powershell", "pwsh"}, shell) {
+			return true, withClientExitCode(2, errors.New(i18n.TranslateFormat(lang, "client.shell.unsupported", map[string]string{"shell": shell})))
+		}
+		return true, withClientExitCode(74, writeCompletions(stdout, shell, binaryName, lang))
 	case "init":
-		return true, writeShellInit(stdout, shell, binaryName, lang)
+		if !contains([]string{"bash", "zsh", "fish", "sh", "dash", "ksh", "powershell", "pwsh"}, shell) {
+			return true, withClientExitCode(2, errors.New(i18n.TranslateFormat(lang, "client.shell.unsupported", map[string]string{"shell": shell})))
+		}
+		return true, withClientExitCode(74, writeShellInit(stdout, shell, binaryName, lang))
 	default:
-		return true, errors.New(clientText(lang, "shell.usage"))
+		return true, withClientExitCode(2, errors.New(clientText(lang, "shell.usage")))
 	}
 }
 

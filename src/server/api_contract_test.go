@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bufio"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,23 +12,25 @@ import (
 	"testing"
 
 	"github.com/apimgr/countries/src/common/api"
+	appmode "github.com/apimgr/countries/src/mode"
 	"github.com/apimgr/countries/src/swagger"
 	"github.com/go-chi/chi/v5"
 )
 
 var (
-	contractPathRE   = regexp.MustCompile("`(/[^`\\s]+)`")
-	contractMethodRE = regexp.MustCompile(`^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$`)
+	templateMethodRE = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE)$`)
+	projectMethodRE  = regexp.MustCompile(`^[A-Z]+$`)
 )
 
 func TestAPIRouteContractMatchesSpecAndRouter(t *testing.T) {
 	server := newTestServer(t)
-	templateRoutes := readContractRoutes(t, filepath.Join("..", "..", "AI.md"), false)
+	templateInventory := readMethodedRouteInventory(t, filepath.Join("..", "..", "AI.md"))
+	templateRoutes := apiContractSubset(templateInventory)
 	if !server.config.Server.Healthz.Root.Enabled {
 		delete(templateRoutes, "GET /healthz")
 		delete(templateRoutes, "HEAD /healthz")
 	}
-	projectRoutes := readContractRoutes(t, filepath.Join("..", "..", "IDEA.md"), true)
+	projectRoutes := readMethodedRouteInventorySection(t, filepath.Join("..", "..", "IDEA.md"), "### API routes", "### Page routes")
 	if len(projectRoutes) == 0 {
 		t.Fatal("IDEA.md has no ### API routes inventory")
 	}
@@ -40,31 +41,35 @@ func TestAPIRouteContractMatchesSpecAndRouter(t *testing.T) {
 	for route := range projectRoutes {
 		contract[route] = struct{}{}
 	}
+	contract = normalizeRouteSet(contract)
 
 	routerRoutes := make(map[string]struct{})
 	if err := collectRegisteredRoutes(server.router, routerRoutes); err != nil {
 		t.Fatalf("walk registered routes: %v", err)
 	}
+	routerRoutes = excludeInternalRouteSet(normalizeRouteSet(routerRoutes))
 	spec, err := swagger.Spec("test-version", server.router)
 	if err != nil {
 		t.Fatalf("build OpenAPI route list: %v", err)
 	}
-	specRoutes := openAPIRoutes(spec)
+	specRoutes := excludeInternalRouteSet(normalizeRouteSet(openAPIRoutes(spec)))
 	assertRouteSetsMatch(t, "AI.md + IDEA.md inventory", contract, "router", routerRoutes)
 	assertRouteSetsMatch(t, "router", routerRoutes, "OpenAPI", specRoutes)
 	assertRouteSetsMatch(t, "AI.md + IDEA.md inventory", contract, "OpenAPI", specRoutes)
+	assertRoutePrefixesMounted(t, templateInventory, routerRoutes)
 }
 
 func TestGETAPIContractRoutesSupportHEAD(t *testing.T) {
 	server := newTestServer(t)
-	routes := readContractRoutes(t, filepath.Join("..", "..", "AI.md"), false)
-	for route := range readContractRoutes(t, filepath.Join("..", "..", "IDEA.md"), true) {
+	routes := apiContractSubset(readMethodedRouteInventory(t, filepath.Join("..", "..", "AI.md")))
+	for route := range readMethodedRouteInventorySection(t, filepath.Join("..", "..", "IDEA.md"), "### API routes", "### Page routes") {
 		routes[route] = struct{}{}
 	}
 	if !server.config.Server.Healthz.Root.Enabled {
 		delete(routes, "GET /healthz")
 		delete(routes, "HEAD /healthz")
 	}
+	routes = normalizeRouteSet(routes)
 	paths := make([]string, 0, len(routes))
 	for route := range routes {
 		if strings.HasPrefix(route, "GET ") {
@@ -110,97 +115,284 @@ func TestGETAPIContractRoutesSupportHEAD(t *testing.T) {
 	}
 }
 
-func readContractRoutes(t *testing.T, path string, ideaInventory bool) map[string]struct{} {
-	t.Helper()
-	file, err := os.Open(path)
-	if err != nil {
-		t.Fatalf("open API contract %s: %v", path, err)
+func TestMethodedPageInventoriesMatchRouter(t *testing.T) {
+	server := newTestServer(t)
+	template := readMethodedRouteInventory(t, filepath.Join("..", "..", "AI.md"))
+	project := readMethodedRouteInventory(t, filepath.Join("..", "..", "IDEA.md"))
+	expected := make(map[string]struct{})
+	for route := range template {
+		if isPageContractRoute(route) && optionalTemplateRouteEnabled(server, route) {
+			expected[route] = struct{}{}
+		}
 	}
-	defer func() { _ = file.Close() }()
+	for route := range project {
+		if isPageContractRoute(route) && optionalTemplateRouteEnabled(server, route) {
+			expected[route] = struct{}{}
+		}
+	}
+	registered := make(map[string]struct{})
+	if err := chi.Walk(server.router, func(method, path string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		if method == "*" || method == http.MethodHead || (strings.Contains(path, "*") && path != "/sitemap-*") || !isPageContractRoute(method+" "+path) {
+			return nil
+		}
+		registered[method+" "+path] = struct{}{}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk registered page routes: %v", err)
+	}
+	expected = normalizeRouteSet(expected)
+	assertRouteSetsMatch(t, "AI.md + IDEA.md page inventory", expected, "router", normalizeRouteSet(registered))
+	assertRouteSetsMatch(t, "router page routes", normalizeRouteSet(registered), "AI.md + IDEA.md page inventory", expected)
+}
+
+func readMethodedRouteInventory(t *testing.T, path string) map[string]struct{} {
+	t.Helper()
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read route inventory %s: %v", path, err)
+	}
+	return parseMethodedRouteInventory(t, path, string(contents), strings.HasSuffix(path, "AI.md"), 1)
+}
+
+func readMethodedRouteInventorySection(t *testing.T, path, startHeading, endHeading string) map[string]struct{} {
+	t.Helper()
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read route inventory %s: %v", path, err)
+	}
+	text := string(contents)
+	start := strings.Index(text, startHeading+"\n")
+	if start < 0 {
+		t.Fatalf("route inventory %s is missing %q", path, startHeading)
+	}
+	start += len(startHeading) + 1
+	end := strings.Index(text[start:], endHeading+"\n")
+	if end < 0 {
+		t.Fatalf("route inventory %s is missing %q after %q", path, endHeading, startHeading)
+	}
+	return parseMethodedRouteInventory(t, path, text[start:start+end], false, strings.Count(text[:start], "\n")+1)
+}
+
+func parseMethodedRouteInventory(t *testing.T, path, text string, template bool, firstLine int) map[string]struct{} {
+	lines := strings.Split(text, "\n")
 	routes := make(map[string]struct{})
-	insideInventory := false
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if ideaInventory {
-			if strings.HasPrefix(line, "### ") {
-				insideInventory = strings.TrimSpace(line) == "### API routes"
-				continue
-			}
-			if !insideInventory {
-				continue
-			}
-		} else {
-			if strings.TrimSpace(line) == "## Root-Level Endpoints" {
-				insideInventory = true
-				continue
-			}
-			if insideInventory && strings.HasPrefix(strings.TrimSpace(line), "**NOTE:**") {
-				insideInventory = false
-			}
-			if !insideInventory {
-				continue
-			}
-		}
-		cells := strings.Split(line, "|")
-		if len(cells) < 4 {
+	fenced := false
+	for index := 0; index < len(lines); index++ {
+		line := lines[index]
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			fenced = !fenced
 			continue
 		}
-		pathCell, methodCell := cells[1], cells[2]
-		if !ideaInventory {
-			pathCell = strings.TrimSpace(pathCell)
-			if len(pathCell) < 3 || pathCell[0] != '`' || pathCell[len(pathCell)-1] != '`' {
-				continue
-			}
-			path := pathCell[1 : len(pathCell)-1]
-			if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, " `") {
-				continue
-			}
-			pathCell = "`" + path + "`"
-		} else {
-			pathCell, methodCell = cells[2], cells[1]
-		}
-		paths := contractPathRE.FindAllStringSubmatch(pathCell, -1)
-		if len(paths) == 0 {
+		if fenced {
 			continue
 		}
-		methods := strings.FieldsFunc(strings.ToUpper(methodCell), func(r rune) bool {
-			return r == '/' || r == ',' || r == ' ' || r == '`'
-		})
-		for _, method := range methods {
-			if !contractMethodRE.MatchString(method) {
-				continue
+		headers := markdownTableCells(line)
+		if len(headers) == 0 {
+			continue
+		}
+		pathColumn, methodColumn := -1, -1
+		for column, name := range headers {
+			switch strings.ToLower(strings.TrimSpace(name)) {
+			case "endpoint", "path", "route", "api route":
+				pathColumn = column
+			case "method", "methods":
+				methodColumn = column
 			}
-			for _, match := range paths {
-				path := match[1]
-				if strings.Contains(path, "*") {
+		}
+		if pathColumn < 0 || methodColumn < 0 || index+1 >= len(lines) || !isMarkdownTableSeparator(lines[index+1]) {
+			continue
+		}
+		for row := index + 2; row < len(lines); row++ {
+			cells := markdownTableCells(lines[row])
+			if len(cells) == 0 {
+				break
+			}
+			if len(cells) != len(headers) {
+				t.Fatalf("malformed route row in %s:%d: expected %d cells, got %d", path, firstLine+row, len(headers), len(cells))
+			}
+			pathCell := strings.TrimSpace(cells[pathColumn])
+			if len(pathCell) < 3 || pathCell[0] != '`' || pathCell[len(pathCell)-1] != '`' || strings.Count(pathCell, "`") != 2 {
+				t.Fatalf("malformed path cell in %s:%d: %q", path, firstLine+row, pathCell)
+			}
+			routePath := pathCell[1 : len(pathCell)-1]
+			if !strings.HasPrefix(routePath, "/") && !strings.HasPrefix(routePath, "{base}") {
+				t.Fatalf("malformed route path in %s:%d: %q", path, firstLine+row, routePath)
+			}
+			methodCell := strings.TrimSpace(cells[methodColumn])
+			methods := strings.Split(strings.ReplaceAll(methodCell, ",", "/"), "/")
+			if len(methods) == 0 {
+				t.Fatalf("malformed method cell in %s:%d: %q", path, row+1, methodCell)
+			}
+			for _, method := range methods {
+				method = strings.TrimSpace(method)
+				if method == "" {
+					t.Fatalf("malformed method cell in %s:%d: %q", path, firstLine+row, methodCell)
+				}
+				if method == "ALL" {
+					if len(methods) != 1 || !strings.HasSuffix(routePath, "/*") {
+						t.Fatalf("ALL is valid only for a prefix route in %s:%d", path, firstLine+row)
+					}
+					routes["ALL "+strings.ReplaceAll(routePath, "{api_version}", "v1")] = struct{}{}
 					continue
 				}
-				path = strings.ReplaceAll(path, "{api_version}", strings.TrimPrefix(api.APIBasePath(), "/api/"))
-				pathsToAdd := []string{path}
-				if marker := strings.Index(path, "[/{"); marker >= 0 && strings.HasSuffix(path, "}]") {
-					pathsToAdd = []string{path[:marker], path[:marker] + path[marker+1:len(path)-1]}
+				if (template && !templateMethodRE.MatchString(method)) || (!template && !projectMethodRE.MatchString(method)) {
+					t.Fatalf("malformed method in %s:%d: %q", path, firstLine+row, method)
 				}
-				for _, routePath := range pathsToAdd {
-					if strings.HasPrefix(routePath, "/api/") || routePath == "/mcp" {
-						routes[method+" "+routePath] = struct{}{}
-						if method == http.MethodGet {
-							routes[http.MethodHead+" "+routePath] = struct{}{}
-						}
-					}
+				for _, expanded := range expandOptionalRoutePath(routePath) {
+					expanded = strings.ReplaceAll(expanded, "{api_version}", "v1")
+					routes[method+" "+expanded] = struct{}{}
 				}
 			}
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatalf("read API contract %s: %v", path, err)
+		index++
 	}
 	return routes
 }
 
+func assertRoutePrefixesMounted(t *testing.T, contract, router map[string]struct{}) {
+	t.Helper()
+	for route := range contract {
+		if !strings.HasPrefix(route, "ALL ") {
+			continue
+		}
+		prefix := strings.TrimSuffix(strings.TrimPrefix(route, "ALL "), "*")
+		count := 0
+		for registered := range router {
+			separator := strings.IndexByte(registered, ' ')
+			if separator > 0 && strings.HasPrefix(registered[separator+1:], prefix) {
+				count++
+			}
+		}
+		if count == 0 {
+			t.Errorf("route prefix %s has no registered routes", route)
+		}
+	}
+}
+
+func expandOptionalRoutePath(path string) []string {
+	open := strings.Index(path, "[")
+	if open < 0 {
+		return []string{path}
+	}
+	close := strings.Index(path[open+1:], "]")
+	if close < 0 {
+		return []string{path}
+	}
+	close += open + 1
+	without := path[:open] + path[close+1:]
+	with := path[:open] + path[open+1:close] + path[close+1:]
+	result := expandOptionalRoutePath(without)
+	return append(result, expandOptionalRoutePath(with)...)
+}
+
+func apiContractSubset(all map[string]struct{}) map[string]struct{} {
+	result := make(map[string]struct{})
+	for route := range all {
+		if strings.HasPrefix(route, "ALL ") {
+			continue
+		}
+		var path string
+		if strings.HasPrefix(route, "GET ") {
+			path = strings.TrimPrefix(route, "GET ")
+		} else {
+			separator := strings.IndexByte(route, ' ')
+			if separator < 0 {
+				continue
+			}
+			path = route[separator+1:]
+		}
+		if strings.HasPrefix(path, "/api/") || path == "/mcp" {
+			if isInternalContractRoute(path) {
+				continue
+			}
+			result[route] = struct{}{}
+		}
+	}
+	return result
+}
+
+func excludeInternalRouteSet(routes map[string]struct{}) map[string]struct{} {
+	result := make(map[string]struct{}, len(routes))
+	for route := range routes {
+		separator := strings.IndexByte(route, ' ')
+		if separator >= 0 && isInternalContractRoute(route[separator+1:]) {
+			continue
+		}
+		result[route] = struct{}{}
+	}
+	return result
+}
+
+func isInternalContractRoute(route string) bool {
+	return route == "/metrics" || strings.HasPrefix(route, "/metrics/") || strings.Contains(route, "/metrics") || strings.HasPrefix(route, "/debug/") || strings.HasPrefix(route, "/server/tor/")
+}
+
+func isPageContractRoute(route string) bool {
+	separator := strings.IndexByte(route, ' ')
+	if separator < 0 {
+		return false
+	}
+	path := route[separator+1:]
+	return !strings.HasPrefix(path, "/api/") && path != "/mcp" && !isInternalContractRoute(path)
+}
+
+func optionalTemplateRouteEnabled(server *Server, route string) bool {
+	separator := strings.IndexByte(route, ' ')
+	path := route[separator+1:]
+	if strings.HasPrefix(path, "/debug/") && !appmode.DebugEnabled() {
+		return false
+	}
+	if strings.Contains(path, "/metrics") && !server.config.Server.Metrics.Enabled {
+		return false
+	}
+	if path == "/metrics" && !server.config.Server.Metrics.Root.Enabled {
+		return false
+	}
+	if path == "/healthz" && !server.config.Server.Healthz.Root.Enabled {
+		return false
+	}
+	return true
+}
+
+func normalizeRouteSet(routes map[string]struct{}) map[string]struct{} {
+	result := make(map[string]struct{}, len(routes))
+	parameters := regexp.MustCompile(`\{[^}]+\}`)
+	for route := range routes {
+		route = strings.Replace(route, "/sitemap-{n}.xml", "/sitemap-*", 1)
+		route = parameters.ReplaceAllString(route, "{}")
+		result[route] = struct{}{}
+	}
+	return result
+}
+
+func markdownTableCells(line string) []string {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "|") || !strings.HasSuffix(line, "|") {
+		return nil
+	}
+	cells := strings.Split(line[1:len(line)-1], "|")
+	for index := range cells {
+		cells[index] = strings.TrimSpace(cells[index])
+	}
+	return cells
+}
+
+func isMarkdownTableSeparator(line string) bool {
+	cells := markdownTableCells(line)
+	if len(cells) == 0 {
+		return false
+	}
+	for _, cell := range cells {
+		if strings.Trim(cell, ":- ") != "" || !strings.Contains(cell, "-") {
+			return false
+		}
+	}
+	return true
+}
+
 func collectRegisteredRoutes(routes chi.Routes, result map[string]struct{}) error {
 	if err := chi.Walk(routes, func(method, path string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
-		if path == api.APIBasePath()+"/" || (!strings.HasPrefix(path, "/api/") && path != "/mcp") || !contractMethodRE.MatchString(method) {
+		if path == api.APIBasePath()+"/" || (!strings.HasPrefix(path, "/api/") && path != "/mcp") || !projectMethodRE.MatchString(method) {
 			return nil
 		}
 		result[method+" "+path] = struct{}{}
@@ -234,7 +426,7 @@ func openAPIRoutes(spec map[string]interface{}) map[string]struct{} {
 		item, _ := rawItem.(map[string]interface{})
 		for method := range item {
 			upper := strings.ToUpper(method)
-			if contractMethodRE.MatchString(upper) {
+			if projectMethodRE.MatchString(upper) {
 				result[upper+" "+path] = struct{}{}
 				if upper == http.MethodGet {
 					result[http.MethodHead+" "+path] = struct{}{}

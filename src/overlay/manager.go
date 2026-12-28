@@ -26,11 +26,13 @@ import (
 )
 
 type TorStatus struct {
-	Enabled  bool
-	Running  bool
-	Status   string
-	State    string
-	Hostname string
+	Enabled            bool
+	Running            bool
+	Status             string
+	State              string
+	Hostname           string
+	BootstrapPercent   int
+	CircuitEstablished bool
 }
 
 type I2PStatus struct {
@@ -60,6 +62,8 @@ type Manager struct {
 	tor                TorStatus
 	i2p                I2PStatus
 	cmd                *exec.Cmd
+	vanity             *vanitySearch
+	vanityLast         *VanityProgress
 	processDone        chan struct{}
 	ctrl               *control.Conn
 	backend            net.Listener
@@ -77,6 +81,7 @@ type Manager struct {
 	torDialer          proxy.ContextDialer
 	torHTTPClient      *http.Client
 	torRestart         chan struct{}
+	torMutations       chan torMutationRequest
 	i2pRestart         chan struct{}
 	cookieRecoveryUsed bool
 }
@@ -85,7 +90,7 @@ var controlPortLine = regexp.MustCompile(`^PORT=(127\.0\.0\.1:[0-9]{1,5})\n$`)
 
 // NewManager constructs the per-process overlay runtime.
 func NewManager(opts Options) *Manager {
-	return &Manager{opts: opts, tor: TorStatus{Status: "disabled"}, i2p: I2PStatus{Status: "disabled", State: "disabled", Provider: "none"}, bandwidthWarnings: make(map[int]bool), torRestart: make(chan struct{}, 1), i2pRestart: make(chan struct{}, 1)}
+	return &Manager{opts: opts, tor: TorStatus{Status: "disabled"}, i2p: I2PStatus{Status: "disabled", State: "disabled", Provider: "none"}, bandwidthWarnings: make(map[int]bool), torRestart: make(chan struct{}, 1), torMutations: make(chan torMutationRequest), i2pRestart: make(chan struct{}, 1)}
 }
 
 // Start returns immediately; provider discovery and bootstrap run in the background.
@@ -102,50 +107,108 @@ func (m *Manager) Start(ctx context.Context) {
 }
 
 func (m *Manager) runTor(ctx context.Context) {
-	delay := 5 * time.Second
-	for ctx.Err() == nil && m.TorBinaryFound() {
+	if !m.opts.Config.Server.Tor.Enabled {
+		m.setTor(TorStatus{Status: "disabled", State: "disabled"})
+		return
+	}
+	retries := torRestartRetryPolicy{}
+	for ctx.Err() == nil {
+		if !m.TorBinaryFound() {
+			log.Print("Tor binary not found, hidden service disabled")
+			m.setTor(TorStatus{Status: "disabled", State: "disabled"})
+			select {
+			case <-ctx.Done():
+				return
+			case <-m.torRestart:
+				continue
+			}
+		}
 		m.startTor(ctx)
 		if ctx.Err() != nil {
 			return
 		}
-		restarted := false
-		if m.TorStatus().Status == "healthy" {
-			m.mu.RLock()
-			done := m.processDone
-			m.mu.RUnlock()
-			if done != nil {
-				select {
-				case <-ctx.Done():
-					return
-				case <-done:
-				case <-m.torRestart:
-					restarted = true
-				}
+		if m.TorStatus().Status != "healthy" {
+			m.stopTorRuntime()
+			select {
+			case <-ctx.Done():
+				return
+			case <-m.torRestart:
+				retries.reset()
+				continue
 			}
+		}
+		retries.reset()
+		m.mu.RLock()
+		done := m.processDone
+		m.mu.RUnlock()
+		if done == nil {
+			m.stopTorRuntime()
+			select {
+			case <-ctx.Done():
+				return
+			case <-m.torRestart:
+				continue
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.torRestart:
+			m.stopTorRuntime()
+			retries.reset()
+			continue
+		case request := <-m.torMutations:
+			m.stopTorRuntime()
+			err := request.ctx.Err()
+			if err == nil {
+				err = request.apply()
+			}
+			request.done <- err
+			retries.reset()
+			continue
+		case <-done:
 		}
 		m.stopTorRuntime()
 		if ctx.Err() != nil {
 			return
 		}
-		if restarted {
-			continue
+		backoff, retry := retries.recordUnexpectedExit()
+		log.Print("Tor process crashed, attempting restart")
+		if !retry {
+			log.Print("Tor restart failed: retry limit reached; waiting for the next restart trigger")
+			select {
+			case <-ctx.Done():
+				return
+			case <-m.torRestart:
+				retries.reset()
+				continue
+			}
 		}
-		log.Print("Tor hidden service unavailable; retrying")
 		select {
 		case <-ctx.Done():
 			return
 		case <-m.torRestart:
+			retries.reset()
 			continue
-		case <-time.After(delay):
-		}
-		if delay < 300*time.Second {
-			delay *= 2
-			if delay > 300*time.Second {
-				delay = 300 * time.Second
-			}
+		case <-time.After(backoff):
 		}
 	}
 }
+
+type torRestartRetryPolicy struct {
+	failures int
+}
+
+func (p *torRestartRetryPolicy) recordUnexpectedExit() (time.Duration, bool) {
+	backoffs := [...]time.Duration{5 * time.Second, 15 * time.Second, 45 * time.Second}
+	p.failures++
+	if p.failures > len(backoffs) {
+		return 0, false
+	}
+	return backoffs[p.failures-1], true
+}
+
+func (p *torRestartRetryPolicy) reset() { p.failures = 0 }
 
 func (m *Manager) TorStatus() TorStatus { m.mu.RLock(); defer m.mu.RUnlock(); return m.tor }
 func (m *Manager) I2PStatus() I2PStatus { m.mu.RLock(); defer m.mu.RUnlock(); return m.i2p }
@@ -203,6 +266,9 @@ func torSOCKSAddress(ctrl *control.Conn) (string, error) {
 // TorBinaryFound reports whether the configured or auto-detected Tor executable exists.
 func (m *Manager) TorBinaryFound() bool {
 	cfg := m.opts.Config.Server.Tor
+	if !cfg.Enabled {
+		return false
+	}
 	return resolveBinary(cfg.Binary, "tor", []string{"/usr/bin/tor", "/usr/sbin/tor", "/usr/local/bin/tor", "/opt/homebrew/bin/tor"}) != ""
 }
 
@@ -237,16 +303,45 @@ func (m *Manager) RestartI2P(ctx context.Context) error {
 
 func (m *Manager) runI2P(ctx context.Context) {
 	delay := 5 * time.Second
+	startupRetries := i2pStartupRetryPolicy{}
 	for ctx.Err() == nil {
-		m.startI2P(ctx)
+		startResult := m.startI2P(ctx)
 		if ctx.Err() != nil {
 			return
 		}
 		m.stopI2PRuntime()
+		if startResult != i2pStartSAMTimeout {
+			startupRetries.reset()
+		}
+		if startResult == i2pStartSAMTimeout {
+			backoff, retry := startupRetries.recordSAMStartupTimeout()
+			if !retry {
+				log.Print("I2P SAM startup retry limit reached; waiting for scheduled health restart")
+				select {
+				case <-ctx.Done():
+					return
+				case <-m.i2pRestart:
+					startupRetries.reset()
+					delay = 5 * time.Second
+					continue
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-m.i2pRestart:
+				startupRetries.reset()
+				continue
+			case <-time.After(backoff):
+			}
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-m.i2pRestart:
+			startupRetries.reset()
+			delay = 5 * time.Second
 			continue
 		case <-time.After(delay):
 		}
@@ -257,6 +352,23 @@ func (m *Manager) runI2P(ctx context.Context) {
 			}
 		}
 	}
+}
+
+type i2pStartupRetryPolicy struct {
+	failures int
+}
+
+func (p *i2pStartupRetryPolicy) recordSAMStartupTimeout() (time.Duration, bool) {
+	p.failures++
+	backoffs := [...]time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}
+	if p.failures > len(backoffs) {
+		return 0, false
+	}
+	return backoffs[p.failures-1], true
+}
+
+func (p *i2pStartupRetryPolicy) reset() {
+	p.failures = 0
 }
 
 func (m *Manager) stopTorRuntime() {
@@ -340,6 +452,18 @@ func (m *Manager) setTor(s TorStatus) {
 	}
 }
 
+func bootstrapProgress(value string) int {
+	for _, part := range strings.Fields(value) {
+		if strings.HasPrefix(part, "PROGRESS=") {
+			progress, err := strconv.Atoi(strings.TrimPrefix(part, "PROGRESS="))
+			if err == nil && progress >= 0 && progress <= 100 {
+				return progress
+			}
+		}
+	}
+	return 0
+}
+
 func (m *Manager) setI2P(s I2PStatus) {
 	m.mu.Lock()
 	m.i2p = s
@@ -352,6 +476,10 @@ func (m *Manager) setI2P(s I2PStatus) {
 
 func (m *Manager) startTor(ctx context.Context) {
 	cfg := m.opts.Config.Server.Tor
+	if !cfg.Enabled {
+		m.setTor(TorStatus{Status: "disabled", State: "disabled"})
+		return
+	}
 	binary := resolveBinary(cfg.Binary, "tor", []string{"/usr/bin/tor", "/usr/sbin/tor", "/usr/local/bin/tor", "/opt/homebrew/bin/tor"})
 	if binary == "" {
 		log.Print("Tor binary not found; hidden service disabled")
@@ -568,8 +696,17 @@ func (m *Manager) startTor(ctx context.Context) {
 	deadline := time.Now().Add(bootstrap)
 	bootstrapped := false
 	for time.Now().Before(deadline) && ctx.Err() == nil {
-		if phase, phaseErr := ctrl.GetInfo("status/bootstrap-phase"); phaseErr == nil && len(phase) > 0 && strings.Contains(phase[0].Val, "PROGRESS=100") {
-			bootstrapped = true
+		if phase, phaseErr := ctrl.GetInfo("status/bootstrap-phase"); phaseErr == nil && len(phase) > 0 {
+			progress := bootstrapProgress(phase[0].Val)
+			status := m.TorStatus()
+			status.BootstrapPercent = progress
+			if established, statusErr := ctrl.GetInfo("status/circuit-established"); statusErr == nil && len(established) > 0 {
+				status.CircuitEstablished = strings.TrimSpace(established[0].Val) == "1"
+			}
+			m.setTor(status)
+			if progress == 100 {
+				bootstrapped = true
+			}
 		}
 		select {
 		case <-bootstrappedEvent:
@@ -584,7 +721,8 @@ func (m *Manager) startTor(ctx context.Context) {
 					m.mu.Lock()
 					m.cookieRecoveryUsed = false
 					m.mu.Unlock()
-					m.setTor(TorStatus{Enabled: true, Running: true, Status: "healthy", Hostname: candidate})
+					status := m.TorStatus()
+					m.setTor(TorStatus{Enabled: true, Running: true, Status: "healthy", Hostname: candidate, BootstrapPercent: 100, CircuitEstablished: status.CircuitEstablished})
 					runtimeRetained = true
 					if !hostnameLogged {
 						log.Printf("Tor hidden service: %s", candidate)
@@ -856,7 +994,12 @@ func (m *Manager) Close() {
 	m.closeOnce.Do(func() {
 		m.mu.RLock()
 		cancel := m.runtimeCancel
+		job := m.vanity
 		m.mu.RUnlock()
+		if job != nil {
+			job.cancel()
+			<-job.done
+		}
 		if cancel != nil {
 			cancel()
 		}

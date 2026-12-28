@@ -114,7 +114,7 @@ func (s *Server) applyPreferenceImport(w http.ResponseWriter, r *http.Request, v
 				continue
 			}
 			if r.Method != http.MethodHead {
-				http.SetCookie(w, &http.Cookie{Name: "theme", Value: value, Path: "/", MaxAge: 31536000, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode})
+				http.SetCookie(w, &http.Cookie{Name: "theme", Value: value, Path: "/", MaxAge: 31536000, HttpOnly: true, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode})
 			}
 			applied = append(applied, key)
 		case "lang":
@@ -129,7 +129,7 @@ func (s *Server) applyPreferenceImport(w http.ResponseWriter, r *http.Request, v
 				continue
 			}
 			if r.Method != http.MethodHead {
-				http.SetCookie(w, &http.Cookie{Name: "lang", Value: value, Path: "/", MaxAge: 31536000, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode})
+				http.SetCookie(w, &http.Cookie{Name: "lang", Value: value, Path: "/", MaxAge: 31536000, HttpOnly: true, Secure: strings.HasPrefix(s.reportOrigin(r), "https://"), SameSite: http.SameSiteLaxMode})
 			}
 			applied = append(applied, key)
 		default:
@@ -195,8 +195,8 @@ func mergePreferenceValues(codeValues, directValues url.Values) url.Values {
 
 func (s *Server) handlePreferencesSyncSave(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if err := r.ParseForm(); err != nil || !validCSRF(r) {
-		s.errorResponse(w, r, "Invalid CSRF token", http.StatusForbidden)
+	if err := r.ParseForm(); err != nil || !s.validCSRF(r) {
+		s.errorResponse(w, r, "CSRF token validation failed", http.StatusForbidden)
 		return
 	}
 	values := mergePreferenceValues(decodePreferenceCode(r.Form.Get("code")), r.Form)

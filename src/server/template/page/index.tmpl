@@ -2,7 +2,6 @@
 {{define "title"}}{{t .Lang "server.page.home.document_title"}}{{end}}
 {{define "meta"}}<meta name="url-prefix" content="{{.URLPrefix}}">
 <meta name="description" content="{{.Homepage.Description}}">
-<meta name="theme-color" content="#6366f1">
 <link rel="manifest" href="{{path .URLPrefix "/manifest.json"}}">{{end}}
 {{define "content"}}
 {{$home := .Homepage}}
@@ -17,7 +16,7 @@
         <div class="search-form-row">
           <label class="visually-hidden" for="homepage-search-q">{{t .Lang "search.label"}}</label>
           <input class="input input-lg" id="homepage-search-q" name="q" type="search" placeholder="{{t .Lang "search.placeholder"}}">
-          <button class="btn btn-primary btn-lg" type="submit">{{t .Lang "search.submit"}}</button>
+          <button class="btn btn-primary btn-lg" type="submit" data-loading-text="{{t .Lang "server.page.search.loading"}}">{{t .Lang "search.submit"}}</button>
         </div>
       </form>
       {{end}}

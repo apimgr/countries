@@ -10,19 +10,33 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/apimgr/countries/src/auditlog"
+	"github.com/apimgr/countries/src/common/api"
 	"github.com/apimgr/countries/src/config"
+	"github.com/apimgr/countries/src/database"
 	"github.com/apimgr/countries/src/notifications"
 	"github.com/apimgr/countries/src/paths"
 	"github.com/apimgr/countries/src/privilege"
 	backgroundscheduler "github.com/apimgr/countries/src/scheduler"
+	"github.com/apimgr/countries/src/service"
 	"github.com/apimgr/countries/src/testutil"
 )
+
+func TestMaintenanceRecoveryCauseUsesVerifiedPriorState(t *testing.T) {
+	if got := maintenanceRecoveryCause(auditlog.MaintenanceAuditState{}); got != "self_healing" {
+		t.Fatalf("maintenanceRecoveryCause(empty) = %q, want self_healing", got)
+	}
+	if got := maintenanceRecoveryCause(auditlog.MaintenanceAuditState{Active: true, Reason: "database_connection"}); got != "operator_restart" {
+		t.Fatalf("maintenanceRecoveryCause(active) = %q, want operator_restart", got)
+	}
+}
 
 // printHelp writes usage text directly to stdout; capture it via an
 // os.Pipe to confirm the help text is produced and contains the
@@ -64,6 +78,10 @@ func TestPrintHelp(t *testing.T) {
 		"Mode Commands:",
 		"Service Commands:",
 		"Maintenance Commands:",
+		"Exit Codes:",
+		"69  Required service or runtime is unavailable",
+		"74  Output or file I/O failure",
+		"78  Configuration is invalid or unavailable",
 	}
 	for _, want := range wantSubstrings {
 		if !strings.Contains(got, want) {
@@ -211,6 +229,30 @@ func TestRunServerAndGracefulShutdown(t *testing.T) {
 	}
 }
 
+func TestPersistedUpdateCheckStatusFreshnessAndTaskFailure(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	state := &database.UpdateCheckState{
+		Channel: "stable", CurrentVersion: "1.2.0", LatestVersion: "1.3.0",
+		Available: true, CheckedAt: now.Add(-time.Hour).Unix(),
+	}
+	if got := formatPersistedUpdateCheckStatus(state, "1.2.0", "success", now); !strings.Contains(got, "Update check: available") {
+		t.Fatalf("fresh available status = %q", got)
+	}
+	if got := formatPersistedUpdateCheckStatus(state, "1.2.0", "failed", now); !strings.Contains(got, "latest scheduled check failed") {
+		t.Fatalf("failed latest task status = %q", got)
+	}
+	if got := formatPersistedUpdateCheckStatus(state, "1.1.0", "success", now); !strings.Contains(got, "Update check: unknown") {
+		t.Fatalf("running-version mismatch status = %q", got)
+	}
+	state.CheckedAt = now.Add(-49 * time.Hour).Unix()
+	if got := formatPersistedUpdateCheckStatus(state, "1.2.0", "success", now); !strings.Contains(got, "Update check: unknown") {
+		t.Fatalf("stale status = %q", got)
+	}
+	if got := formatPersistedUpdateCheckStatus(nil, "1.2.0", "failed", now); !strings.Contains(got, "no successful check recorded") || !strings.Contains(got, "latest scheduled check failed") {
+		t.Fatalf("missing persisted result status = %q", got)
+	}
+}
+
 func TestUpdateCommandBranches(t *testing.T) {
 	releaseServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `[]`)
@@ -292,6 +334,74 @@ func TestResolveUpdateInvocation(t *testing.T) {
 	}
 }
 
+func TestRequestWindowsUpdateRestartPropagatesFailure(t *testing.T) {
+	restartErr := errors.New("service did not start")
+	err := requestWindowsUpdateRestart("v2.0.0", func() error { return restartErr })
+	if !errors.Is(err, restartErr) || !strings.Contains(err.Error(), "v2.0.0") {
+		t.Fatalf("requestWindowsUpdateRestart() error = %v, want wrapped restart failure", err)
+	}
+	if err := requestWindowsUpdateRestart("v2.0.0", func() error { return nil }); err != nil {
+		t.Fatalf("requestWindowsUpdateRestart() success error = %v", err)
+	}
+}
+
+func TestWindowsUpdateServiceMarkerUsesServiceACLForUnelevatedService(t *testing.T) {
+	if got := windowsUpdateServiceName(true); got != projectName {
+		t.Fatalf("windowsUpdateServiceName(service ACL required) = %q, want %q", got, projectName)
+	}
+	if got := windowsUpdateServiceName(false); got != "" {
+		t.Fatalf("windowsUpdateServiceName(per-user install) = %q, want empty", got)
+	}
+}
+
+func TestConfiguredConnectionTLSFilesUsesConfigSSLDirectory(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Database.SSLCa = "shared-ca.pem"
+	cfg.Server.Database.SSLCert = "/etc/countries/client.pem"
+	cfg.Server.Cache.TLSCA = "shared-ca.pem"
+	cfg.Server.Cache.TLSKey = "cache-client.key"
+
+	got := configuredConnectionTLSFiles("/etc/countries", cfg)
+	want := map[string]string{
+		"connection-tls/db-ssl-ca":     filepath.Join("/etc/countries", "ssl", "shared-ca.pem"),
+		"connection-tls/db-ssl-cert":   "/etc/countries/client.pem",
+		"connection-tls/cache-tls-ca":  filepath.Join("/etc/countries", "ssl", "shared-ca.pem"),
+		"connection-tls/cache-tls-key": filepath.Join("/etc/countries", "ssl", "cache-client.key"),
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("configuredConnectionTLSFiles() = %v, want %v", got, want)
+	}
+	destinations := configuredConnectionTLSDestinations("/etc/countries", cfg)
+	if !reflect.DeepEqual(destinations, want) {
+		t.Fatalf("configuredConnectionTLSDestinations() = %v", destinations)
+	}
+}
+
+func TestConfiguredExternalTLSFilesUsesConfiguredValues(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.SSL.Cert = "/external/fullchain.pem"
+	cfg.Server.SSL.Key = "/external/privkey.pem"
+	got := configuredExternalTLSFiles(cfg)
+	if got["ssl.cert"] != cfg.Server.SSL.Cert || got["ssl.key"] != cfg.Server.SSL.Key || len(got) != 2 {
+		t.Fatalf("configuredExternalTLSFiles() = %v", got)
+	}
+	if got := configuredExternalTLSFiles(nil); got != nil {
+		t.Fatalf("configuredExternalTLSFiles(nil) = %v, want nil", got)
+	}
+}
+
+func TestServiceCommandExitCode(t *testing.T) {
+	if got := serviceCommandExitCode(service.ErrManagerUnavailable); got != 69 {
+		t.Fatalf("service manager unavailable exit code = %d, want 69", got)
+	}
+	if got := serviceCommandExitCode(errors.New("service operation failed")); got != 1 {
+		t.Fatalf("service error exit code = %d, want 1", got)
+	}
+	if got := serviceCommandExitCode(nil); got != 0 {
+		t.Fatalf("nil service error exit code = %d, want 0", got)
+	}
+}
+
 func TestResolveRuntimeModePriority(t *testing.T) {
 	for _, test := range []struct {
 		cli, env, configured, want string
@@ -342,10 +452,27 @@ func TestUpdateSchedulerConfiguration(t *testing.T) {
 		t.Fatalf("updateSchedulerConfiguration() error = %v", err)
 	}
 	got := scheduler.GetTasks()[0]
-	if got.Enabled || got.Schedule != "@hourly" || !got.RetryOnFail || got.RetryDelay != 3*time.Minute {
+	if got.Enabled || got.Schedule != "@hourly" || !got.RetryOnFail || got.RetryDelay != 3*time.Minute || got.Timeout != 30*time.Minute {
 		t.Fatalf("reloaded scheduler task = %+v", got)
 	}
 	if err := updateSchedulerConfiguration(scheduler, config.SchedulerConfig{Timezone: "invalid", CatchUpWindow: "2h"}); err == nil {
 		t.Fatal("updateSchedulerConfiguration() accepted an invalid timezone")
+	}
+}
+
+func TestSelfHealthProbeUsesLoopbackBaseURLAndAcceptsMaintenance(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/prefix"+api.APIPath("server/healthz") {
+			t.Errorf("health probe path = %q", r.URL.Path)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	_, port, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runSelfHealthProbe(context.Background(), "0.0.0.0", port, "", "/prefix"); err != nil {
+		t.Fatalf("runSelfHealthProbe() error = %v", err)
 	}
 }

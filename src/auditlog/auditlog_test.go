@@ -162,6 +162,42 @@ func TestWriteAndMirrorAppendsBeforeBestEffortDatabaseMirror(t *testing.T) {
 	}
 }
 
+func TestReadMaintenanceStateUsesLatestVerifiedAuditEvents(t *testing.T) {
+	logDir := filepath.Join(testutil.TempDir(t), "logs")
+	options := DefaultOptions()
+	if err := Configure(logDir, options); err != nil {
+		t.Fatalf("Configure(): %v", err)
+	}
+	enteredAt := time.Date(2026, 12, 1, 2, 3, 4, 0, time.UTC)
+	if _, err := Append(logDir, Event{
+		Event: "server.maintenance_entered", Category: "server", Severity: "warn",
+		Actor: Actor{Type: "system"}, Result: "failure", Details: map[string]any{"reason": "database_connection"},
+	}, enteredAt); err != nil {
+		t.Fatalf("Append(maintenance entered): %v", err)
+	}
+	if _, err := Append(logDir, Event{
+		Event: "server.self_healing_exhausted", Category: "server", Severity: "critical",
+		Actor: Actor{Type: "system"}, Result: "failure", Details: map[string]any{"reason": "database_connection", "attempts": 3},
+	}, enteredAt.Add(time.Minute)); err != nil {
+		t.Fatalf("Append(self-healing exhausted): %v", err)
+	}
+	path := filepath.Join(logDir, options.Filename)
+	state, err := ReadMaintenanceState(path)
+	if err != nil || !state.Active || state.Reason != "database_connection" || !state.Since.Equal(enteredAt) {
+		t.Fatalf("ReadMaintenanceState(active) = %+v, %v", state, err)
+	}
+	if _, err := Append(logDir, Event{
+		Event: "server.maintenance_exited", Category: "server", Severity: "info",
+		Actor: Actor{Type: "system"}, Result: "success", Details: map[string]any{"duration_seconds": 90},
+	}, enteredAt.Add(90*time.Second)); err != nil {
+		t.Fatalf("Append(maintenance exited): %v", err)
+	}
+	state, err = ReadMaintenanceState(path)
+	if err != nil || state.Active {
+		t.Fatalf("ReadMaintenanceState(exited) = %+v, %v", state, err)
+	}
+}
+
 func TestWriteRejectsSymlinkAuditPathBeforeReadingTarget(t *testing.T) {
 	root := testutil.TempDir(t)
 	logDir := filepath.Join(root, "logs")

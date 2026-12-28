@@ -18,10 +18,10 @@ func TestPeekStartupSettingsUsesOrderedDropInsAndSkipsInvalidFiles(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	write(filepath.Join(directory, "server.yml"), "server:\n  port: '8111'\n  address: 127.0.0.1\n  daemonize: true\n")
-	write(filepath.Join(dropInDirectory, "10-first.yml"), "server:\n  port: '8222'\n  daemonize: false\n")
+	write(filepath.Join(directory, "server.yml"), "server:\n  port: '8111'\n  address: 127.0.0.1\n  daemonize: true\nbackup:\n  dir: /primary-backups\n")
+	write(filepath.Join(dropInDirectory, "10-first.yml"), "server:\n  port: '8222'\n  daemonize: false\nbackup:\n  dir: /first-backups\n")
 	write(filepath.Join(dropInDirectory, "20-invalid.yml"), "server: [invalid\n")
-	write(filepath.Join(dropInDirectory, "30-last.yml"), "server:\n  address: '[::1]'\n")
+	write(filepath.Join(dropInDirectory, "30-last.yml"), "server:\n  address: '[::1]'\nbackup:\n  dir: /last-backups\n")
 	write(filepath.Join(directory, "secrets.yml"), "server:\n  port: '9999'\n")
 
 	settings := PeekStartupSettings(filepath.Join(directory, "server.yml"))
@@ -33,6 +33,9 @@ func TestPeekStartupSettingsUsesOrderedDropInsAndSkipsInvalidFiles(t *testing.T)
 	}
 	if settings.Daemonize {
 		t.Error("Daemonize = true, want later false override")
+	}
+	if settings.BackupDir != "/last-backups" {
+		t.Errorf("BackupDir = %q, want last valid override /last-backups", settings.BackupDir)
 	}
 }
 
@@ -87,7 +90,7 @@ func TestPeekStartupSettingsDoesNotCreateOrChangeFiles(t *testing.T) {
 	}
 }
 
-func TestPrepareStartupConfigDoesNotChangeSymlinkTargetMode(t *testing.T) {
+func TestPrepareStartupConfigEnforcesModeOnAppSymlinkTarget(t *testing.T) {
 	directory := t.TempDir()
 	target := filepath.Join(directory, "external.yml")
 	configPath := filepath.Join(directory, "server.yml")
@@ -100,8 +103,28 @@ func TestPrepareStartupConfigDoesNotChangeSymlinkTargetMode(t *testing.T) {
 	if err := PrepareStartupConfig(configPath); err != nil {
 		t.Fatal(err)
 	}
-	if got := fileMode(t, target); got != 0o644 {
-		t.Fatalf("PrepareStartupConfig changed symlink target mode to %04o, want 0644", got)
+	if got := fileMode(t, target); got != 0o600 {
+		t.Fatalf("PrepareStartupConfig target mode = %04o, want 0600", got)
+	}
+}
+
+func TestAtomicPrivateWriteCreatesDanglingAppSymlinkTarget(t *testing.T) {
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "server.yml")
+	if err := os.Symlink(filepath.Join("external", "server.yml"), configPath); err != nil {
+		t.Skipf("create dangling app config symlink: %v", err)
+	}
+	if err := writeAtomicPrivateFile(configPath, []byte("server:\n  port: '8123'\n")); err != nil {
+		t.Fatalf("write through dangling app symlink: %v", err)
+	}
+	info, err := os.Lstat(configPath)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("server.yml link was replaced: info=%v err=%v", info, err)
+	}
+	target := filepath.Join(directory, "external", "server.yml")
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != "server:\n  port: '8123'\n" {
+		t.Fatalf("symlink target contents = %q (%v)", data, err)
 	}
 }
 

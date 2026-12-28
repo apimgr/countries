@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"math/rand"
 	"net/url"
 	"os"
@@ -73,9 +74,7 @@ func OpenSQLiteStoreWithPool(path string, pool PoolOptions) (*SQLiteStore, error
 		return nil, fmt.Errorf("SQLite database %q did not enable WAL mode", absPath)
 	}
 	if err := EnsureSchema(ctx, writer); err != nil {
-		_ = reader.Close()
-		_ = writer.Close()
-		return nil, err
+		log.Printf("ERROR: database schema migration failed; starting in maintenance mode: %v", err)
 	}
 	if err := os.Chmod(absPath, 0o600); err != nil {
 		_ = reader.Close()
@@ -137,5 +136,6 @@ func (store *SQLiteStore) Close() error {
 	_, checkpointErr := store.writeDB.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
 	readErr := store.readDB.Close()
 	writeErr := store.writeDB.Close()
+	schemaMigrationFailures.Delete(store.writeDB)
 	return errors.Join(checkpointErr, readErr, writeErr)
 }

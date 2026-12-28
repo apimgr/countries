@@ -20,11 +20,11 @@ command -v go-licenses >/dev/null 2>&1 || {
 	exit 69
 }
 
-LICENSE_TEMP_ROOT="${TMPDIR:-/tmp}/${PROJECT_ORG}"
+LICENSE_TEMP_ROOT="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}/runs"
 mkdir -p "${LICENSE_TEMP_ROOT}"
 LICENSE_TEMP_DIR="$(mktemp -d "${LICENSE_TEMP_ROOT}/${INTERNAL_NAME}-XXXXXX")"
 chmod 0700 "${LICENSE_TEMP_DIR}"
-trap 'rm -rf -- "${LICENSE_TEMP_DIR}"' EXIT
+trap 'rm -r -- "${LICENSE_TEMP_DIR}"' EXIT
 
 declare -a IGNORE_ARGS=()
 OVERRIDES_CSV="${LICENSE_TEMP_DIR}/license-overrides.csv"

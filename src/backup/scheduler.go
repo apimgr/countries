@@ -2,9 +2,13 @@ package backup
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"io"
 	"log"
 	"os"
 	"os/user"
@@ -14,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/apimgr/countries/src/paths"
@@ -46,11 +51,13 @@ type RetentionPolicy struct {
 type ScheduledOptions struct {
 	ProjectName      string
 	BackupDir        string
+	BackupDirExplicit bool
 	ResolveBackupDir func() (string, error)
 	Backup           Options
 	Retention        RetentionPolicy
 	DiskThreshold    int
 	DiskUsage        DiskUsageFunc
+	DirectoryProbe   func(string) error
 	Create           CreateFunc
 	Now              func() time.Time
 }
@@ -64,8 +71,18 @@ type ScheduleResult struct {
 }
 
 type Scheduler struct {
-	options   ScheduledOptions
-	backupDir string
+	options    ScheduledOptions
+	primaryDir string
+	fallbackDir string
+	statePath  string
+	state      backupDirectoryState
+	backupDir  string
+	mu         sync.Mutex
+}
+
+type backupDirectoryState struct {
+	Primary     string   `json:"primary"`
+	Directories []string `json:"directories"`
 }
 
 // NewScheduler resolves the backup directory once and retains that path for
@@ -110,16 +127,510 @@ func NewScheduler(options ScheduledOptions) (*Scheduler, error) {
 	if options.Now == nil {
 		options.Now = time.Now
 	}
-	if err := EnsureBackupDir(absolute); err != nil {
+	primaryDir := absolute
+	fallbackDir := absolute
+	statePath := ""
+	if strings.TrimSpace(options.Backup.DataDir) != "" {
+		dataDir, dataErr := filepath.Abs(options.Backup.DataDir)
+		if dataErr != nil {
+			return nil, fmt.Errorf("resolve backup data directory: %w", dataErr)
+		}
+		options.Backup.DataDir = dataDir
+		fallbackDir = filepath.Join(dataDir, "backup")
+		statePath = filepath.Join(dataDir, "backup.state")
+	}
+	primaryDir, err = ResolvePrimaryBackupDir(options.Backup.DataDir, absolute, options.BackupDirExplicit)
+	if err != nil {
 		return nil, err
 	}
-	return &Scheduler{options: options, backupDir: absolute}, nil
+	scheduler := &Scheduler{
+		options: options, primaryDir: primaryDir, fallbackDir: fallbackDir,
+		statePath: statePath, backupDir: primaryDir,
+	}
+	if err := scheduler.loadState(); err != nil {
+		return nil, err
+	}
+	if !options.BackupDirExplicit && scheduler.state.Primary != "" {
+		scheduler.primaryDir = scheduler.state.Primary
+		scheduler.backupDir = scheduler.primaryDir
+		scheduler.options.BackupDir = scheduler.primaryDir
+	}
+	if scheduler.primaryDir == scheduler.fallbackDir {
+		scheduler.fallbackDir = scheduler.primaryDir
+	}
+	if _, err := scheduler.selectTargetLocked(context.Background()); err != nil {
+		return nil, err
+	}
+	return scheduler, nil
+}
+
+// ResolvePrimaryBackupDir returns the persisted primary when the configured
+// directory came from the platform default. Explicit overrides always win.
+func ResolvePrimaryBackupDir(dataDir, defaultDir string, explicit bool) (string, error) {
+	if strings.TrimSpace(defaultDir) == "" {
+		return "", errors.New("backup directory is required")
+	}
+	resolved, err := filepath.Abs(defaultDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve backup directory: %w", err)
+	}
+	if explicit || strings.TrimSpace(dataDir) == "" {
+		return resolved, nil
+	}
+	dataPath, err := filepath.Abs(dataDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve backup data directory: %w", err)
+	}
+	reader := &Scheduler{statePath: filepath.Join(dataPath, "backup.state")}
+	if err := reader.loadState(); err != nil {
+		return "", err
+	}
+	if reader.state.Primary != "" {
+		return reader.state.Primary, nil
+	}
+	return resolved, nil
+}
+
+func (s *Scheduler) loadState() error {
+	if s.statePath == "" {
+		return nil
+	}
+	info, err := os.Lstat(s.statePath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect backup state %q: %w", s.statePath, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("backup state %q is not a regular file", s.statePath)
+	}
+	contents, err := os.ReadFile(s.statePath)
+	if err != nil {
+		return fmt.Errorf("read backup state %q: %w", s.statePath, err)
+	}
+	if err := json.Unmarshal(contents, &s.state); err != nil {
+		return fmt.Errorf("parse backup state %q: %w", s.statePath, err)
+	}
+	if s.state.Primary != "" {
+		primary, err := filepath.Abs(s.state.Primary)
+		if err != nil {
+			return fmt.Errorf("resolve primary directory from backup state: %w", err)
+		}
+		s.state.Primary = primary
+	}
+	for i, directory := range s.state.Directories {
+		absolute, err := filepath.Abs(directory)
+		if err != nil {
+			return fmt.Errorf("resolve backup directory from backup state: %w", err)
+		}
+		s.state.Directories[i] = absolute
+	}
+	return nil
+}
+
+// BackupDirs returns the primary and fallback locations used for backup lookup.
+func (s *Scheduler) BackupDirs() []string {
+	if s.fallbackDir == s.primaryDir {
+		return []string{s.primaryDir}
+	}
+	return []string{s.primaryDir, s.fallbackDir}
+}
+
+// SelectTarget resolves the writable backup location for a manual backup.
+func (s *Scheduler) SelectTarget(ctx context.Context) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.selectTargetLocked(ctx)
+}
+
+// SyncFallback copies fallback archives into the primary when it is available.
+func (s *Scheduler) SyncFallback(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fallbackDir == s.primaryDir || !s.directoryHasBackups(s.fallbackDir) {
+		return nil
+	}
+	fallbackAvailable, _ := s.directoryAvailable(s.fallbackDir)
+	if !fallbackAvailable {
+		return nil
+	}
+	available, err := s.directoryAvailable(s.primaryDir)
+	if err != nil || !available {
+		return nil
+	}
+	didSync, err := s.syncFallbackLocked(ctx)
+	if err != nil {
+		return err
+	}
+	if didSync {
+		s.backupDir = s.primaryDir
+		_, err = s.applyRetentionLocked(ctx)
+	}
+	return err
+}
+
+// DiskCheck retries fallback synchronization when backups are waiting locally.
+func (s *Scheduler) DiskCheck(ctx context.Context) error {
+	return s.SyncFallback(ctx)
+}
+
+func (s *Scheduler) selectTargetLocked(ctx context.Context) (string, error) {
+	primaryAvailable, primaryErr := s.directoryAvailable(s.primaryDir)
+	if primaryAvailable {
+		s.backupDir = s.primaryDir
+		if s.fallbackDir != s.primaryDir && s.directoryHasBackups(s.fallbackDir) {
+			fallbackAvailable, fallbackErr := s.directoryAvailable(s.fallbackDir)
+			if fallbackAvailable {
+				didSync, syncErr := s.syncFallbackLocked(ctx)
+				if syncErr != nil {
+					log.Printf("WARN: backup fallback sync failed; keeping fallback archives for the next attempt: %v", syncErr)
+				} else if didSync {
+					if _, retentionErr := s.applyRetentionLocked(ctx); retentionErr != nil {
+						log.Printf("WARN: backup retention after fallback sync failed: %v", retentionErr)
+					}
+				}
+			} else {
+				log.Printf("WARN: backup fallback sync skipped because fallback directory %q is unavailable: %v", s.fallbackDir, fallbackErr)
+			}
+		}
+		return s.backupDir, nil
+	}
+	fallbackAvailable, fallbackErr := s.directoryAvailable(s.fallbackDir)
+	if fallbackAvailable {
+		s.backupDir = s.fallbackDir
+		log.Printf("WARN: backup.directory_fallback primary=%q fallback=%q", s.primaryDir, s.fallbackDir)
+		return s.backupDir, nil
+	}
+	return "", fmt.Errorf("backup.failed: primary directory %q is unavailable (%v); fallback directory %q is unavailable (%v); running user %s", s.primaryDir, primaryErr, s.fallbackDir, fallbackErr, runningUser())
+}
+
+func runningUser() string {
+	account, err := user.Current()
+	if err != nil || account.Username == "" {
+		return "unknown"
+	}
+	return account.Username
+}
+
+func (s *Scheduler) directoryAvailable(directory string) (bool, error) {
+	if s.stateContainsDirectory(directory) {
+		marker := filepath.Join(directory, "."+s.options.ProjectName+"-backup")
+		info, err := os.Lstat(marker)
+		if err != nil {
+			return false, fmt.Errorf("backup marker %q is unavailable: %w", marker, err)
+		}
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return false, fmt.Errorf("backup marker %q is not a regular file", marker)
+		}
+	}
+	probe := s.options.DirectoryProbe
+	if probe == nil {
+		probe = EnsureBackupDir
+	}
+	result := make(chan error, 1)
+	go func() { result <- probe(directory) }()
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	select {
+	case err := <-result:
+		return err == nil, err
+	case <-timer.C:
+		return false, fmt.Errorf("backup directory probe exceeded 30 seconds")
+	}
+}
+
+func (s *Scheduler) stateContainsDirectory(directory string) bool {
+	for _, stored := range s.state.Directories {
+		if stored == directory {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Scheduler) directoryHasBackups(directory string) bool {
+	if s.stateContainsDirectory(directory) {
+		return true
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() {
+			if _, _, ok := s.classifyBackupName(entry.Name()); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Scheduler) recordSuccessfulBackup(directory string) error {
+	marker := filepath.Join(directory, "."+s.options.ProjectName+"-backup")
+	file, err := os.OpenFile(marker, os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		return fmt.Errorf("write backup marker %q: %w", marker, err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close backup marker %q: %w", marker, err)
+	}
+	s.state.Primary = s.primaryDir
+	if !s.stateContainsDirectory(directory) {
+		s.state.Directories = append(s.state.Directories, directory)
+		sort.Strings(s.state.Directories)
+	}
+	return s.writeState()
+}
+
+func (s *Scheduler) writeState() error {
+	if s.statePath == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.statePath), 0o700); err != nil {
+		return fmt.Errorf("create backup state directory: %w", err)
+	}
+	contents, err := json.Marshal(s.state)
+	if err != nil {
+		return fmt.Errorf("encode backup state: %w", err)
+	}
+	file, err := os.CreateTemp(filepath.Dir(s.statePath), ".countries-backup-state-*" )
+	if err != nil {
+		return fmt.Errorf("stage backup state: %w", err)
+	}
+	temporary := file.Name()
+	defer func() { _ = os.Remove(temporary) }()
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("secure staged backup state: %w", err)
+	}
+	if _, err := file.Write(contents); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("write staged backup state: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("sync staged backup state: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close staged backup state: %w", err)
+	}
+	if err := installBackupReplacement(temporary, s.statePath); err != nil {
+		return fmt.Errorf("install backup state: %w", err)
+	}
+	return nil
+}
+
+func (s *Scheduler) syncFallbackLocked(ctx context.Context) (bool, error) {
+	if s.fallbackDir == s.primaryDir || !s.directoryHasBackups(s.fallbackDir) {
+		return false, nil
+	}
+	fallbackAvailable, fallbackErr := s.directoryAvailable(s.fallbackDir)
+	if !fallbackAvailable {
+		return false, fmt.Errorf("backup fallback directory %q is unavailable: %v", s.fallbackDir, fallbackErr)
+	}
+	entries, err := os.ReadDir(s.fallbackDir)
+	if err != nil {
+		return false, fmt.Errorf("read backup fallback directory: %w", err)
+	}
+	type archiveEntry struct {
+		name string
+		kind string
+	}
+	archives := make([]archiveEntry, 0, len(entries))
+	for _, entry := range entries {
+		if err := contextErr(ctx); err != nil {
+			return false, err
+		}
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		kind, _, ok := s.classifyBackupName(entry.Name())
+		if ok {
+			archives = append(archives, archiveEntry{name: entry.Name(), kind: kind})
+		}
+	}
+	sort.SliceStable(archives, func(i, j int) bool {
+		order := map[string]int{"full": 0, "daily": 1, "hourly": 2}
+		if order[archives[i].kind] == order[archives[j].kind] {
+			return archives[i].name < archives[j].name
+		}
+		return order[archives[i].kind] < order[archives[j].kind]
+	})
+	for _, archive := range archives {
+		if err := contextErr(ctx); err != nil {
+			return false, err
+		}
+		source := filepath.Join(s.fallbackDir, archive.name)
+		destination := filepath.Join(s.primaryDir, archive.name)
+		if err := s.syncBackupFile(source, destination); err != nil {
+			return false, fmt.Errorf("sync backup %q: %w", archive.name, err)
+		}
+	}
+	remaining, err := os.ReadDir(s.fallbackDir)
+	if err != nil {
+		return false, fmt.Errorf("inspect backup fallback after sync: %w", err)
+	}
+	stillHasBackups := false
+	for _, entry := range remaining {
+		if entry.Type().IsRegular() {
+			if _, _, ok := s.classifyBackupName(entry.Name()); ok {
+				stillHasBackups = true
+				break
+			}
+		}
+	}
+	if !stillHasBackups {
+		directories := s.state.Directories[:0]
+		for _, directory := range s.state.Directories {
+			if directory != s.fallbackDir {
+				directories = append(directories, directory)
+			}
+		}
+		s.state.Directories = directories
+	}
+	if err := s.writeState(); err != nil {
+		return false, err
+	}
+	return len(archives) > 0, nil
+}
+
+func (s *Scheduler) syncBackupFile(source, destination string) error {
+	sourceInfo, err := os.Lstat(source)
+	if err != nil {
+		return err
+	}
+	if !sourceInfo.Mode().IsRegular() || sourceInfo.Mode()&os.ModeSymlink != 0 {
+		return errors.New("fallback archive is not a regular file")
+	}
+	sourceHash, err := fileSHA256(source)
+	if err != nil {
+		return fmt.Errorf("hash fallback archive: %w", err)
+	}
+	destinationInfo, err := os.Lstat(destination)
+	if err == nil {
+		if !destinationInfo.Mode().IsRegular() || destinationInfo.Mode()&os.ModeSymlink != 0 {
+			return errors.New("primary archive destination is not a regular file")
+		}
+		if !sourceInfo.ModTime().After(destinationInfo.ModTime()) {
+			if err := os.Remove(source); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("remove older fallback archive: %w", err)
+			}
+			return nil
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	staged, err := os.CreateTemp(filepath.Dir(destination), "."+s.options.ProjectName+"-backup-partial-*")
+	if err != nil {
+		return fmt.Errorf("create primary temporary archive: %w", err)
+	}
+	stagedPath := staged.Name()
+	defer func() { _ = os.Remove(stagedPath) }()
+	if err := staged.Chmod(0o600); err != nil {
+		_ = staged.Close()
+		return err
+	}
+	input, err := os.Open(source)
+	if err != nil {
+		_ = staged.Close()
+		return err
+	}
+	hasher := sha256.New()
+	_, copyErr := io.Copy(io.MultiWriter(staged, hasher), input)
+	closeInputErr := input.Close()
+	if copyErr != nil {
+		_ = staged.Close()
+		return fmt.Errorf("copy fallback archive: %w", copyErr)
+	}
+	if closeInputErr != nil {
+		_ = staged.Close()
+		return fmt.Errorf("close fallback archive: %w", closeInputErr)
+	}
+	if err := staged.Sync(); err != nil {
+		_ = staged.Close()
+		return fmt.Errorf("sync primary temporary archive: %w", err)
+	}
+	if err := staged.Close(); err != nil {
+		return fmt.Errorf("close primary temporary archive: %w", err)
+	}
+	if hex.EncodeToString(hasher.Sum(nil)) != sourceHash {
+		return errors.New("fallback archive checksum changed during copy")
+	}
+	if err := installBackupReplacement(stagedPath, destination); err != nil {
+		return err
+	}
+	if err := os.Remove(source); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove synced fallback archive: %w", err)
+	}
+	return nil
+}
+
+func fileSHA256(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	hasher := sha256.New()
+	_, copyErr := io.Copy(hasher, file)
+	closeErr := file.Close()
+	if copyErr != nil {
+		return "", copyErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+func installBackupReplacement(stagedPath, destination string) error {
+	if _, err := os.Lstat(destination); errors.Is(err, fs.ErrNotExist) {
+		if err := os.Rename(stagedPath, destination); err != nil {
+			return fmt.Errorf("install synced backup: %w", err)
+		}
+		return nil
+	} else if err != nil {
+		return err
+	}
+	old, err := os.CreateTemp(filepath.Dir(destination), ".countries-backup-replaced-*")
+	if err != nil {
+		return fmt.Errorf("reserve old backup name: %w", err)
+	}
+	oldPath := old.Name()
+	if err := old.Close(); err != nil {
+		_ = os.Remove(oldPath)
+		return err
+	}
+	if err := os.Remove(oldPath); err != nil {
+		return err
+	}
+	if err := os.Rename(stagedPath, destination); err == nil {
+		_ = os.Remove(oldPath)
+		return nil
+	}
+	if err := os.Rename(destination, oldPath); err != nil {
+		return fmt.Errorf("stage previous backup: %w", err)
+	}
+	if err := os.Rename(stagedPath, destination); err != nil {
+		rollbackErr := os.Rename(oldPath, destination)
+		if rollbackErr != nil {
+			return fmt.Errorf("install synced backup: %v; restore previous backup: %w", err, rollbackErr)
+		}
+		return fmt.Errorf("install synced backup: %w", err)
+	}
+	if err := os.Remove(oldPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove replaced backup: %w", err)
+	}
+	return nil
 }
 
 // RunDaily creates the cumulative incremental against the latest full before
 // creating the new full, both from the same snapshot instant.
 func (s *Scheduler) RunDaily(ctx context.Context) (ScheduleResult, error) {
-	if err := EnsureBackupDir(s.backupDir); err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.selectTargetLocked(ctx); err != nil {
 		return ScheduleResult{}, err
 	}
 	if err := sweepBackupTemporaryFiles(s.backupDir); err != nil {
@@ -140,7 +651,7 @@ func (s *Scheduler) RunDaily(ctx context.Context) (ScheduleResult, error) {
 			log.Printf("INFO: backup encryption password changed; skipping daily incremental")
 			forceTimestampedFull = true
 		} else {
-			verified, verifyErr := Verify(ctx, candidatePath, s.options.Backup.Password, s.options.Backup.Limits)
+			verified, verifyErr := VerifyWithCacheDir(ctx, candidatePath, s.options.Backup.Password, s.options.Backup.Limits, s.options.Backup.CacheDir)
 			if verifyErr != nil {
 				log.Printf("WARN: latest backup base failed verification; skipping daily incremental: %v", verifyErr)
 				forceTimestampedFull = true
@@ -160,7 +671,7 @@ func (s *Scheduler) RunDaily(ctx context.Context) (ScheduleResult, error) {
 		fullPath = s.timestampedFullPath(snapshotAt)
 	}
 	if _, err := os.Lstat(fullPath); err == nil && !forceTimestampedFull {
-		if existing, verifyErr := Verify(ctx, fullPath, s.options.Backup.Password, s.options.Backup.Limits); verifyErr == nil && existing.Manifest.Type == "full" {
+		if existing, verifyErr := VerifyWithCacheDir(ctx, fullPath, s.options.Backup.Password, s.options.Backup.Limits, s.options.Backup.CacheDir); verifyErr == nil && existing.Manifest.Type == "full" {
 			return ScheduleResult{Skipped: true, SkipReason: "daily full backup already exists for this date"}, nil
 		}
 		fullPath = s.timestampedFullPath(snapshotAt)
@@ -180,19 +691,27 @@ func (s *Scheduler) RunDaily(ctx context.Context) (ScheduleResult, error) {
 	if latest != nil {
 		incrementalPath := s.archivePath("daily")
 		backupOptions := s.options.Backup
+		backupOptions.BackupDir = s.backupDir
 		backupOptions.Type = "incremental"
 		backupOptions.SnapshotAt = snapshotAt
 		backupOptions.BaseBackup = filepath.Base(latest.Path)
 		backupOptions.BaseArchivePath = latest.Path
-		backupOptions.BaseSHA256 = latest.SHA256
+		backupOptions.BaseSHA256 = latest.Manifest.SHA256
 		backupOptions.Snapshot = snapshot
 		incremental, err := s.options.Create(ctx, incrementalPath, backupOptions)
 		if err != nil {
 			return result, fmt.Errorf("create daily incremental: %w", err)
 		}
+		if err := removeAlternateIncremental(incrementalPath); err != nil {
+			return result, fmt.Errorf("replace old daily incremental: %w", err)
+		}
+		if err := s.recordSuccessfulBackup(s.backupDir); err != nil {
+			return result, fmt.Errorf("record daily incremental backup location: %w", err)
+		}
 		result.Incremental = &incremental
 	}
 	backupOptions := s.options.Backup
+	backupOptions.BackupDir = s.backupDir
 	backupOptions.Type = "full"
 	backupOptions.SnapshotAt = snapshotAt
 	backupOptions.BaseBackup = ""
@@ -204,8 +723,11 @@ func (s *Scheduler) RunDaily(ctx context.Context) (ScheduleResult, error) {
 	if err != nil {
 		return result, fmt.Errorf("create daily full backup: %w", err)
 	}
+	if err := s.recordSuccessfulBackup(s.backupDir); err != nil {
+		return result, fmt.Errorf("record daily full backup location: %w", err)
+	}
 	result.Full = &full
-	deleted, err := s.ApplyRetention(ctx)
+	deleted, err := s.applyRetentionLocked(ctx)
 	if err != nil {
 		return result, fmt.Errorf("apply backup retention: %w", err)
 	}
@@ -284,7 +806,9 @@ func sweepBackupTemporaryFiles(directory string) error {
 
 // RunHourly creates a cumulative incremental against the newest full archive.
 func (s *Scheduler) RunHourly(ctx context.Context) (ScheduleResult, error) {
-	if err := EnsureBackupDir(s.backupDir); err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.selectTargetLocked(ctx); err != nil {
 		return ScheduleResult{}, err
 	}
 	if err := sweepBackupTemporaryFiles(s.backupDir); err != nil {
@@ -303,25 +827,54 @@ func (s *Scheduler) RunHourly(ctx context.Context) (ScheduleResult, error) {
 		return ScheduleResult{Skipped: true, SkipReason: reason}, nil
 	}
 	backupOptions := s.options.Backup
+	backupOptions.BackupDir = s.backupDir
 	backupOptions.Type = "incremental"
 	backupOptions.SnapshotAt = s.options.Now().UTC()
 	backupOptions.BaseBackup = filepath.Base(latest.Path)
 	backupOptions.BaseArchivePath = latest.Path
-	backupOptions.BaseSHA256 = latest.SHA256
+	backupOptions.BaseSHA256 = latest.Manifest.SHA256
 	result, err := s.options.Create(ctx, s.archivePath("hourly"), backupOptions)
 	if err != nil {
 		return ScheduleResult{}, fmt.Errorf("create hourly incremental: %w", err)
 	}
-	deleted, err := s.ApplyRetention(ctx)
+	if err := removeAlternateIncremental(s.archivePath("hourly")); err != nil {
+		return ScheduleResult{Incremental: &result}, fmt.Errorf("replace old hourly incremental: %w", err)
+	}
+	if err := s.recordSuccessfulBackup(s.backupDir); err != nil {
+		return ScheduleResult{Incremental: &result}, fmt.Errorf("record hourly incremental backup location: %w", err)
+	}
+	deleted, err := s.applyRetentionLocked(ctx)
 	if err != nil {
 		return ScheduleResult{Incremental: &result}, fmt.Errorf("apply backup retention: %w", err)
 	}
 	return ScheduleResult{Incremental: &result, Deleted: deleted}, nil
 }
 
+func removeAlternateIncremental(path string) error {
+	var alternate string
+	switch {
+	case strings.HasSuffix(path, ".tar.gz.enc"):
+		alternate = strings.TrimSuffix(path, ".enc")
+	case strings.HasSuffix(path, ".tar.gz"):
+		alternate = path + ".enc"
+	default:
+		return fmt.Errorf("incremental archive has an unsupported extension: %s", filepath.Base(path))
+	}
+	if err := os.Remove(alternate); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // ApplyRetention prunes only recognized project backup paths and returns the
 // deleted paths. Daily/hourly incrementals are kept, along with their full bases.
 func (s *Scheduler) ApplyRetention(ctx context.Context) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.applyRetentionLocked(ctx)
+}
+
+func (s *Scheduler) applyRetentionLocked(ctx context.Context) ([]string, error) {
 	entries, err := os.ReadDir(s.backupDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -383,7 +936,7 @@ func (s *Scheduler) ApplyRetention(ctx context.Context) ([]string, error) {
 		if item.kind != "daily" && item.kind != "hourly" {
 			continue
 		}
-		baseName, isIncremental, err := incrementalBaseReference(ctx, item.path, s.options.Backup.Limits)
+		baseName, isIncremental, err := incrementalBaseReference(ctx, item.path, s.options.Backup.Limits, s.options.Backup.CacheDir)
 		if err != nil {
 			return nil, fmt.Errorf("inspect retained incremental %s: %w", item.name, err)
 		}
@@ -441,6 +994,7 @@ func (s *Scheduler) ApplyRetention(ctx context.Context) ([]string, error) {
 				}
 			}
 			if !progress {
+				log.Printf("WARN: backup.cap_exceeded_protected_restore_set total=%d cap=%d", total, capBytes)
 				break
 			}
 		}
@@ -461,7 +1015,7 @@ func (s *Scheduler) latestFull(ctx context.Context) (*Result, error) {
 	if err != nil || path == "" {
 		return nil, err
 	}
-	verified, err := Verify(ctx, path, s.options.Backup.Password, s.options.Backup.Limits)
+	verified, err := VerifyWithCacheDir(ctx, path, s.options.Backup.Password, s.options.Backup.Limits, s.options.Backup.CacheDir)
 	if err != nil {
 		return nil, err
 	}
@@ -558,6 +1112,57 @@ func NewestFullArchive(ctx context.Context, projectName, backupDir string) (stri
 	return latestPath, nil
 }
 
+// NewestFullArchiveFromDirs selects the newest full archive across all supplied
+// directories. An unavailable directory does not hide a backup in another one.
+func NewestFullArchiveFromDirs(ctx context.Context, projectName string, backupDirs []string) (string, error) {
+	if strings.TrimSpace(projectName) == "" {
+		return "", errors.New("newest full backup requires a project name")
+	}
+	var latestPath string
+	var latestDate, latestModTime time.Time
+	var firstErr error
+	seen := make(map[string]bool, len(backupDirs))
+	for _, backupDir := range backupDirs {
+		if strings.TrimSpace(backupDir) == "" || seen[backupDir] {
+			continue
+		}
+		seen[backupDir] = true
+		path, err := NewestFullArchive(ctx, projectName, backupDir)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if path == "" {
+			continue
+		}
+		stem := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(path), ".enc"), ".tar.gz")
+		parts := backupDatePattern.FindStringSubmatch(strings.TrimPrefix(stem, projectName+"_backup_"))
+		if parts == nil {
+			continue
+		}
+		date, err := time.Parse("2006-01-02", parts[1])
+		if err != nil {
+			continue
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if latestPath == "" || date.After(latestDate) || date.Equal(latestDate) && info.ModTime().After(latestModTime) {
+			latestPath, latestDate, latestModTime = path, date, info.ModTime()
+		}
+	}
+	if latestPath != "" {
+		return latestPath, nil
+	}
+	return "", firstErr
+}
+
 // DefaultTestArchives returns the newest full backup and every present daily or
 // hourly incremental archive, in the order the maintenance command verifies them.
 func DefaultTestArchives(ctx context.Context, projectName, backupDir string) ([]string, error) {
@@ -584,6 +1189,59 @@ func DefaultTestArchives(ctx context.Context, projectName, backupDir string) ([]
 			}
 			if info.Mode().IsRegular() {
 				archives = append(archives, path)
+			}
+		}
+	}
+	return archives, nil
+}
+
+// DefaultTestArchivesFromDirs selects the newest full and all present
+// incrementals from primary and fallback storage locations.
+func DefaultTestArchivesFromDirs(ctx context.Context, projectName string, backupDirs []string) ([]string, error) {
+	full, err := NewestFullArchiveFromDirs(ctx, projectName, backupDirs)
+	if err != nil || full == "" {
+		return nil, err
+	}
+	archives := []string{full}
+	seenDirs := make(map[string]bool, len(backupDirs))
+	for _, directory := range backupDirs {
+		if strings.TrimSpace(directory) == "" || seenDirs[directory] {
+			continue
+		}
+		seenDirs[directory] = true
+	}
+	for _, kind := range []string{"daily", "hourly"} {
+		for _, extension := range []string{".tar.gz", ".tar.gz.enc"} {
+			name := projectName + "-" + kind + extension
+			var selected string
+			var selectedTime time.Time
+			var firstErr error
+			for _, directory := range backupDirs {
+				if strings.TrimSpace(directory) == "" {
+					continue
+				}
+				path := filepath.Join(directory, name)
+				info, err := os.Lstat(path)
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
+				if info.Mode()&os.ModeSymlink != 0 {
+					return nil, fmt.Errorf("%s incremental backup is a symbolic link: %s", kind, path)
+				}
+				if info.Mode().IsRegular() && (selected == "" || info.ModTime().After(selectedTime)) {
+					selected, selectedTime = path, info.ModTime()
+				}
+			}
+			if selected != "" {
+				archives = append(archives, selected)
+			} else if firstErr != nil {
+				return nil, fmt.Errorf("inspect %s incremental backup: %w", kind, firstErr)
 			}
 		}
 	}
@@ -647,10 +1305,6 @@ func (s *Scheduler) classifyBackupName(name string) (string, time.Time, bool) {
 	}
 	prefix := s.options.ProjectName + "_backup_"
 	if !strings.HasPrefix(name, prefix) {
-		incrementalPrefix := s.options.ProjectName + "-"
-		if strings.HasPrefix(name, incrementalPrefix) && (strings.HasSuffix(name, ".tar.gz") || strings.HasSuffix(name, ".tar.gz.enc")) {
-			return "full", time.Time{}, true
-		}
 		return "", time.Time{}, false
 	}
 	stem := strings.TrimPrefix(name, prefix)
@@ -709,15 +1363,15 @@ func markNewestMatching(backups []backupCandidate, keep map[string]bool, count i
 	}
 }
 
-func readManifest(ctx context.Context, path, password string, limits Limits) (Manifest, error) {
-	verified, err := Verify(ctx, path, password, limits)
+func readManifest(ctx context.Context, path, password string, limits Limits, cacheDir string) (Manifest, error) {
+	verified, err := VerifyWithCacheDir(ctx, path, password, limits, cacheDir)
 	if err != nil {
 		return Manifest{}, err
 	}
 	return verified.Manifest, nil
 }
 
-func incrementalBaseReference(ctx context.Context, path string, limits Limits) (string, bool, error) {
+func incrementalBaseReference(ctx context.Context, path string, limits Limits, cacheDir string) (string, bool, error) {
 	header, encrypted, err := readEncryptedBackupHeader(path)
 	if err != nil {
 		return "", false, err
@@ -728,7 +1382,7 @@ func incrementalBaseReference(ctx context.Context, path string, limits Limits) (
 		}
 		return header.baseBackup, true, nil
 	}
-	manifest, err := readManifest(ctx, path, "", limits)
+	manifest, err := readManifest(ctx, path, "", limits, cacheDir)
 	if err != nil {
 		return "", false, err
 	}

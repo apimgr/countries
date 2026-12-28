@@ -337,11 +337,14 @@ func TestCreateTempDirUsesProjectNamespaceAndPrivatePermissions(t *testing.T) {
 		t.Fatalf("CreateTempDir() error = %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	if filepath.Dir(filepath.Dir(dir)) != os.TempDir() {
-		t.Errorf("CreateTempDir() = %q, want a directory nested below the OS temp root and project namespace", dir)
+	if filepath.Base(filepath.Dir(dir)) != "runs" {
+		t.Errorf("CreateTempDir() parent = %q, want runs", filepath.Base(filepath.Dir(dir)))
 	}
-	if filepath.Base(filepath.Dir(dir)) != orgName {
-		t.Errorf("CreateTempDir() parent = %q, want %q", filepath.Base(filepath.Dir(dir)), orgName)
+	if filepath.Base(filepath.Dir(filepath.Dir(dir))) != "countries" {
+		t.Errorf("CreateTempDir() project root = %q, want countries", filepath.Base(filepath.Dir(filepath.Dir(dir))))
+	}
+	if filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(dir)))) != orgName {
+		t.Errorf("CreateTempDir() org root = %q, want %q", filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(dir)))), orgName)
 	}
 	if !strings.HasPrefix(filepath.Base(dir), "countries-") {
 		t.Errorf("CreateTempDir() basename = %q, want countries- prefix", filepath.Base(dir))

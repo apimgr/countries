@@ -79,6 +79,8 @@ sudo countries --service --install
 
 Start and enable the generated service with the machine's service manager. Service installation is a machine operation: do not install it inside Docker, Podman, Kubernetes, or an ordinary development container. Incus/LXC system containers running systemd or OpenRC support native service installation for integration testing.
 
+Generated systemd and OpenRC services set `HOME` to the resolved data directory. The service account owns that directory, and the value remains in the environment after the server drops privileges.
+
 To remove the service and its runtime state, run `sudo countries --service --uninstall` and confirm the prompt. Uninstall stops and disables the service, removes its service-manager files, configuration, data, cache, logs, backups, and PID directory, then removes a service account or group only when the server recorded that it created it. The binary remains installed; remove it separately when desired.
 
 ## First start
