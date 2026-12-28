@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -42,6 +43,23 @@ func TestDatabase2038Compatibility(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
+			parsedDSN, parseErr := url.Parse(dsn)
+			if parseErr == nil {
+				driverDSN, dsnErr := remoteDatabaseDSN(driverName, options)
+				if dsnErr == nil {
+					connector, connectorErr := remoteDatabaseConnectorWithOptions(driverName, driverDSN, options)
+					if connectorErr == nil {
+						connectCtx, connectCancel := context.WithTimeout(context.Background(), 10*time.Second)
+						connection, connectErr := connector.Connect(connectCtx)
+						connectCancel()
+						if connectErr != nil {
+							err = fmt.Errorf("%w; direct connection: %s", err, safeRemoteConnectError(connectErr, parsedDSN))
+						} else if closeErr := connection.Close(); closeErr != nil {
+							err = fmt.Errorf("%w; direct connection close: %s", err, safeRemoteConnectError(closeErr, parsedDSN))
+						}
+					}
+				}
+			}
 			t.Fatalf("open database after waiting for service readiness: %v", err)
 		}
 		time.Sleep(2 * time.Second)
