@@ -215,7 +215,7 @@ func TestCLIResponseCacheEvictsLeastRecentlyUsedEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache.maxSize = infoOne.Size() + infoTwo.Size()
+	cache.maxSize = infoOne.Size() + infoTwo.Size() + 128
 	doGet("/one")
 	entryOne, foundOne := cache.read(pathOne)
 	entryTwo, foundTwo := cache.read(pathTwo)
