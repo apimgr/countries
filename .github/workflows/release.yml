@@ -56,8 +56,10 @@ jobs:
           fetch-depth: 0
 
       - name: Ensure release tag
+        env:
+          CONTEXT_REF: ${{ github.ref }}
         run: |
-          ref="${{ github.ref }}"
+          ref="$CONTEXT_REF"
           if [[ "$ref" != refs/tags/* ]]; then
             echo "::error::release.yml triggered on non-tag ref '$ref'. Releases require a tag push (refs/tags/v...)."
             exit 1

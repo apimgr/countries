@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612271155-git
+##@Version           :  202612281232-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -9,8 +9,8 @@
 # @@Copyright         :  Copyright: (c) 2026 Jason Hempstead, Casjays Developments
 # @@Created           :  Sunday, December 27, 2026 11:28 EST
 # @@File              :  database-integration-test.sh
-# @@Description       :  Run remote database integration tests in isolated containers.
-# @@Changelog         :  Fix the libsql test invocation and derive paths from IDEA.md.
+# @@Description       :  Run database integration and compatibility checks in isolated containers.
+# @@Changelog         :  Add the separate year 2038 database compatibility suite.
 # @@TODO              :  None
 # @@Other             :  Requires Docker and local database images.
 # @@Resource          :  AI.md PART 10 and PART 28
@@ -25,12 +25,14 @@ set -euo pipefail
 
 APPNAME="${0##*/}"
 # shellcheck disable=SC2034
-VERSION="202612271155-git"
+VERSION="202612281232-git"
 # shellcheck disable=SC2034
 RUN_USER="${USER:-unknown}"
 # shellcheck disable=SC2034
 SET_UID="${UID:-$(id -u)}"
-SCRIPT_SRC_DIR="${BASH_SOURCE[0]%/*}"
+SCRIPT_SRC_DIR="$(cd "${BASH_SOURCE[0]%/*}" && pwd)"
+# shellcheck source=tests/common.sh
+source "${SCRIPT_SRC_DIR}/common.sh"
 PROJECT_DIR="$(cd "${SCRIPT_SRC_DIR}/.." && pwd)"
 PROJECT_NAME="$(awk -F ': *' '$1 == "project_name" { print $2; exit }' "${PROJECT_DIR}/IDEA.md")"
 PROJECT_ORG="$(awk -F ': *' '$1 == "project_org" { print $2; exit }' "${PROJECT_DIR}/IDEA.md")"
@@ -53,11 +55,11 @@ ENV_FILE=""
 CREATED_NETWORK=0
 CREATED_DATABASE=0
 
-random_suffix() {
+__random_suffix() {
   od -An -N4 -tx1 /dev/urandom | tr -d ' \n'
 }
 
-cleanup() {
+__cleanup() {
   local result=$?
   trap - EXIT INT TERM
   if ((CREATED_DATABASE)); then
@@ -75,7 +77,7 @@ cleanup() {
   exit "$result"
 }
 
-trap cleanup EXIT
+trap __cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -86,16 +88,37 @@ fi
 if (($# == 1)); then
   case "$1" in
     libsql | postgres | mysql | mariadb | sqlserver) DATABASES=("$1") ;;
+    sqlite)
+      if __is_true "${COUNTRIES_DATABASE_COMPATIBILITY:-}"; then
+        DATABASES=(sqlite)
+      else
+        printf '%s\n' 'SQLite is available only in the database compatibility suite.' >&2
+        exit 2
+      fi
+      ;;
     *)
       printf 'Unsupported remote database integration driver: %s\n' "$1" >&2
-      printf 'Usage: %s [libsql|postgres|mysql|mariadb|sqlserver]\n' "${APPNAME}" >&2
+      printf 'Usage: %s [sqlite|libsql|postgres|mysql|mariadb|sqlserver]\n' "${APPNAME}" >&2
       exit 2
       ;;
   esac
 fi
 
+if __is_true "${COUNTRIES_DATABASE_COMPATIBILITY:-}"; then
+  if (($# == 0)); then
+    DATABASES=(sqlite libsql postgres mysql mariadb sqlserver)
+  fi
+  TEST_TAGS="database_integration database_compatibility"
+  TEST_PATTERN='^TestDatabase2038Compatibility$'
+  SUITE_NAME='database compatibility'
+else
+  TEST_TAGS=database_integration
+  TEST_PATTERN='^TestRemoteDatabaseIntegration$'
+  SUITE_NAME='remote database integration'
+fi
+
 if ! command -v docker >/dev/null 2>&1; then
-  printf '%s\n' 'Docker is required for remote database integration tests.' >&2
+  printf '%s\n' 'Docker is required for database checks.' >&2
   exit 1
 fi
 docker info >/dev/null 2>&1 || {
@@ -126,6 +149,25 @@ chmod 700 -- "$RUN_DIR"
 umask 077
 
 for database in "${DATABASES[@]}"; do
+  if [[ "$database" == sqlite ]]; then
+    ENV_FILE="$RUN_DIR/remote-db-sqlite.env"
+    printf 'COUNTRIES_REMOTE_DB_DRIVER=sqlite\nCOUNTRIES_REMOTE_DB_DSN=sqlite\n' >"$ENV_FILE"
+    chmod 600 -- "$ENV_FILE"
+    TEST_CONTAINER="${PROJECT_NAME}-dbtest-sqlite-$(__random_suffix)"
+    printf '%s\n' 'Running database compatibility checks for sqlite.'
+    if ! timeout -k 30s 1800s docker run --rm --no-healthcheck --name "$TEST_CONTAINER" --memory=4g --cpus=2 --cpu-shares=256 --env-file "$ENV_FILE" \
+      --volume "$PWD:/app:ro" \
+      --volume "$GO_MOD_CACHE:/usr/local/share/go/pkg/mod" \
+      --volume "$GO_BUILD_CACHE:/usr/local/share/go/cache" \
+      --workdir /app \
+      --env CGO_ENABLED=0 --env GOFLAGS=-buildvcs=false --env GOPROXY=off \
+      "$TOOLCHAIN_IMAGE" sh -c 'go test -mod=readonly -p 1 -tags "$1" -run "$2" -count=1 ./src/database' _ "$TEST_TAGS" "$TEST_PATTERN"; then
+      exit 1
+    fi
+    rm -- "$ENV_FILE"
+    ENV_FILE=""
+    continue
+  fi
   if [[ "$database" == libsql ]]; then
     if [[ -z "${COUNTRIES_LIBSQL_TEST_URL:-}" || -z "${COUNTRIES_LIBSQL_TEST_TOKEN:-}" ]]; then
       printf '%s\n' 'The libsql integration requires COUNTRIES_LIBSQL_TEST_URL and COUNTRIES_LIBSQL_TEST_TOKEN.' >&2
@@ -141,15 +183,15 @@ for database in "${DATABASES[@]}"; do
     printf 'COUNTRIES_REMOTE_DB_DRIVER=libsql\nCOUNTRIES_REMOTE_DB_DSN=%s\nCOUNTRIES_REMOTE_DB_TOKEN=%s\nCOUNTRIES_REMOTE_DB_CACHE_KEY=%s\n' \
       "$COUNTRIES_LIBSQL_TEST_URL" "$COUNTRIES_LIBSQL_TEST_TOKEN" "$CACHE_KEY" >>"$ENV_FILE"
     chmod 600 -- "$ENV_FILE"
-    TEST_CONTAINER="${PROJECT_NAME}-dbtest-libsql-$(random_suffix)"
-    printf '%s\n' 'Running remote database integration checks for libsql.'
+    TEST_CONTAINER="${PROJECT_NAME}-dbtest-libsql-$(__random_suffix)"
+    printf 'Running %s checks for libsql.\n' "$SUITE_NAME"
     if ! timeout -k 30s 1800s docker run --rm --no-healthcheck --name "$TEST_CONTAINER" --memory=4g --cpus=2 --cpu-shares=256 --env-file "$ENV_FILE" \
       --volume "$PWD:/app:ro" \
       --volume "$GO_MOD_CACHE:/usr/local/share/go/pkg/mod" \
       --volume "$GO_BUILD_CACHE:/usr/local/share/go/cache" \
       --workdir /app \
       --env CGO_ENABLED=0 --env GOFLAGS=-buildvcs=false --env GOPROXY=off \
-      "$TOOLCHAIN_IMAGE" sh -c 'go test -mod=readonly -p 1 -tags database_integration -run "^TestRemoteDatabaseIntegration$" -count=1 ./src/database'; then
+      "$TOOLCHAIN_IMAGE" sh -c 'go test -mod=readonly -p 1 -tags "$1" -run "$2" -count=1 ./src/database' _ "$TEST_TAGS" "$TEST_PATTERN"; then
       exit 1
     fi
     rm -- "$ENV_FILE"
@@ -157,7 +199,7 @@ for database in "${DATABASES[@]}"; do
     continue
   fi
   ENV_FILE="$RUN_DIR/remote-db-${database}.env"
-  suffix="$(random_suffix)"
+  suffix="$(__random_suffix)"
   NETWORK_NAME="${PROJECT_NAME}-dbnet-${suffix}"
   DATABASE_CONTAINER="${PROJECT_NAME}-db-${database}-${suffix}"
   TEST_CONTAINER="${PROJECT_NAME}-dbtest-${suffix}"
@@ -250,14 +292,14 @@ for database in "${DATABASES[@]}"; do
     exit 1
   fi
 
-  printf 'Running remote database integration checks for %s.\n' "$database"
+  printf 'Running %s checks for %s.\n' "$SUITE_NAME" "$database"
   if ! timeout -k 30s 1800s docker run --rm --no-healthcheck --name "$TEST_CONTAINER" --network "$NETWORK_NAME" --memory=4g --cpus=2 --cpu-shares=256 --env-file "$ENV_FILE" \
     --volume "$PWD:/app:ro" \
     --volume "$GO_MOD_CACHE:/usr/local/share/go/pkg/mod" \
     --volume "$GO_BUILD_CACHE:/usr/local/share/go/cache" \
     --workdir /app \
     --env CGO_ENABLED=0 --env GOFLAGS=-buildvcs=false --env GOPROXY=off \
-    "$TOOLCHAIN_IMAGE" sh -c 'go test -mod=readonly -p 1 -tags database_integration -run "^TestRemoteDatabaseIntegration$" -count=1 ./src/database'; then
+    "$TOOLCHAIN_IMAGE" sh -c 'go test -mod=readonly -p 1 -tags "$1" -run "$2" -count=1 ./src/database' _ "$TEST_TAGS" "$TEST_PATTERN"; then
     docker logs "$DATABASE_CONTAINER" >&2
     exit 1
   fi
@@ -269,4 +311,4 @@ for database in "${DATABASES[@]}"; do
   ENV_FILE=""
 done
 
-printf 'Remote database integration checks passed for %s.\n' "${DATABASES[*]}"
+printf '%s checks passed for %s.\n' "$SUITE_NAME" "${DATABASES[*]}"

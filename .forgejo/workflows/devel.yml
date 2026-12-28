@@ -193,11 +193,15 @@ jobs:
           sha512sum "${FILES[@]}" > sha512.txt
 
       - name: Delete previous devel release
+        env:
+          CONTEXT_SERVER_URL: ${{ github.server_url }}
+          CONTEXT_REPOSITORY: ${{ github.repository }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
         run: |
           # Use Gitea API to delete previous devel release
           curl -q -LSsf -X DELETE \
-            -H "Authorization: token ${{ secrets.FORGEJO_TOKEN }}" \
-            "${{ github.server_url }}/api/v1/repos/${{ github.repository }}/releases/tags/devel" || true
+            -H "Authorization: token $FORGEJO_TOKEN" \
+            "$CONTEXT_SERVER_URL/api/v1/repos/$CONTEXT_REPOSITORY/releases/tags/devel" || true
           git push origin :refs/tags/devel 2>/dev/null || true
 
       - name: Create Release

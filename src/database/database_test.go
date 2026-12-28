@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,47 @@ import (
 
 	"github.com/apimgr/countries/src/testutil"
 )
+
+func TestUnixTimestamp2038RoundTrips(t *testing.T) {
+	tests := []struct {
+		epoch int64
+		utc   string
+	}{
+		{2147483647, "2038-01-19T03:14:07Z"},
+		{2147483648, "2038-01-19T03:14:08Z"},
+		{2208988800, "2040-01-01T00:00:00Z"},
+		{253402300799, "9999-12-31T23:59:59Z"},
+	}
+	for _, test := range tests {
+		t.Run(test.utc, func(t *testing.T) {
+			converted := time.Unix(test.epoch, 0).UTC()
+			if converted.Format(time.RFC3339) != test.utc || converted.Unix() != test.epoch {
+				t.Fatalf("time conversion = %s (%d), want %s (%d)", converted.Format(time.RFC3339), converted.Unix(), test.utc, test.epoch)
+			}
+			parsed, ok := parseReplicaTimestamp(test.utc)
+			if !ok || !parsed.Equal(converted) || parsed.Unix() != test.epoch {
+				t.Fatalf("timestamp parse = %s (%d), want %s (%d); parsed=%t", parsed.Format(time.RFC3339), parsed.Unix(), test.utc, test.epoch, ok)
+			}
+			payload, err := json.Marshal(struct {
+				Epoch int64     `json:"epoch"`
+				Time  time.Time `json:"time"`
+			}{test.epoch, converted})
+			if err != nil {
+				t.Fatalf("serialize timestamp: %v", err)
+			}
+			var decoded struct {
+				Epoch int64     `json:"epoch"`
+				Time  time.Time `json:"time"`
+			}
+			if err := json.Unmarshal(payload, &decoded); err != nil {
+				t.Fatalf("parse serialized timestamp: %v", err)
+			}
+			if decoded.Epoch != test.epoch || !decoded.Time.Equal(converted) || decoded.Time.Unix() != test.epoch {
+				t.Fatalf("JSON round trip = (%d, %s), want (%d, %s)", decoded.Epoch, decoded.Time.Format(time.RFC3339), test.epoch, test.utc)
+			}
+		})
+	}
+}
 
 func TestOpenCreatesSecureSchema(t *testing.T) {
 	dbPath := filepath.Join(testutil.TempDir(t), "db", "server.db")

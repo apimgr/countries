@@ -148,7 +148,7 @@ func assertAPIExplorerNoJavaScriptFallbacks(t *testing.T, server *Server) {
 		path    string
 		markers []string
 	}{
-		{path: "/server/docs/graphql", markers: []string{"interactive GraphQL explorer requires JavaScript", `action="/api/v1/server/graphql"`, `name="query"`}},
+		{path: "/server/docs/graphql", markers: []string{"interactive GraphQL explorer requires JavaScript", `action="/api/v1/server/graphql?lang=en"`, `name="query"`}},
 		{path: "/server/docs/swagger", markers: []string{"interactive API explorer requires JavaScript", "/api/v1/server/swagger"}},
 	} {
 		request := httptest.NewRequest(http.MethodGet, test.path, nil)

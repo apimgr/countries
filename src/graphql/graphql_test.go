@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/apimgr/countries/src/common/api"
+	"github.com/apimgr/countries/src/common/i18n"
 	"github.com/apimgr/countries/src/countries"
 	"github.com/apimgr/countries/src/swagger"
 	"github.com/go-chi/chi/v5"
@@ -710,6 +711,24 @@ func TestGraphQLRequestLimit(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"error": "CONTENT_TOO_LARGE"`) {
 		t.Fatalf("oversized request status = %d, body=%s; want 413 CONTENT_TOO_LARGE", response.Code, response.Body.String())
+	}
+}
+
+func TestGraphQLIntrospectionUsesLocalizedSchemaDescriptions(t *testing.T) {
+	handler := testHandler(t)
+	for _, lang := range i18n.Languages() {
+		request := httptest.NewRequest(http.MethodPost, "/api/graphql", strings.NewReader(`{"query":"{ __type(name: \"Query\") { description fields { name description } } }"}`))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		handler.ServeHTTPForLanguage(response, request, lang)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s introspection status = %d, body = %s", lang, response.Code, response.Body.String())
+		}
+		wantType := i18n.TranslateFormat(lang, "graphql.type_description", map[string]string{"type": "Query"})
+		wantField := i18n.TranslateFormat(lang, "graphql.field_description", map[string]string{"field": "countries", "type": "Query"})
+		if !strings.Contains(response.Body.String(), wantType) || !strings.Contains(response.Body.String(), wantField) {
+			t.Fatalf("%s introspection omitted localized type or field descriptions: %s", lang, response.Body.String())
+		}
 	}
 }
 

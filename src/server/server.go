@@ -2076,7 +2076,8 @@ func (s *Server) handleOpenAPIPage(w http.ResponseWriter, r *http.Request) {
 
 	data := s.pageContext(w, r, "/server/docs/swagger")
 	if frontendResponseFormat(r) == "html" && isTextBrowser(r) {
-		spec, err := swagger.ServedSpec(s.version, s.reportOrigin(r), s.router)
+		lang := s.languageForRequest(w, r)
+		spec, err := swagger.ServedSpecForLanguage(s.version, s.reportOrigin(r), s.router, nil, lang)
 		if err != nil {
 			renderFallbackError(w, r, http.StatusInternalServerError)
 			return

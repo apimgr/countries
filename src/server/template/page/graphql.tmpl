@@ -22,15 +22,15 @@
   <section class="section-card" aria-labelledby="graphql-query-heading">
     <h2 id="graphql-query-heading">{{t .Lang "graphql.query"}}</h2>
     {{if .TextBrowser}}
-    <p class="alert alert-info">{{t .Lang "graphql.noscript_form"}} <a href="{{.APIBasePath}}/server/graphql?query=%7B%20countries%20%7B%20name%20%7B%20common%20%7D%20cca2%20%7D%20%7D">{{t .Lang "graphql.endpoint"}}</a></p>
-    <form id="graphql-form" method="get" action="{{.APIBasePath}}/server/graphql">
+    <p class="alert alert-info">{{t .Lang "graphql.noscript_form"}} <a href="{{.APIBasePath}}/server/graphql?query=%7B%20countries%20%7B%20name%20%7B%20common%20%7D%20cca2%20%7D%20%7D&amp;lang={{.Lang}}">{{t .Lang "graphql.endpoint"}}</a></p>
+    <form id="graphql-form" method="get" action="{{.APIBasePath}}/server/graphql?lang={{.Lang}}">
       <div class="form-group"><label class="form-group-label" for="graphql-query">{{t .Lang "graphql.query"}}</label>
         <textarea class="input graphql-query" id="graphql-query" name="query" rows="12" required>{{.GraphQLQuery}}</textarea>
       </div>
       <div class="form-actions"><button class="btn btn-primary" type="submit">{{t .Lang "graphql.run"}}</button></div>
     </form>
     {{else}}
-    <div id="graphiql" data-endpoint="{{.APIBasePath}}/server/graphql" data-editor-label="{{t .Lang "graphql.query"}}" data-default-query="{{.GraphQLQuery}}"></div>
+    <div id="graphiql" data-endpoint="{{.APIBasePath}}/server/graphql?lang={{.Lang}}" data-editor-label="{{t .Lang "graphql.query"}}" data-default-query="{{.GraphQLQuery}}"></div>
     <h3 id="graphql-response-heading">{{t .Lang "graphql.response"}}</h3>
     <pre class="graphql-result" id="graphql-result" role="status" aria-live="polite">{{t .Lang "graphql.initial"}}</pre>
     {{end}}
@@ -39,8 +39,8 @@
   <noscript>
     <section class="section-card" aria-labelledby="graphql-no-script-heading">
       <h2 id="graphql-no-script-heading">{{t .Lang "graphql.query"}}</h2>
-      <p class="alert alert-info">{{t .Lang "graphql.noscript_notice"}} <a href="{{.APIBasePath}}/server/graphql">{{t .Lang "graphql.endpoint"}}</a></p>
-      <form id="graphql-form" method="get" action="{{.APIBasePath}}/server/graphql">
+      <p class="alert alert-info">{{t .Lang "graphql.noscript_notice"}} <a href="{{.APIBasePath}}/server/graphql?lang={{.Lang}}">{{t .Lang "graphql.endpoint"}}</a></p>
+      <form id="graphql-form" method="get" action="{{.APIBasePath}}/server/graphql?lang={{.Lang}}">
         <div class="form-group"><label class="form-group-label" for="graphql-query">{{t .Lang "graphql.query"}}</label>
           <textarea class="input graphql-query" id="graphql-query" name="query" rows="12" required>{{.GraphQLQuery}}</textarea>
         </div>

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/apimgr/countries/src/common/i18n"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -86,6 +87,48 @@ func TestSupersetSpecOmitsInternalRoutesAndListsAuthenticatedRoutes(t *testing.T
 		security, ok := operation["security"].([]interface{})
 		if !ok || len(security) == 0 {
 			t.Errorf("authenticated route %s %s has no bearer security requirement", method, path)
+		}
+	}
+}
+
+func TestOpenAPIDescriptionsAreLocalizedForEveryLanguage(t *testing.T) {
+	specification, err := SupersetSpec("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lang := range i18n.Languages() {
+		localized := LocalizeSpec(specification, lang)
+		assertLocalizedDescriptions(t, lang, specification, localized)
+	}
+}
+
+func assertLocalizedDescriptions(t *testing.T, lang string, source, localized interface{}) {
+	t.Helper()
+	switch original := source.(type) {
+	case map[string]interface{}:
+		translated, ok := localized.(map[string]interface{})
+		if !ok {
+			t.Fatalf("localized OpenAPI object has type %T, want map", localized)
+		}
+		for key, value := range original {
+			localizedValue := translated[key]
+			if key == "summary" || key == "description" || key == "x-description" {
+				message, sourceIsString := value.(string)
+				result, resultIsString := localizedValue.(string)
+				if sourceIsString && resultIsString && lang != "en" && (result == message || strings.HasPrefix(result, "swagger.message.")) {
+					t.Errorf("%s OpenAPI %s was not translated: %q", lang, key, message)
+				}
+				continue
+			}
+			assertLocalizedDescriptions(t, lang, value, localizedValue)
+		}
+	case []interface{}:
+		translated, ok := localized.([]interface{})
+		if !ok || len(original) != len(translated) {
+			t.Fatalf("localized OpenAPI array has type %T and length %d; want length %d", localized, len(translated), len(original))
+		}
+		for index, value := range original {
+			assertLocalizedDescriptions(t, lang, value, translated[index])
 		}
 	}
 }

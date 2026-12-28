@@ -18,13 +18,13 @@
   </header>
   <section class="section-card" aria-labelledby="openapi-specification-heading">
     <h2 id="openapi-specification-heading">{{t .Lang "openapi.specification"}}</h2>
-    <p><a class="btn btn-secondary" href="{{.APIBasePath}}/server/swagger">{{t .Lang "openapi.specification_json"}}</a></p>
+    <p><a class="btn btn-secondary" href="{{.APIBasePath}}/server/swagger?lang={{.Lang}}">{{t .Lang "openapi.specification_json"}}</a></p>
     {{if .TextBrowser}}
     <ul>
       {{range .OpenAPIOperations}}<li><strong>{{.Method}}</strong> <code>{{.Path}}</code> — {{.Summary}}</li>{{end}}
     </ul>
     {{else}}
-    <div id="swagger-ui" data-spec-url="{{.APIBasePath}}/server/swagger"></div>
+    <div id="swagger-ui" data-spec-url="{{.APIBasePath}}/server/swagger?lang={{.Lang}}"></div>
     {{end}}
   </section>
   {{if not .TextBrowser}}
@@ -32,7 +32,7 @@
     <section class="section-card" aria-labelledby="openapi-no-script-heading">
       <h2 id="openapi-no-script-heading">{{t .Lang "openapi.specification"}}</h2>
       <p class="alert alert-info">{{t .Lang "openapi.noscript_notice"}}</p>
-      <p><a class="btn btn-secondary" href="{{.APIBasePath}}/server/swagger">{{t .Lang "openapi.specification_json"}}</a></p>
+      <p><a class="btn btn-secondary" href="{{.APIBasePath}}/server/swagger?lang={{.Lang}}">{{t .Lang "openapi.specification_json"}}</a></p>
     </section>
   </noscript>
   {{end}}

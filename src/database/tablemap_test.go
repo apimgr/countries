@@ -49,6 +49,10 @@ func TestRewriteRemoteSchemaAndUpsertDialects(t *testing.T) {
 			t.Errorf("MySQL schema rewrite %q is missing %q", mysqlSchema, fragment)
 		}
 	}
+	mysqlTimestampSchema := rewriteSQLForDialect("CREATE TABLE server_state (updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, created_at TIMESTAMP)", "mysql")
+	if strings.Contains(strings.ToUpper(mysqlTimestampSchema), " TIMESTAMP") || !strings.Contains(mysqlTimestampSchema, "updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP") || !strings.Contains(mysqlTimestampSchema, "created_at DATETIME") {
+		t.Errorf("MySQL datetime schema rewrite = %q", mysqlTimestampSchema)
+	}
 	if got := rewriteSQLForDialect("CREATE TABLE server_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)", "mysql"); !strings.Contains(got, "`key` VARCHAR(191) PRIMARY KEY") {
 		t.Errorf("MySQL reserved key column rewrite = %q", got)
 	}

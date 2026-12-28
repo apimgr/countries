@@ -353,6 +353,15 @@ func ServedSpecWithMountCondition(version, origin string, router chi.Routes, con
 	return ServedSpecFromSnapshotWithMountCondition(contents, version, origin, router, conditionEnabled)
 }
 
+// ServedSpecForLanguage returns the mounted OpenAPI document in the requested language.
+func ServedSpecForLanguage(version, origin string, router chi.Routes, conditionEnabled func(string) bool, lang string) (map[string]interface{}, error) {
+	specification, err := ServedSpecWithMountCondition(version, origin, router, conditionEnabled)
+	if err != nil {
+		return nil, err
+	}
+	return LocalizeSpec(specification, lang), nil
+}
+
 // ServedSpecFromSnapshot filters one OpenAPI superset snapshot for a request.
 func ServedSpecFromSnapshot(contents []byte, version, origin string, router chi.Routes) (map[string]interface{}, error) {
 	return ServedSpecFromSnapshotWithMountCondition(contents, version, origin, router, nil)

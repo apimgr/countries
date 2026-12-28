@@ -44,10 +44,12 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Set registry from server URL
+        env:
+          CONTEXT_SERVER_URL: ${{ github.server_url }}
         run: |
           # Extract registry from Gitea server URL (works with self-hosted)
           # Example: https://git.example.com -> git.example.com
-          SERVER_URL="${{ github.server_url }}"
+          SERVER_URL="$CONTEXT_SERVER_URL"
           REGISTRY="${SERVER_URL#https://}"
           REGISTRY="${REGISTRY#http://}"
           echo "REGISTRY=${REGISTRY}" >> "$GITHUB_ENV"
@@ -175,8 +177,10 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       - name: Set registry from server URL
+        env:
+          CONTEXT_SERVER_URL: ${{ github.server_url }}
         run: |
-          SERVER_URL="${{ github.server_url }}"
+          SERVER_URL="$CONTEXT_SERVER_URL"
           REGISTRY="${SERVER_URL#https://}"
           REGISTRY="${REGISTRY#http://}"
           echo "REGISTRY=${REGISTRY}" >> "$GITHUB_ENV"

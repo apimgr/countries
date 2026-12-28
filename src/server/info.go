@@ -517,15 +517,22 @@ func (s *Server) graphqlEndpoint() http.HandlerFunc {
 			writeAPIError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "GraphQL is unavailable")
 			return
 		}
+		if localized, ok := s.graphqlHandler.(interface {
+			ServeHTTPForLanguage(http.ResponseWriter, *http.Request, string)
+		}); ok {
+			localized.ServeHTTPForLanguage(w, r, s.languageForRequest(w, r))
+			return
+		}
 		s.graphqlHandler.ServeHTTP(w, r)
 	}
 }
 
 func (s *Server) handleOpenAPISpec(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	spec, err := swagger.ServedSpecWithMountCondition(s.version, s.reportOrigin(r), s.router, func(condition string) bool {
+	lang := s.languageForRequest(w, r)
+	spec, err := swagger.ServedSpecForLanguage(s.version, s.reportOrigin(r), s.router, func(condition string) bool {
 		return configMountConditionEnabled(s.config, condition)
-	})
+	}, lang)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to generate the API document")
 		return

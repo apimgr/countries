@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612271718-git
+##@Version           :  202612281232-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created           :  Sunday, November 22, 2026 02:11 EST
 # @@File              :  docker.sh
 # @@Description       :  Validate the server and client binaries inside isolated Docker containers.
-# @@Changelog         :  Use an available explicit bridge subnet for isolated smoke tests.
+# @@Changelog         :  Use shared boolean helpers for container test settings.
 # @@TODO              :  None
 # @@Other             :  Requires Docker, GNU timeout, and the configured Go build image.
 # @@Resource          :  AI.md PARTS 26 and 28
@@ -25,12 +25,14 @@ set -eo pipefail
 
 APPNAME="${0##*/}"
 # shellcheck disable=SC2034
-VERSION="202612271718-git"
+VERSION="202612281232-git"
 # shellcheck disable=SC2034
 RUN_USER="${USER:-unknown}"
 # shellcheck disable=SC2034
 SET_UID="${UID:-$(id -u)}"
-SCRIPT_SRC_DIR="${BASH_SOURCE[0]%/*}"
+SCRIPT_SRC_DIR="$(cd "${BASH_SOURCE[0]%/*}" && pwd)"
+# shellcheck source=tests/common.sh
+source "${SCRIPT_SRC_DIR}/common.sh"
 DOCKER_TEST_PROJECT_DIR="$(cd "${SCRIPT_SRC_DIR}/.." && pwd)"
 DOCKER_TEST_PROJECT_NAME="$(awk -F ': *' '$1 == "project_name" { print $2; exit }' "${DOCKER_TEST_PROJECT_DIR}/IDEA.md")"
 DOCKER_TEST_PROJECT_ORG="$(awk -F ': *' '$1 == "project_org" { print $2; exit }' "${DOCKER_TEST_PROJECT_DIR}/IDEA.md")"
@@ -63,24 +65,6 @@ fi
 
 __say() {
   printf '%s\n' "$*"
-}
-
-__is_true() {
-  case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
-    1 | y | t | yes | true | on | ok | okay | enable | enabled | yep | yup | \
-      yeah | ja | aye | si | oui | da | hai | affirmative | accept | allow | grant | agree | \
-      approve | confirm | permit | include | active | sure | totally | always) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
-__is_false() {
-  case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
-    0 | n | f | no | false | off | disable | disabled | nope | nah | nay | nee | \
-      nix | nein | non | niet | iie | lie | negative | reject | block | revoke | deny | disagree | \
-      decline | cancel | forbid | exclude | inactive | noway | never | none) return 0 ;;
-    *) return 1 ;;
-  esac
 }
 
 __fail() {

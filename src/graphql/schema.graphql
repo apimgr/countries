@@ -1,327 +1,571 @@
 scalar Int64
 
+"""The Query type exposes public API data."""
 type Query {
+  """The countries field of Query."""
   countries(page: Int, limit: Int, q: String, code: String, region: String, currency: String, language: String): [Country!]!
+  """The countriesCode field of Query."""
   countriesCode(code: String!): Country
+  """The countriesSearch field of Query."""
   countriesSearch(q: String, code: String, region: String, currency: String, language: String): [Country!]!
+  """The coordinates field of Query."""
   coordinates(lat: Float!, lon: Float!): CountryDistance
+  """The nearby field of Query."""
   nearby(lat: Float!, lon: Float!, radius: Float): [CountryDistance!]!
+  """The stats field of Query."""
   stats: Stats!
+  """The count field of Query."""
   count: Count!
+  """The countText field of Query."""
   countText: String!
+  """The statsText field of Query."""
   statsText: String!
+  """The health field of Query."""
   health: Health!
+  """The get field of Query."""
   get: Discovery!
+  """The autodiscover field of Query."""
   autodiscover: Discovery!
+  """The homepage field of Query."""
   homepage(lang: String): Homepage!
+  """The about field of Query."""
   about: PublicInfo!
+  """The help field of Query."""
   help: PublicInfo!
+  """The helpMcp field of Query."""
   helpMcp: PublicInfo!
+  """The terms field of Query."""
   terms: PublicInfo!
+  """The security field of Query."""
   security: PublicInfo!
+  """The securityPolicy field of Query."""
   securityPolicy: SecurityPolicy!
+  """The securityThanks field of Query."""
   securityThanks: SecurityThanks!
+  """The dpo field of Query."""
   dpo: DPOInfo!
 }
 
+"""The Count type exposes public API data."""
 type Count {
+  """The count field of Count."""
   count: Int!
 }
 
+"""The Health type exposes public API data."""
 type Health {
+  """The project field of Health."""
   project: HealthProject!
+  """The status field of Health."""
   status: String!
+  """The pendingRestart field of Health."""
   pendingRestart: Boolean
+  """The restartReason field of Health."""
   restartReason: [String!]!
+  """The degradedReasons field of Health."""
   degradedReasons: [String!]!
+  """The version field of Health."""
   version: String!
+  """The goVersion field of Health."""
   goVersion: String!
+  """The build field of Health."""
   build: HealthBuild!
+  """The uptime field of Health."""
   uptime: String!
+  """The mode field of Health."""
   mode: String!
+  """The timestamp field of Health."""
   timestamp: String!
+  """The features field of Health."""
   features: HealthFeatures!
+  """The checks field of Health."""
   checks: [HealthCheck!]!
+  """The stats field of Health."""
   stats: [HealthStat!]!
+  """The dbType field of Health."""
   dbType: String!
+  """The dbLocality field of Health."""
   dbLocality: String!
+  """The maintenance field of Health."""
   maintenance: HealthMaintenance
 }
 
+"""The HealthMaintenance type exposes public API data."""
 type HealthMaintenance {
+  """The reason field of HealthMaintenance."""
   reason: String!
+  """The message field of HealthMaintenance."""
   message: String!
+  """The since field of HealthMaintenance."""
   since: String!
+  """The selfHealing field of HealthMaintenance."""
   selfHealing: HealthSelfHealing!
 }
 
+"""The HealthSelfHealing type exposes public API data."""
 type HealthSelfHealing {
+  """The enabled field of HealthSelfHealing."""
   enabled: Boolean!
+  """The exhausted field of HealthSelfHealing."""
   exhausted: Boolean!
+  """The attempts field of HealthSelfHealing."""
   attempts: Int!
+  """The lastAttempt field of HealthSelfHealing."""
   lastAttempt: String
+  """The nextAttempt field of HealthSelfHealing."""
   nextAttempt: String
 }
 
+"""The HealthProject type exposes public API data."""
 type HealthProject {
+  """The name field of HealthProject."""
   name: String!
+  """The tagline field of HealthProject."""
   tagline: String!
+  """The description field of HealthProject."""
   description: String!
 }
 
+"""The HealthBuild type exposes public API data."""
 type HealthBuild {
+  """The commit field of HealthBuild."""
   commit: String!
+  """The date field of HealthBuild."""
   date: String!
 }
 
+"""The HealthFeatures type exposes public API data."""
 type HealthFeatures {
+  """The database field of HealthFeatures."""
   database: HealthDatabase!
+  """The tor field of HealthFeatures."""
   tor: Overlay!
+  """The i2p field of HealthFeatures."""
   i2p: I2POverlay!
+  """The geoip field of HealthFeatures."""
   geoip: Boolean!
+  """The cache field of HealthFeatures."""
   cache: HealthCache!
 }
 
+"""The HealthDatabase type exposes public API data."""
 type HealthDatabase {
+  """The fallback field of HealthDatabase."""
   fallback: Boolean!
 }
 
+"""The HealthCache type exposes public API data."""
 type HealthCache {
+  """The fallback field of HealthCache."""
   fallback: Boolean!
 }
 
+"""The Overlay type exposes public API data."""
 type Overlay {
+  """The enabled field of Overlay."""
   enabled: Boolean!
+  """The running field of Overlay."""
   running: Boolean!
+  """The state field of Overlay."""
   state: String!
+  """The status field of Overlay."""
   status: String!
+  """The hostname field of Overlay."""
   hostname: String!
 }
 
+"""The I2POverlay type exposes public API data."""
 type I2POverlay {
+  """The enabled field of I2POverlay."""
   enabled: Boolean!
+  """The running field of I2POverlay."""
   running: Boolean!
+  """The status field of I2POverlay."""
   status: String!
+  """The state field of I2POverlay."""
   state: String!
+  """The hostname field of I2POverlay."""
   hostname: String!
+  """The provider field of I2POverlay."""
   provider: String!
 }
 
+"""The HealthCheck type exposes public API data."""
 type HealthCheck {
+  """The name field of HealthCheck."""
   name: String!
+  """The status field of HealthCheck."""
   status: String!
+  """The message field of HealthCheck."""
   message: String!
 }
 
+"""The HealthStat type exposes public API data."""
 type HealthStat {
+  """The name field of HealthStat."""
   name: String!
+  """The value field of HealthStat."""
   value: Int64!
 }
 
+"""The PublicInfo type exposes public API data."""
 type PublicInfo {
+  """The title field of PublicInfo."""
   title: String
+  """The description field of PublicInfo."""
   description: String
+  """The content field of PublicInfo."""
   content: String
+  """The format field of PublicInfo."""
   format: String
+  """The policy field of PublicInfo."""
   policy: String
+  """The name field of PublicInfo."""
   name: String
+  """The email field of PublicInfo."""
   email: String
+  """The privacyUrl field of PublicInfo."""
   privacyUrl: String
+  """The contacts field of PublicInfo."""
   contacts: [SecurityContact!]!
+  """The expires field of PublicInfo."""
   expires: String
+  """The pgp field of PublicInfo."""
   pgp: PGPInfo
+  """The policyUrl field of PublicInfo."""
   policyUrl: String
+  """The thanksUrl field of PublicInfo."""
   thanksUrl: String
+  """The reportUrl field of PublicInfo."""
   reportUrl: String
+  """The sections field of PublicInfo."""
   sections: [PublicInfoSection!]!
+  """The pages field of PublicInfo."""
   pages: [PublicInfoPage!]!
+  """The entries field of PublicInfo."""
   entries: [SecurityThanksEntry!]!
 }
 
+"""The SecurityPolicy type exposes public API data."""
 type SecurityPolicy {
+  """The policy field of SecurityPolicy."""
   policy: String!
 }
 
+"""The SecurityThanks type exposes public API data."""
 type SecurityThanks {
+  """The entries field of SecurityThanks."""
   entries: [SecurityThanksEntry!]!
 }
 
+"""The DPOInfo type exposes public API data."""
 type DPOInfo {
+  """The name field of DPOInfo."""
   name: String!
+  """The email field of DPOInfo."""
   email: String!
+  """The privacyUrl field of DPOInfo."""
   privacyUrl: String!
 }
 
+"""The PublicInfoSection type exposes public API data."""
 type PublicInfoSection {
+  """The id field of PublicInfoSection."""
   id: String!
+  """The title field of PublicInfoSection."""
   title: String!
+  """The text field of PublicInfoSection."""
   text: String!
+  """The bullets field of PublicInfoSection."""
   bullets: [String!]!
+  """The bulletKeys field of PublicInfoSection."""
   bulletKeys: [String!]!
 }
 
+"""The PublicInfoPage type exposes public API data."""
 type PublicInfoPage {
+  """The path field of PublicInfoPage."""
   path: String!
+  """The title field of PublicInfoPage."""
   title: String!
 }
 
+"""The SecurityThanksEntry type exposes public API data."""
 type SecurityThanksEntry {
+  """The credit field of SecurityThanksEntry."""
   credit: String!
+  """The date field of SecurityThanksEntry."""
   date: String!
+  """The severity field of SecurityThanksEntry."""
   severity: String!
 }
 
+"""The SecurityContact type exposes public API data."""
 type SecurityContact {
+  """The type field of SecurityContact."""
   type: String!
+  """The value field of SecurityContact."""
   value: String!
 }
 
+"""The PGPInfo type exposes public API data."""
 type PGPInfo {
+  """The available field of PGPInfo."""
   available: Boolean!
+  """The url field of PGPInfo."""
   url: String
+  """The fingerprint field of PGPInfo."""
   fingerprint: String
 }
 
+"""The Discovery type exposes public API data."""
 type Discovery {
+  """The name field of Discovery."""
   name: String!
+  """The version field of Discovery."""
   version: String!
+  """The api field of Discovery."""
   api: DiscoveryAPI!
+  """The urls field of Discovery."""
   urls: [String!]!
+  """The cliVersions field of Discovery."""
   cliVersions: [CLIVersionEntry!]!
+  """The cliMinVersion field of Discovery."""
   cliMinVersion: String
+  """The onion field of Discovery."""
   onion: String
+  """The i2p field of Discovery."""
   i2p: String
 }
 
+"""The DiscoveryAPI type exposes public API data."""
 type DiscoveryAPI {
+  """The currentVersion field of DiscoveryAPI."""
   currentVersion: String!
 }
 
+"""The CLIVersionEntry type exposes public API data."""
 type CLIVersionEntry {
+  """The key field of CLIVersionEntry."""
   key: String!
+  """The value field of CLIVersionEntry."""
   value: CLIVersion!
 }
 
+"""The CLIVersion type exposes public API data."""
 type CLIVersion {
+  """The version field of CLIVersion."""
   version: String!
+  """The sha256 field of CLIVersion."""
   sha256: String!
 }
 
+"""The Homepage type exposes public API data."""
 type Homepage {
+  """The title field of Homepage."""
   title: String!
+  """The description field of Homepage."""
   description: String!
+  """The badge field of Homepage."""
   badge: HomepageBadge
+  """The leadComponent field of Homepage."""
   leadComponent: String
+  """The actions field of Homepage."""
   actions: [HomepageAction!]!
+  """The stats field of Homepage."""
   stats: [HomepageStat!]!
+  """The sections field of Homepage."""
   sections: [HomepageSection!]!
 }
 
+"""The HomepageBadge type exposes public API data."""
 type HomepageBadge {
+  """The label field of HomepageBadge."""
   label: String!
+  """The status field of HomepageBadge."""
   status: String!
 }
 
+"""The HomepageAction type exposes public API data."""
 type HomepageAction {
+  """The id field of HomepageAction."""
   id: String!
+  """The label field of HomepageAction."""
   label: String!
+  """The url field of HomepageAction."""
   url: String!
+  """The primary field of HomepageAction."""
   primary: Boolean!
 }
 
+"""The HomepageStat type exposes public API data."""
 type HomepageStat {
+  """The id field of HomepageStat."""
   id: String!
+  """The label field of HomepageStat."""
   label: String!
+  """The value field of HomepageStat."""
   value: String!
 }
 
+"""The HomepageSection type exposes public API data."""
 type HomepageSection {
+  """The id field of HomepageSection."""
   id: String!
+  """The title field of HomepageSection."""
   title: String!
+  """The description field of HomepageSection."""
   description: String!
+  """The items field of HomepageSection."""
   items: [HomepageItem!]!
+  """The commands field of HomepageSection."""
   commands: [HomepageCommand!]!
+  """The component field of HomepageSection."""
   component: String
 }
 
+"""The HomepageItem type exposes public API data."""
 type HomepageItem {
+  """The id field of HomepageItem."""
   id: String!
+  """The label field of HomepageItem."""
   label: String!
+  """The url field of HomepageItem."""
   url: String
+  """The description field of HomepageItem."""
   description: String!
 }
 
+"""The HomepageCommand type exposes public API data."""
 type HomepageCommand {
+  """The id field of HomepageCommand."""
   id: String!
+  """The lang field of HomepageCommand."""
   lang: String!
+  """The command field of HomepageCommand."""
   command: String!
 }
 
+"""The Country type exposes public API data."""
 type Country {
+  """The name field of Country."""
   name: CountryName!
+  """The cca2 field of Country."""
   cca2: String!
+  """The cca3 field of Country."""
   cca3: String!
+  """The ccn3 field of Country."""
   ccn3: String!
+  """The capital field of Country."""
   capital: [String!]!
+  """The region field of Country."""
   region: String!
+  """The subregion field of Country."""
   subregion: String!
+  """The currencies field of Country."""
   currencies: [CurrencyEntry!]!
+  """The languages field of Country."""
   languages: [LanguageEntry!]!
+  """The population field of Country."""
   population: Int64
+  """The populationYear field of Country."""
   populationYear: Int
+  """The area field of Country."""
   area: Float!
+  """The flag field of Country."""
   flag: String!
+  """The flagSvgUrl field of Country."""
   flagSvgUrl: String!
+  """The timezones field of Country."""
   timezones: [String!]!
+  """The latlng field of Country."""
   latlng: [Float!]!
+  """The borders field of Country."""
   borders: [String!]!
+  """The tld field of Country."""
   tld: [String!]!
 }
 
+"""The CountryName type exposes public API data."""
 type CountryName {
+  """The common field of CountryName."""
   common: String!
+  """The official field of CountryName."""
   official: String!
 }
 
+"""The Currency type exposes public API data."""
 type Currency {
+  """The name field of Currency."""
   name: String!
+  """The symbol field of Currency."""
   symbol: String!
 }
 
+"""The CurrencyEntry type exposes public API data."""
 type CurrencyEntry {
+  """The key field of CurrencyEntry."""
   key: String!
+  """The value field of CurrencyEntry."""
   value: Currency!
 }
 
+"""The LanguageEntry type exposes public API data."""
 type LanguageEntry {
+  """The key field of LanguageEntry."""
   key: String!
+  """The value field of LanguageEntry."""
   value: String!
 }
 
+"""The CountryDistance type exposes public API data."""
 type CountryDistance {
+  """The name field of CountryDistance."""
   name: CountryName!
+  """The cca2 field of CountryDistance."""
   cca2: String!
+  """The cca3 field of CountryDistance."""
   cca3: String!
+  """The ccn3 field of CountryDistance."""
   ccn3: String!
+  """The capital field of CountryDistance."""
   capital: [String!]!
+  """The region field of CountryDistance."""
   region: String!
+  """The subregion field of CountryDistance."""
   subregion: String!
+  """The currencies field of CountryDistance."""
   currencies: [CurrencyEntry!]!
+  """The languages field of CountryDistance."""
   languages: [LanguageEntry!]!
+  """The population field of CountryDistance."""
   population: Int64
+  """The populationYear field of CountryDistance."""
   populationYear: Int
+  """The area field of CountryDistance."""
   area: Float!
+  """The flag field of CountryDistance."""
   flag: String!
+  """The flagSvgUrl field of CountryDistance."""
   flagSvgUrl: String!
+  """The timezones field of CountryDistance."""
   timezones: [String!]!
+  """The latlng field of CountryDistance."""
   latlng: [Float!]!
+  """The borders field of CountryDistance."""
   borders: [String!]!
+  """The tld field of CountryDistance."""
   tld: [String!]!
+  """The distance field of CountryDistance."""
   distance: Float!
 }
 
+"""The Stats type exposes public API data."""
 type Stats {
+  """The totalCountries field of Stats."""
   totalCountries: Int!
+  """The version field of Stats."""
   version: String!
+  """The dataSource field of Stats."""
   dataSource: String!
 }

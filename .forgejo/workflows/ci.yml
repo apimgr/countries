@@ -62,12 +62,18 @@ jobs:
       # Empty base/head = full-history scan (schedule runs and new-branch pushes)
       - name: Determine scan range
         id: range
+        env:
+          CONTEXT_EVENT_NAME: ${{ github.event_name }}
+          CONTEXT_EVENT_BEFORE: ${{ github.event.before }}
+          CONTEXT_COMMIT_SHA: ${{ github.sha }}
+          CONTEXT_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CONTEXT_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           BASE=""; HEAD=""
-          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
-            BASE="${{ github.event.before }}"; HEAD="${{ github.sha }}"
-          elif [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE="${{ github.event.pull_request.base.sha }}"; HEAD="${{ github.event.pull_request.head.sha }}"
+          if [ "$CONTEXT_EVENT_NAME" = "push" ] && [ "$CONTEXT_EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            BASE="$CONTEXT_EVENT_BEFORE"; HEAD="$CONTEXT_COMMIT_SHA"
+          elif [ "$CONTEXT_EVENT_NAME" = "pull_request" ]; then
+            BASE="$CONTEXT_PR_BASE_SHA"; HEAD="$CONTEXT_PR_HEAD_SHA"
           fi
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "head=$HEAD" >> "$GITHUB_OUTPUT"
@@ -133,6 +139,69 @@ jobs:
             echo "::error::coverage $PCT% < threshold $THRESHOLD%"
             exit 1
           fi
+
+  database-compatibility:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    container:
+      image: casjaysdev/go:latest
+      options: "--user 0:0"
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - driver: pgx
+            image: postgres:18-alpine
+            dsn: postgres://countries@compatdb:5432/countries?sslmode=disable
+          - driver: mysql
+            image: mysql:8.4
+            dsn: mysql://root:@compatdb:3306/countries?parseTime=true&loc=UTC&tls=skip-verify
+          - driver: mysql
+            image: mariadb:11.8
+            dsn: mysql://root:@compatdb:3306/countries?parseTime=true&loc=UTC&tls=skip-verify
+          - driver: sqlserver
+            image: mcr.microsoft.com/mssql/server:2022-latest
+            dsn: sqlserver://sa:{password}@compatdb:1433?database=master&encrypt=disable
+    services:
+      compatdb:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_DB: countries
+          POSTGRES_USER: countries
+          POSTGRES_HOST_AUTH_METHOD: trust
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_DATABASE: countries
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "yes"
+          MARIADB_DATABASE: countries
+          ACCEPT_EULA: "Y"
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: C0untr1es${{ github.run_id }}Aa9
+    env:
+      CGO_ENABLED: "0"
+      GOFLAGS: -buildvcs=false
+      COUNTRIES_REMOTE_DB_DRIVER: ${{ matrix.driver }}
+      COUNTRIES_REMOTE_DB_DSN: ${{ matrix.dsn }}
+      COUNTRIES_REMOTE_DB_PASSWORD: C0untr1es${{ github.run_id }}Aa9
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Check SQLite timestamp compatibility
+        env:
+          COUNTRIES_REMOTE_DB_DRIVER: sqlite
+          COUNTRIES_REMOTE_DB_DSN: sqlite
+        run: go test -mod=readonly -p 1 -tags "database_integration database_compatibility" -run '^TestDatabase2038Compatibility$' -count=1 ./src/database
+      - name: Check scheduled remote database timestamp compatibility
+        run: go test -mod=readonly -p 1 -tags "database_integration database_compatibility" -run '^TestDatabase2038Compatibility$' -count=1 ./src/database
+      - name: Check libSQL timestamp compatibility when credentials are configured
+        env:
+          COUNTRIES_LIBSQL_TEST_URL: ${{ secrets.COUNTRIES_LIBSQL_TEST_URL }}
+          COUNTRIES_LIBSQL_TEST_TOKEN: ${{ secrets.COUNTRIES_LIBSQL_TEST_TOKEN }}
+        run: |
+          if [ -z "$COUNTRIES_LIBSQL_TEST_URL" ] || [ -z "$COUNTRIES_LIBSQL_TEST_TOKEN" ]; then
+            echo 'libSQL compatibility skipped because its scheduled test credentials are not configured.'
+            exit 0
+          fi
+          COUNTRIES_REMOTE_DB_DRIVER=libsql COUNTRIES_REMOTE_DB_DSN="$COUNTRIES_LIBSQL_TEST_URL" COUNTRIES_REMOTE_DB_TOKEN="$COUNTRIES_LIBSQL_TEST_TOKEN" go test -mod=readonly -p 1 -tags "database_integration database_compatibility" -run '^TestDatabase2038Compatibility$' -count=1 ./src/database
 
   build:
     if: github.event_name != 'schedule'

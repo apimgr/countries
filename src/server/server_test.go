@@ -2386,7 +2386,7 @@ func TestSwaggerUIPageUsesLocalAssetsAndVersionedSpec(t *testing.T) {
 	}
 	for _, expected := range []string{
 		`id="swagger-ui"`,
-		`data-spec-url="/api/v1/server/swagger"`,
+		`data-spec-url="/api/v1/server/swagger?lang=en"`,
 		`/static/vendor/swagger-ui/swagger-ui.css`,
 		`/static/vendor/swagger-ui/swagger-ui-bundle.js`,
 		`/static/css/swagger-theme.css`,
@@ -2449,7 +2449,7 @@ func TestGraphiQLPageUsesLocalAssetsAndKeepsNoJavaScriptFallback(t *testing.T) {
 	}
 	for _, expected := range []string{
 		`id="graphiql"`,
-		`data-endpoint="/api/v1/server/graphql"`,
+		`data-endpoint="/api/v1/server/graphql?lang=en"`,
 		`/static/vendor/graphiql/graphiql.min.css`,
 		`/static/vendor/graphiql/react.production.min.js`,
 		`/static/vendor/graphiql/react-dom.production.min.js`,
@@ -2457,7 +2457,7 @@ func TestGraphiQLPageUsesLocalAssetsAndKeepsNoJavaScriptFallback(t *testing.T) {
 		`/static/js/docs-graphql.js`,
 		`<noscript>`,
 		`id="graphql-form"`,
-		`method="get" action="/api/v1/server/graphql"`,
+		`method="get" action="/api/v1/server/graphql?lang=en"`,
 	} {
 		if !strings.Contains(response.Body.String(), expected) {
 			t.Errorf("GraphiQL page is missing %q", expected)
@@ -2492,7 +2492,7 @@ func TestGraphiQLTextBrowserHasServerRenderedFallbackWithoutScripts(t *testing.T
 	}
 	body := response.Body.String()
 	for _, expected := range []string{
-		`<form id="graphql-form" method="get" action="/api/v1/server/graphql">`,
+		`<form id="graphql-form" method="get" action="/api/v1/server/graphql?lang=en">`,
 		`<textarea class="input graphql-query" id="graphql-query" name="query"`,
 		`{ countries { name { common official } cca2 capital region currencies { key value { name symbol } } } }`,
 	} {

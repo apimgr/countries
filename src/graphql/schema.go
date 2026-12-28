@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+
+	"github.com/apimgr/countries/src/common/i18n"
 )
 
 //go:generate go run ./cmd/schema-gen
@@ -373,13 +375,20 @@ var schemaTypes = []schemaType{
 	{name: "Stats", typeOf: reflect.TypeOf(statsSchema{})},
 }
 
-// SchemaSDL returns the SDL generated from the graphql struct-tag annotations.
+// SchemaSDL returns the English SDL generated from the graphql annotations.
 func SchemaSDL() string {
+	return SchemaSDLForLanguage("en")
+}
+
+// SchemaSDLForLanguage returns the schema with localized type and field descriptions.
+func SchemaSDLForLanguage(lang string) string {
 	var output strings.Builder
 	for _, scalar := range schemaScalars {
 		fmt.Fprintf(&output, "scalar %s\n\n", scalar)
 	}
 	for _, schema := range schemaTypes {
+		typeDescription := i18n.TranslateFormat(lang, "graphql.type_description", map[string]string{"type": schema.name})
+		fmt.Fprintf(&output, "\"\"\"%s\"\"\"\n", typeDescription)
 		fmt.Fprintf(&output, "type %s {\n", schema.name)
 		for index := 0; index < schema.typeOf.NumField(); index++ {
 			field := schema.typeOf.Field(index)
@@ -387,6 +396,13 @@ func SchemaSDL() string {
 			if annotation == "" {
 				continue
 			}
+			fieldName := strings.SplitN(annotation, ":", 2)[0]
+			fieldName = strings.TrimSpace(strings.SplitN(fieldName, "(", 2)[0])
+			fieldDescription := i18n.TranslateFormat(lang, "graphql.field_description", map[string]string{
+				"field": fieldName,
+				"type":  schema.name,
+			})
+			fmt.Fprintf(&output, "  \"\"\"%s\"\"\"\n", fieldDescription)
 			fmt.Fprintf(&output, "  %s\n", annotation)
 		}
 		output.WriteString("}\n\n")

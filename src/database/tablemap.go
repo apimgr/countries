@@ -167,6 +167,9 @@ func translateRemoteSQL(query, dialect string) string {
 		return query
 	}
 	if dialect == "mysql" {
+		if regexp.MustCompile(`(?i)^\s*(?:CREATE|ALTER)\s+TABLE\b`).MatchString(query) {
+			query = regexp.MustCompile(`(?i)\bTIMESTAMP\b`).ReplaceAllString(query, "DATETIME")
+		}
 		for _, indexedColumn := range []string{"category", "actor_ip", "target_type", "target_id", "task_id", "token_prefix", "owner_id"} {
 			pattern := regexp.MustCompile(`(?i)(\b` + indexedColumn + `\s+)TEXT\b`)
 			query = pattern.ReplaceAllString(query, "${1}VARCHAR(191)")

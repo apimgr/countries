@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/apimgr/countries/src/common/i18n"
 	"github.com/apimgr/countries/src/countries"
 	graphqlgo "github.com/graph-gophers/graphql-go"
 )
@@ -23,7 +24,7 @@ type request struct {
 }
 
 type Handler struct {
-	schema   *graphqlgo.Schema
+	schemas  map[string]*graphqlgo.Schema
 	resolver *queryResolver
 }
 
@@ -62,11 +63,15 @@ type requestContextKey struct{}
 
 func NewHandler(service *countries.Service, version string) (*Handler, error) {
 	resolver := &queryResolver{service: service, version: version}
-	schema, err := graphqlgo.ParseSchema(schemaDefinition, resolver)
-	if err != nil {
-		return nil, err
+	schemas := make(map[string]*graphqlgo.Schema, len(i18n.Languages()))
+	for _, lang := range i18n.Languages() {
+		schema, err := graphqlgo.ParseSchema(SchemaSDLForLanguage(lang), resolver, graphqlgo.UseStringDescriptions())
+		if err != nil {
+			return nil, err
+		}
+		schemas[lang] = schema
 	}
-	return &Handler{schema: schema, resolver: resolver}, nil
+	return &Handler{schemas: schemas, resolver: resolver}, nil
 }
 
 // SetAPIReader wires the health query to the server's mounted API router.
@@ -75,6 +80,11 @@ func (h *Handler) SetAPIReader(reader APIReader) {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.ServeHTTPForLanguage(w, r, "en")
+}
+
+// ServeHTTPForLanguage executes a request against the schema localized for lang.
+func (h *Handler) ServeHTTPForLanguage(w http.ResponseWriter, r *http.Request, lang string) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	if r.Method != http.MethodPost && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead+", "+http.MethodPost)
@@ -143,7 +153,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "public, max-age=30")
 	}
 	ctx := context.WithValue(r.Context(), requestContextKey{}, r)
-	result := h.schema.Exec(ctx, input.Query, input.OperationName, input.Variables)
+	schema := h.schemas[lang]
+	if schema == nil {
+		schema = h.schemas["en"]
+	}
+	result := schema.Exec(ctx, input.Query, input.OperationName, input.Variables)
 	if len(result.Errors) > 0 {
 		if len(result.Data) == 0 {
 			result.Data = json.RawMessage("null")
