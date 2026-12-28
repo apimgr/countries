@@ -13,6 +13,8 @@ English is the source catalog. AI drafts translations for supported languages wh
 5. For Arabic, preserve right-to-left language metadata and check mixed-direction text containing Latin paths, codes, and numbers.
 6. Add or update tests for catalog parity and the translated behavior.
 
+OpenAPI description entries use stable `swagger.message.*` keys derived from their English message. Find the English value in `en.json` when reviewing one of these keys; the same key must remain present in every locale.
+
 For a human contribution to an existing language, change that locale file only. For a new language, add the locale file and the language registry/configuration entries described in the project specification.
 
 ## Glossary

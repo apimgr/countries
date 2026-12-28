@@ -127,6 +127,8 @@ The server-rendered browser forms also accept `POST /server/contact`, `POST /ser
 
 The stable unversioned API aliases are `/api/healthz`, `/api/swagger`, `/api/graphql`, `/api/mcp`, and `/mcp`; they call the same handlers as their canonical routes without redirects. The plain-text health route is versioned at `/api/v1/server/healthz.txt`. The GraphQL alias accepts both GET queries and JSON POST requests, matching `/api/v1/server/graphql`. Metrics and debug routes are feature/configuration gated, stay outside the public OpenAPI and GraphQL documents, and are documented in [Integrations](integrations.md) and [Configuration](configuration.md).
 
+OpenAPI summaries, descriptions, and extensions, plus GraphQL type and field descriptions, use the request language. Language selection follows the browser preference rules: a supported `?lang=` value, the consented language cookie, a supported `Accept-Language` match, then English. Protocol names, field names, and route paths retain their exact spelling.
+
 ## Well-known discovery
 
 `/.well-known/security.txt` publishes the GitHub private reporting channel, the enabled deployment reporting form, any configured security email, the policy URL, and an expiration date. `/llms.txt` and `/.well-known/llms.txt` publish a plain-text API index. Unsupported well-known paths return 404.
