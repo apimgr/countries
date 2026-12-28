@@ -163,7 +163,7 @@ jobs:
     runs-on: ubuntu-26.04
     container:
       image: casjaysdev/go:latest
-      options: "--user 0:0"
+      options: "--user 0:0 --add-host=host.docker.internal:host-gateway"
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -171,16 +171,16 @@ jobs:
         include:
           - driver: pgx
             image: postgres:18-alpine
-            dsn: postgres://countries@compatdb:5432/countries?sslmode=disable
+            dsn: postgres://countries@host.docker.internal:5432/countries?sslmode=disable
           - driver: mysql
             image: mysql:8.4
-            dsn: mysql://root:@compatdb:3306/countries?parseTime=true&loc=UTC&tls=skip-verify
+            dsn: mysql://root:@host.docker.internal:3306/countries?parseTime=true&loc=UTC&tls=require
           - driver: mysql
             image: mariadb:11.8
-            dsn: mysql://root:@compatdb:3306/countries?parseTime=true&loc=UTC&tls=skip-verify
+            dsn: mysql://root:@host.docker.internal:3306/countries?parseTime=true&loc=UTC&tls=require
           - driver: sqlserver
             image: mcr.microsoft.com/mssql/server:2022-latest
-            dsn: sqlserver://sa:{password}@compatdb:1433?database=master&encrypt=disable
+            dsn: sqlserver://sa:{password}@host.docker.internal:1433?database=master&encrypt=disable
     services:
       compatdb:
         image: ${{ matrix.image }}
@@ -195,6 +195,10 @@ jobs:
           ACCEPT_EULA: "Y"
           MSSQL_PID: Developer
           MSSQL_SA_PASSWORD: C0untr1es${{ github.run_id }}Aa9
+        ports:
+          - 5432:5432
+          - 3306:3306
+          - 1433:1433
     env:
       CGO_ENABLED: "0"
       GOFLAGS: -buildvcs=false
