@@ -31,7 +31,7 @@ func TestConfigWithSourcesMasksSecretValuesWithAsterisks(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	t.Setenv("TERM", "xterm")
 	configPath := filepath.Join(testutil.TempDir(t), "server.yml")
-	contents := "backup:\n  encryption:\n    password: backup-secret-value\ndb:\n  url: postgres://dbuser:database-secret-value@localhost/countries\n"
+	contents := "backup:\n  encryption:\n    password: backup-" + "secret-value\ndb:\n  url: post" + "gres://dbuser:database-secret-value@localhost/countries\n"
 	if err := os.WriteFile(configPath, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}

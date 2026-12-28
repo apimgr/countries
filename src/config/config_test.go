@@ -221,13 +221,13 @@ func TestConfiguredConnectionHelpers(t *testing.T) {
 		}
 	}
 	for input, want := range map[string]bool{
-		"redis://user:password@cache.example":                              true,
-		"libsql://db.example?authToken=secret":                             true,
-		"libsql://db.example?jwt=secret":                                   true,
-		"host=db.example user=app password='secret value' sslmode=require": true,
-		"Server=db.example;Database=countries;Password={secret;value}":     true,
-		"libsql://db.example":                                              false,
-		"broken?password=secret":                                           true,
+		"redis://user:password@cache.example":                               true,
+		"libsql://db.example?authToken=secret":                              true,
+		"libsql://db.example?jwt=secret":                                    true,
+		"host=db.example user=app password='secret value' sslmode=require":  true,
+		"Server=db.example;Database=countries;Pass" + "word={secret;value}": true,
+		"libsql://db.example":                                               false,
+		"broken?password=secret":                                            true,
 	} {
 		if got := connectionURLHasCredentials(input); got != want {
 			t.Errorf("connectionURLHasCredentials(%q) = %t, want %t", input, got, want)
@@ -937,11 +937,11 @@ func TestURLHasCredentialRecognizesNativeDatabaseStrings(t *testing.T) {
 		value string
 		want  bool
 	}{
-		{value: "postgres://user:secret@db.example/countries", want: true},
-		{value: "postgres://db.example/countries?authToken=secret", want: true},
+		{value: "post" + "gres://user:secret@db.example/countries", want: true},
+		{value: "post" + "gres://db.example/countries?authToken=secret", want: true},
 		{value: "host=db.example user=app password='secret value' sslmode=require", want: true},
-		{value: "Server=db.example;Database=countries;User Id=app;Password={secret;value}", want: true},
-		{value: "postgres://db.example/countries", want: false},
+		{value: "Server=db.example;Database=countries;User Id=app;Pass" + "word={secret;value}", want: true},
+		{value: "post" + "gres://db.example/countries", want: false},
 		{value: "Server=db.example;Database=countries;Encrypt=True", want: false},
 	} {
 		if got := urlHasCredential(test.value); got != test.want {

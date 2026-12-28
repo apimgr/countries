@@ -90,7 +90,7 @@ test:
 	-w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false -e PROJECT_TMP_DIR=$(PROJECT_TMP_DIR) casjaysdev/go:latest \
 	sh -c 'go mod download && bash ./scripts/verify-generated-api.sh && go vet ./... && staticcheck -checks=all ./... && GOMEMLIMIT=4GiB govulncheck ./... && if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi && mkdir -p /coverage/data && TMPDIR=/coverage go test -p 1 -v -cover ./... -args -test.gocoverdir=/coverage/data && go tool covdata textfmt -i=/coverage/data -o=/coverage/coverage.out && go tool cover -func=/coverage/coverage.out && coverage=$$(go tool cover -func=/coverage/coverage.out | awk "/^total:/ {print \$$3}") && echo "Coverage: $$coverage%" && if awk -v coverage="$$coverage" "BEGIN { exit !(coverage+0 >= 60) }"; then echo "Tests complete - Coverage: $$coverage% (>= 60% required)"; else echo "ERROR: Coverage is $$coverage%, must be >= 60%"; exit 1; fi' && \
 	echo "Running the binary checks (start, --help, --version, CLI)..." && \
-	./tests/run_tests.sh
+	GO_CACHE="$(GO_CACHE)" GO_BUILD="$(GO_BUILD)" ./tests/run_tests.sh
 
 # Build stripped, production binaries and checksums without publishing a release.
 release:

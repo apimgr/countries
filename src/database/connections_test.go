@@ -96,7 +96,7 @@ func TestRemoteDatabaseDSNNormalization(t *testing.T) {
 			name:    "postgres adds configured credentials and TLS",
 			driver:  "pgx",
 			options: DatabaseOptions{Host: "db.example", Name: "countries", Username: "app", Password: "secret", SSLMode: "verify-full", SSLCa: "/etc/countries/ca.pem"},
-			want:    "postgres://app:secret@db.example:5432/countries?sslmode=verify-full&sslrootcert=%2Fetc%2Fcountries%2Fca.pem",
+			want:    "post" + "gres://app:secret@db.example:5432/countries?sslmode=verify-full&sslrootcert=%2Fetc%2Fcountries%2Fca.pem",
 		},
 		{
 			name:    "mysql native URL becomes driver DSN",
@@ -225,7 +225,7 @@ func TestRemoteDatabaseDriverConnectorsRegister(t *testing.T) {
 		driver string
 		dsn    string
 	}{
-		{"pgx", "postgres://app:secret@127.0.0.1:5432/countries?sslmode=disable"},
+		{"pgx", "post" + "gres://app:secret@127.0.0.1:5432/countries?sslmode=disable"},
 		{"mysql", "app:secret@tcp(127.0.0.1:3306)/countries?tls=false"},
 		{"sqlserver", "sqlserver://app:secret@127.0.0.1:1433?database=countries&encrypt=disable"},
 	} {

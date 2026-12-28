@@ -133,6 +133,9 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-26.04
+    container:
+      image: casjaysdev/go:latest
+      options: "--user 0:0"
     permissions:
       contents: write
 
