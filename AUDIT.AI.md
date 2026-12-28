@@ -34,7 +34,7 @@ Started: 2026-12-22
 - [x] CORS contract: moved configuration from legacy `server.cors` mapping to canonical scalar `web.cors`, with legacy migration and fixed spec credentials/max-age behavior; trusted-proxy-learned origins now preserve `X-Forwarded-Proto` and host port.
 - [x] CLI token file path: a configured relative `auth.token_file` was resolved beside a selected profile rather than under the documented CLI `{config_dir}`; configured relative paths now use the CLI config root, while an explicit `--token-file` remains a caller-supplied path.
 - [x] CSRF error contract: frontend token failures returned `FORBIDDEN` / `Invalid CSRF token` — they now return `CSRF_FAILED` with the specified message in HTML, JSON, and plain-text representations.
-- [ ] API localization: OpenAPI endpoint summaries/descriptions and GraphQL type/field descriptions are still English-only; localize them across all shipped locales.
+- [x] API localization: OpenAPI endpoint summaries/descriptions and GraphQL type/field descriptions are localized across all shipped locales and covered by localization tests.
 
 ## Pass 6: Code Flow Trace
 - [x] Traced configuration and secret data from file/environment through validation, persistence, config display, and API/UI exposure; canonical keys and masking were fixed.
