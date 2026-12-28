@@ -145,7 +145,7 @@ jobs:
     runs-on: ubuntu-26.04
     container:
       image: casjaysdev/go:latest
-      options: "--user 0:0 --dns=127.0.0.11"
+      options: "--user 0:0"
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -153,16 +153,12 @@ jobs:
         include:
           - driver: pgx
             image: postgres:18-alpine
-            dsn: postgres://countries@compatdb:5432/countries?sslmode=disable
           - driver: mysql
             image: mysql:8.4
-            dsn: mysql://root:@compatdb:3306/countries?parseTime=true&loc=UTC&tls=require
           - driver: mysql
             image: mariadb:11.8
-            dsn: mysql://root:@compatdb:3306/countries?parseTime=true&loc=UTC&tls=require
           - driver: sqlserver
             image: mcr.microsoft.com/mssql/server:2022-latest
-            dsn: sqlserver://sa:{password}@compatdb:1433?database=master&encrypt=disable
     services:
       compatdb:
         image: ${{ matrix.image }}
@@ -177,11 +173,14 @@ jobs:
           ACCEPT_EULA: "Y"
           MSSQL_PID: Developer
           MSSQL_SA_PASSWORD: C0untr1es${{ github.run_id }}Aa9
+        ports:
+          - 5432:5432
+          - 3306:3306
+          - 1433:1433
     env:
       CGO_ENABLED: "0"
       GOFLAGS: -buildvcs=false
       COUNTRIES_REMOTE_DB_DRIVER: ${{ matrix.driver }}
-      COUNTRIES_REMOTE_DB_DSN: ${{ matrix.dsn }}
       COUNTRIES_REMOTE_DB_PASSWORD: C0untr1es${{ github.run_id }}Aa9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -191,7 +190,19 @@ jobs:
           COUNTRIES_REMOTE_DB_DSN: sqlite
         run: go test -mod=readonly -p 1 -tags "database_integration database_compatibility" -run '^TestDatabase2038Compatibility$' -count=1 ./src/database
       - name: Check scheduled remote database timestamp compatibility
-        run: go test -mod=readonly -p 1 -tags "database_integration database_compatibility" -run '^TestDatabase2038Compatibility$' -count=1 ./src/database
+        run: |
+          DB_HOST="$(ip route show default | awk '$1 == "default" { print $3; exit }')"
+          if [ -z "$DB_HOST" ]; then
+            echo 'Could not determine the Docker host gateway for database compatibility.' >&2
+            exit 1
+          fi
+          case "$COUNTRIES_REMOTE_DB_DRIVER" in
+            pgx) DB_DSN="postgres://countries@${DB_HOST}:5432/countries?sslmode=disable" ;;
+            mysql) DB_DSN="mysql://root:@${DB_HOST}:3306/countries?parseTime=true&loc=UTC&tls=require" ;;
+            sqlserver) DB_DSN="sqlserver://sa:{password}@${DB_HOST}:1433?database=master&encrypt=disable" ;;
+            *) echo "Unsupported database compatibility driver: $COUNTRIES_REMOTE_DB_DRIVER" >&2; exit 1 ;;
+          esac
+          COUNTRIES_REMOTE_DB_DSN="$DB_DSN" go test -mod=readonly -p 1 -tags "database_integration database_compatibility" -run '^TestDatabase2038Compatibility$' -count=1 ./src/database
       - name: Check libSQL timestamp compatibility when credentials are configured
         env:
           COUNTRIES_LIBSQL_TEST_URL: ${{ secrets.COUNTRIES_LIBSQL_TEST_URL }}
