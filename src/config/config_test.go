@@ -2568,7 +2568,12 @@ func TestRandomizedLegacyScheduleUpdatesDropInSupplier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(dropIn, []byte("# Operator schedule")) || bytes.Contains(dropIn, []byte("0 3 * * 0")) {
+	var dropInDocument yaml.Node
+	if err := yaml.Unmarshal(dropIn, &dropInDocument); err != nil || len(dropInDocument.Content) != 1 {
+		t.Fatalf("parse updated scheduler drop-in: %v", err)
+	}
+	schedule := mappingNodeValueAtPath(dropInDocument.Content[0], "scheduler.geoip_update.schedule")
+	if !bytes.Contains(dropIn, []byte("# Operator schedule")) || schedule == nil || schedule.Value == "0 3 * * 0" {
 		t.Fatalf("supplying scheduler drop-in was not updated in place: %s", dropIn)
 	}
 }
