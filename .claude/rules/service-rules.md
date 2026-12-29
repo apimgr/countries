@@ -25,7 +25,7 @@
 | Privilege escalation | A documented request to perform an operation requiring elevated permissions |
 
 ## QUICK REFERENCE
-Test install, start, stop, restart, enablement, and persistence under the required init systems.
+Test install, start, stop, restart, enablement, and persistence under the required init systems. This summary was rechecked against the current spec on 2026-12-29.
 
 ---
 For complete details, see AI.md PART 23 and PART 24.

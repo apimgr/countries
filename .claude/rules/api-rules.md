@@ -26,7 +26,7 @@
 | Canonical route | The versioned API path defined as the route's source of truth |
 
 ## QUICK REFERENCE
-Keep REST, GraphQL, OpenAPI, and page/API contracts synchronized.
+Keep REST, GraphQL, OpenAPI, and page/API contracts synchronized. This summary was rechecked against the current spec on 2026-12-29.
 
 ---
 For complete details, see AI.md PART 13, PART 14, and PART 15.

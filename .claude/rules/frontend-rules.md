@@ -26,7 +26,7 @@
 | Progressive enhancement | The page works without JavaScript and improves when JavaScript is available |
 
 ## QUICK REFERENCE
-Verify pages with JavaScript enabled and disabled, and keep static assets and page metadata current.
+Verify pages with JavaScript enabled and disabled, and keep static assets and page metadata current. This summary was rechecked against the current spec on 2026-12-29.
 
 ---
 For complete details, see AI.md PART 16.

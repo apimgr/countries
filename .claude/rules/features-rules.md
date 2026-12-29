@@ -29,7 +29,7 @@
 | Risk signal | An input that may raise risk or deny access but cannot grant access by itself |
 
 ## QUICK REFERENCE
-Keep optional capabilities opt-in where the spec says so; preserve backup confidentiality and restore semantics.
+Keep optional capabilities opt-in where the spec says so; preserve backup confidentiality and restore semantics. This summary was rechecked against the current spec on 2026-12-29.
 
 ---
 For complete details, see AI.md PART 17, PART 18, PART 19, PART 20, PART 21, and PART 22.

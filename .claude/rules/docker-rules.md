@@ -24,7 +24,7 @@
 | Build-time overlay | Files under `docker/rootfs/` copied into the image during its build |
 
 ## QUICK REFERENCE
-Keep the shipped image, local integration image, runtime filesystem, and health checks aligned with PART 26.
+Keep the shipped image, local integration image, runtime filesystem, and health checks aligned with PART 26. This summary was rechecked against the current spec on 2026-12-29.
 
 ---
 For complete details, see AI.md PART 26.

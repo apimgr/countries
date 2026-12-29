@@ -12,6 +12,7 @@
 - Put runtime, test data, coverage, and test-script build artifacts in project-scoped temporary directories outside the checkout; clean them according to the script contract.
 - Keep `make test` as the commit gate: it runs Go quality checks and unit coverage, then the basic Docker binary tier through `./tests/run_tests.sh`.
 - Run `./tests/incus.sh` as the separate full-app init-system check; run `./tests/e2e.sh` on demand, outside the commit gate.
+- Run `./tests/database_compatibility.sh` at least quarterly and after database driver, schema, or date/time mapping changes, only against disposable local databases without user or managed-service credentials; keep it outside `make test` and ordinary push/pull-request gates.
 - Maintain ReadTheDocs-ready documentation that describes the shipped browser, CLI, API, configuration, and enabled protocol surfaces accurately.
 - Keep localization keys synchronized with English, with fallback behavior, accessibility, and JavaScript-on/off behavior compliant.
 
@@ -27,7 +28,7 @@
 | Basic test tier | `./tests/run_tests.sh`, invoked by `make test`, for compiled-binary checks in Docker |
 
 ## QUICK REFERENCE
-The required scripts include `run_tests.sh`, `docker.sh`, `incus.sh`, and `e2e.sh`; the first two make up the basic binary tier, while Incus and E2E are explicit standalone runs.
+The required scripts include `run_tests.sh`, `docker.sh`, `incus.sh`, and `e2e.sh`; the first two make up the basic binary tier, while Incus and E2E are explicit standalone runs. This summary was rechecked against the current spec on 2026-12-29.
 
 ---
 For complete details, see AI.md PART 28, PART 29, and PART 30.

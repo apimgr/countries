@@ -30,7 +30,7 @@
 `IDEA.md` provides project values and business logic where AI.md requests them. It does not override AI.md implementation requirements.
 
 ## QUICK REFERENCE
-Do not claim done until requirements are implemented and applicable checks pass. Keep each rule file at 200 lines or fewer; regenerate all rule files when AI.md is newer.
+Do not claim done until requirements are implemented and applicable checks pass. Keep each rule file at 200 lines or fewer; regenerate all rule files when AI.md is newer. This summary was rechecked against the current spec on 2026-12-29.
 
 ---
 For complete details, see AI.md PART 0, PART 1, and PART 33.

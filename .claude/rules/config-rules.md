@@ -26,7 +26,7 @@
 | Safe path | A validated path that stays within its configured bounds |
 
 ## QUICK REFERENCE
-Read the setting's schema, defaults, file-only/hot-reload behavior, and validation contract before editing configuration.
+Read the setting's schema, defaults, file-only/hot-reload behavior, and validation contract before editing configuration. This summary was rechecked against the current spec on 2026-12-29.
 
 ---
 For complete details, see AI.md PART 5, PART 6, and PART 12.

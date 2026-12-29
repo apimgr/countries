@@ -25,7 +25,7 @@
 | Provider-native cache | A cache managed by the CI platform rather than a host path |
 
 ## QUICK REFERENCE
-Use provider-native cache only where specified and keep provider workflows in sync.
+Use provider-native cache only where specified and keep provider workflows in sync. This summary was rechecked against the current spec on 2026-12-29.
 
 ---
 For complete details, see AI.md PART 27.
