@@ -19,7 +19,7 @@ Started: 2026-12-22
 - [x] API route reference: the homepage data and health text routes were registered but absent from docs/api.md; added both canonical route entries.
 
 ## Pass 5: Spec Compliance
-- [ ] Rule summaries: all `.claude/rules/*.md` files predated the latest AI.md change; refreshed all 13 against the current spec, including the credential-free disposable-database compatibility rule. Resolve this tracking entry after the change is committed.
+- [x] Rule summaries: all `.claude/rules/*.md` files predated the latest AI.md change; refreshed all 13 against the current spec, including the credential-free disposable-database compatibility rule.
 - [x] Makefile cleanup: `clean` followed caller-overridable `BINDIR` and `RELDIR`; it now removes only `$PROJECT_TMP_DIR/go/bin/` and `$PROJECT_TMP_DIR/go/release/` as PART 25 requires.
 - [x] Scheduler and IP block inventory: all listed core tasks are registered, including `cookie_key_rotation`, `public_ip_refresh`, `health_probe`, and `ip_block_cleanup`; request-flood counting/action, temporary `ip_blocks` persistence and expiry, permanent `security.blocked_ips`, allowlist precedence/release, audit events, and security alert dispatch are implemented.
 - [x] Consent validation: optional tracking/preferences previously accepted malformed or incomplete cookie state; all consumers now require essential consent and a positive timestamp.
