@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612281230-git
+##@Version           :  202612290019-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,9 +10,9 @@
 # @@Created           :  Monday, December 28, 2026 12:00 EST
 # @@File              :  database_compatibility.sh
 # @@Description       :  Run manual SQL driver and year 2038 compatibility checks.
-# @@Changelog         :  Add isolated compatibility test entry point.
+# @@Changelog         :  Keep every compatibility driver local and disposable.
 # @@TODO              :  None
-# @@Other             :  LibSQL checks need the configured test URL and token.
+# @@Other             :  Uses a disposable local sqld container for libSQL checks.
 # @@Resource          :  AI.md PART 10
 # @@Terminal App      :  no
 # @@sudo/root         :  no
@@ -25,7 +25,7 @@ set -euo pipefail
 
 APPNAME="${0##*/}"
 # shellcheck disable=SC2034
-VERSION="202612281230-git"
+VERSION="202612290019-git"
 SCRIPT_DIR="$(cd "${BASH_SOURCE[0]%/*}" && pwd)"
 if (($# > 1)); then
   printf 'Usage: %s [sqlite|libsql|postgres|mysql|mariadb|sqlserver]\n' "${APPNAME}" >&2

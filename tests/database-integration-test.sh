@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612281232-git
+##@Version           :  202612290019-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created           :  Sunday, December 27, 2026 11:28 EST
 # @@File              :  database-integration-test.sh
 # @@Description       :  Run database integration and compatibility checks in isolated containers.
-# @@Changelog         :  Add the separate year 2038 database compatibility suite.
+# @@Changelog         :  Test the local libSQL container in the isolated compatibility matrix.
 # @@TODO              :  None
 # @@Other             :  Requires Docker and local database images.
 # @@Resource          :  AI.md PART 10 and PART 28
@@ -25,7 +25,7 @@ set -euo pipefail
 
 APPNAME="${0##*/}"
 # shellcheck disable=SC2034
-VERSION="202612281232-git"
+VERSION="202612290019-git"
 # shellcheck disable=SC2034
 RUN_USER="${USER:-unknown}"
 # shellcheck disable=SC2034
@@ -82,10 +82,18 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if (($# > 1)); then
-  printf 'Usage: %s [libsql|postgres|mysql|mariadb|sqlserver]\n' "${APPNAME}" >&2
+  if __is_true "${COUNTRIES_DATABASE_COMPATIBILITY:-}"; then
+    printf 'Usage: %s [sqlite|postgres|mysql|mariadb|sqlserver]\n' "${APPNAME}" >&2
+  else
+    printf 'Usage: %s [libsql|postgres|mysql|mariadb|sqlserver]\n' "${APPNAME}" >&2
+  fi
   exit 2
 fi
 if (($# == 1)); then
+  if [[ "$1" == libsql ]] && __is_true "${COUNTRIES_DATABASE_COMPATIBILITY:-}"; then
+    printf '%s\n' 'Database compatibility tests use disposable local databases and do not connect to managed libSQL services.' >&2
+    exit 2
+  fi
   case "$1" in
     libsql | postgres | mysql | mariadb | sqlserver) DATABASES=("$1") ;;
     sqlite)
@@ -98,7 +106,11 @@ if (($# == 1)); then
       ;;
     *)
       printf 'Unsupported remote database integration driver: %s\n' "$1" >&2
-      printf 'Usage: %s [sqlite|libsql|postgres|mysql|mariadb|sqlserver]\n' "${APPNAME}" >&2
+      if __is_true "${COUNTRIES_DATABASE_COMPATIBILITY:-}"; then
+        printf 'Usage: %s [sqlite|postgres|mysql|mariadb|sqlserver]\n' "${APPNAME}" >&2
+      else
+        printf 'Usage: %s [sqlite|libsql|postgres|mysql|mariadb|sqlserver]\n' "${APPNAME}" >&2
+      fi
       exit 2
       ;;
   esac
@@ -129,6 +141,11 @@ docker info >/dev/null 2>&1 || {
 images=("$TOOLCHAIN_IMAGE")
 for database in "${DATABASES[@]}"; do
   case "$database" in
+    libsql)
+      if __is_true "${COUNTRIES_DATABASE_COMPATIBILITY:-}"; then
+        images+=(ghcr.io/tursodatabase/libsql-server:latest)
+      fi
+      ;;
     postgres) images+=(postgres:18-alpine) ;;
     mysql) images+=(mysql:8.4) ;;
     mariadb) images+=(mariadb:11.8) ;;
@@ -168,12 +185,13 @@ for database in "${DATABASES[@]}"; do
     ENV_FILE=""
     continue
   fi
-  if [[ "$database" == libsql ]]; then
+  if [[ "$database" == libsql ]] && ! __is_true "${COUNTRIES_DATABASE_COMPATIBILITY:-}"; then
     if [[ -z "${COUNTRIES_LIBSQL_TEST_URL:-}" || -z "${COUNTRIES_LIBSQL_TEST_TOKEN:-}" ]]; then
       printf '%s\n' 'The libsql integration requires COUNTRIES_LIBSQL_TEST_URL and COUNTRIES_LIBSQL_TEST_TOKEN.' >&2
       exit 1
     fi
-    if [[ "$COUNTRIES_LIBSQL_TEST_URL" == *$'\n'* || "$COUNTRIES_LIBSQL_TEST_URL" == *$'\r'* || "$COUNTRIES_LIBSQL_TEST_TOKEN" == *$'\n'* || "$COUNTRIES_LIBSQL_TEST_TOKEN" == *$'\r'* ]]; then
+    if [[ "$COUNTRIES_LIBSQL_TEST_URL" == *$'\n'* || "$COUNTRIES_LIBSQL_TEST_URL" == *$'\r'* ||
+      "$COUNTRIES_LIBSQL_TEST_TOKEN" == *$'\n'* || "$COUNTRIES_LIBSQL_TEST_TOKEN" == *$'\r'* ]]; then
       printf '%s\n' 'The libsql integration URL and token must each fit on one line.' >&2
       exit 1
     fi
@@ -203,13 +221,21 @@ for database in "${DATABASES[@]}"; do
   NETWORK_NAME="${PROJECT_NAME}-dbnet-${suffix}"
   DATABASE_CONTAINER="${PROJECT_NAME}-db-${database}-${suffix}"
   TEST_CONTAINER="${PROJECT_NAME}-dbtest-${suffix}"
-  DB_PASSWORD="Aa1$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-  CACHE_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+  DB_PASSWORD=""
+  CACHE_KEY=""
+  if [[ "$database" != libsql ]]; then
+    DB_PASSWORD="Aa1$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+    CACHE_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+  fi
   DB_NAME=countries
   DB_USER=countries
 
   : >"$ENV_FILE"
   case "$database" in
+    libsql)
+      DB_DRIVER=libsql
+      DB_DSN="http://remote-db:8080"
+      ;;
     postgres)
       printf 'POSTGRES_DB=%s\nPOSTGRES_USER=%s\nPOSTGRES_PASSWORD=%s\n' "$DB_NAME" "$DB_USER" "$DB_PASSWORD" >>"$ENV_FILE"
       DB_DRIVER=pgx
@@ -236,17 +262,40 @@ for database in "${DATABASES[@]}"; do
   fi
 
   case "$database" in
+    libsql)
+      timeout -k 30s 3600s docker run \
+        --rm --detach --no-healthcheck --name "$DATABASE_CONTAINER" \
+        --network "$NETWORK_NAME" --network-alias remote-db \
+        --memory=2g --cpus=2 --cpu-shares=256 --env SQLD_NODE=primary \
+        ghcr.io/tursodatabase/libsql-server:latest >/dev/null
+      ;;
     postgres)
-      timeout -k 30s 3600s docker run --rm --detach --no-healthcheck --name "$DATABASE_CONTAINER" --network "$NETWORK_NAME" --network-alias remote-db --memory=3g --cpus=2 --cpu-shares=256 --env-file "$ENV_FILE" postgres:18-alpine >/dev/null
+      timeout -k 30s 3600s docker run \
+        --rm --detach --no-healthcheck --name "$DATABASE_CONTAINER" \
+        --network "$NETWORK_NAME" --network-alias remote-db \
+        --memory=3g --cpus=2 --cpu-shares=256 --env-file "$ENV_FILE" \
+        postgres:18-alpine >/dev/null
       ;;
     mysql)
-      timeout -k 30s 3600s docker run --rm --detach --no-healthcheck --name "$DATABASE_CONTAINER" --network "$NETWORK_NAME" --network-alias remote-db --memory=3g --cpus=2 --cpu-shares=256 --env-file "$ENV_FILE" mysql:8.4 >/dev/null
+      timeout -k 30s 3600s docker run \
+        --rm --detach --no-healthcheck --name "$DATABASE_CONTAINER" \
+        --network "$NETWORK_NAME" --network-alias remote-db \
+        --memory=3g --cpus=2 --cpu-shares=256 --env-file "$ENV_FILE" \
+        mysql:8.4 >/dev/null
       ;;
     mariadb)
-      timeout -k 30s 3600s docker run --rm --detach --no-healthcheck --name "$DATABASE_CONTAINER" --network "$NETWORK_NAME" --network-alias remote-db --memory=3g --cpus=2 --cpu-shares=256 --env-file "$ENV_FILE" mariadb:11.8 >/dev/null
+      timeout -k 30s 3600s docker run \
+        --rm --detach --no-healthcheck --name "$DATABASE_CONTAINER" \
+        --network "$NETWORK_NAME" --network-alias remote-db \
+        --memory=3g --cpus=2 --cpu-shares=256 --env-file "$ENV_FILE" \
+        mariadb:11.8 >/dev/null
       ;;
     sqlserver)
-      timeout -k 30s 3600s docker run --rm --detach --no-healthcheck --name "$DATABASE_CONTAINER" --network "$NETWORK_NAME" --network-alias remote-db --memory=4g --cpus=2 --cpu-shares=256 --env-file "$ENV_FILE" mcr.microsoft.com/mssql/server:2022-latest >/dev/null
+      timeout -k 30s 3600s docker run \
+        --rm --detach --no-healthcheck --name "$DATABASE_CONTAINER" \
+        --network "$NETWORK_NAME" --network-alias remote-db \
+        --memory=4g --cpus=2 --cpu-shares=256 --env-file "$ENV_FILE" \
+        mcr.microsoft.com/mssql/server:2022-latest >/dev/null
       ;;
   esac
   CREATED_DATABASE=1
@@ -259,27 +308,45 @@ for database in "${DATABASES[@]}"; do
   printf 'COUNTRIES_REMOTE_DB_DRIVER=%s\nCOUNTRIES_REMOTE_DB_DSN=%s\nCOUNTRIES_REMOTE_DB_CACHE_KEY=%s\n' "$DB_DRIVER" "$DB_DSN" "$CACHE_KEY" >>"$ENV_FILE"
 
   ready=0
-  for ((attempt = 0; attempt < 120; attempt++)); do
-    case "$database" in
-      postgres)
-        if timeout -k 5s 10s docker exec --env PGPASSWORD="$DB_PASSWORD" "$DATABASE_CONTAINER" psql -h 127.0.0.1 -U "$DB_USER" -d "$DB_NAME" -Atqc 'SELECT 1' >/dev/null 2>&1; then ready=1; fi
-        ;;
-      mysql)
-        if timeout -k 5s 10s docker exec --env MYSQL_PWD="$DB_PASSWORD" "$DATABASE_CONTAINER" mysql --protocol=tcp -h 127.0.0.1 -u "$DB_USER" "$DB_NAME" -Nse 'SELECT 1' >/dev/null 2>&1; then ready=1; fi
-        ;;
-      mariadb)
-        if timeout -k 5s 10s docker exec --env MYSQL_PWD="$DB_PASSWORD" "$DATABASE_CONTAINER" mariadb --protocol=tcp -h 127.0.0.1 -u "$DB_USER" "$DB_NAME" -Nse 'SELECT 1' >/dev/null 2>&1; then ready=1; fi
-        ;;
-      sqlserver)
-        if timeout -k 5s 10s docker exec "$DATABASE_CONTAINER" /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$DB_PASSWORD" -Q 'SELECT 1' -b >/dev/null 2>&1; then
-          timeout -k 5s 10s docker exec "$DATABASE_CONTAINER" /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$DB_PASSWORD" -Q "IF DB_ID(N'countries') IS NULL CREATE DATABASE countries" -b >/dev/null
-          ready=1
-        fi
-        ;;
-    esac
-    ((ready)) && break
-    sleep 2
-  done
+  if [[ "$database" == libsql ]]; then
+    ready=1
+  else
+    for ((attempt = 0; attempt < 120; attempt++)); do
+      case "$database" in
+        postgres)
+          if timeout -k 5s 10s docker exec --env "PGPASSWORD=$DB_PASSWORD" \
+            "$DATABASE_CONTAINER" psql -h 127.0.0.1 -U "$DB_USER" -d "$DB_NAME" \
+            -Atqc 'SELECT 1' >/dev/null 2>&1; then
+            ready=1
+          fi
+          ;;
+        mysql)
+          if timeout -k 5s 10s docker exec --env "MYSQL_PWD=$DB_PASSWORD" \
+            "$DATABASE_CONTAINER" mysql --protocol=tcp -h 127.0.0.1 -u "$DB_USER" \
+            "$DB_NAME" -Nse 'SELECT 1' >/dev/null 2>&1; then
+            ready=1
+          fi
+          ;;
+        mariadb)
+          if timeout -k 5s 10s docker exec --env "MYSQL_PWD=$DB_PASSWORD" \
+            "$DATABASE_CONTAINER" mariadb --protocol=tcp -h 127.0.0.1 -u "$DB_USER" \
+            "$DB_NAME" -Nse 'SELECT 1' >/dev/null 2>&1; then
+            ready=1
+          fi
+          ;;
+        sqlserver)
+          if timeout -k 5s 10s docker exec "$DATABASE_CONTAINER" /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$DB_PASSWORD" -Q 'SELECT 1' -b >/dev/null 2>&1; then
+            timeout -k 5s 10s docker exec "$DATABASE_CONTAINER" \
+              /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$DB_PASSWORD" \
+              -Q "IF DB_ID(N'countries') IS NULL CREATE DATABASE countries" -b >/dev/null
+            ready=1
+          fi
+          ;;
+      esac
+      ((ready)) && break
+      sleep 2
+    done
+  fi
   if ((! ready)); then
     printf 'Timed out waiting for the local %s service.\n' "$database" >&2
     case "$database" in

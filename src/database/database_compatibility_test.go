@@ -40,7 +40,14 @@ func TestDatabase2038Compatibility(t *testing.T) {
 	for {
 		db, err = OpenConfigured(options)
 		if err == nil {
-			break
+			pingCtx, pingCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err = db.PingContext(pingCtx)
+			pingCancel()
+			if err == nil {
+				break
+			}
+			_ = Close(db)
+			db = nil
 		}
 		if time.Now().After(deadline) {
 			parsedDSN, parseErr := url.Parse(dsn)

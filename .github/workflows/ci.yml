@@ -175,6 +175,8 @@ jobs:
             image: mysql:8.4
           - driver: mysql
             image: mariadb:11.8
+          - driver: libsql
+            image: ghcr.io/tursodatabase/libsql-server:latest
           - driver: sqlserver
             image: mcr.microsoft.com/mssql/server:2022-latest
     services:
@@ -194,6 +196,7 @@ jobs:
         ports:
           - 5432:5432
           - 3306:3306
+          - 8080:8080
           - 1433:1433
     env:
       CGO_ENABLED: "0"
@@ -207,7 +210,7 @@ jobs:
           COUNTRIES_REMOTE_DB_DRIVER: sqlite
           COUNTRIES_REMOTE_DB_DSN: sqlite
         run: go test -mod=readonly -p 1 -tags "database_integration database_compatibility" -run '^TestDatabase2038Compatibility$' -count=1 ./src/database
-      - name: Check scheduled remote database timestamp compatibility
+      - name: Check disposable local database timestamp compatibility
         run: |
           DB_HOST="$(ip route show default | awk '$1 == "default" { print $3; exit }')"
           if [ -z "$DB_HOST" ]; then
@@ -217,21 +220,11 @@ jobs:
           case "$COUNTRIES_REMOTE_DB_DRIVER" in
             pgx) DB_DSN="postgres://countries@${DB_HOST}:5432/countries?sslmode=disable" ;;
             mysql) DB_DSN="mysql://root:@${DB_HOST}:3306/countries?parseTime=true&loc=UTC&tls=require" ;;
+            libsql) DB_DSN="http://${DB_HOST}:8080" ;;
             sqlserver) DB_DSN="sqlserver://sa:{password}@${DB_HOST}:1433?database=master&encrypt=disable" ;;
             *) echo "Unsupported database compatibility driver: $COUNTRIES_REMOTE_DB_DRIVER" >&2; exit 1 ;;
           esac
           COUNTRIES_REMOTE_DB_DSN="$DB_DSN" go test -mod=readonly -p 1 -tags "database_integration database_compatibility" -run '^TestDatabase2038Compatibility$' -count=1 ./src/database
-      - name: Check libSQL timestamp compatibility when credentials are configured
-        env:
-          COUNTRIES_LIBSQL_TEST_URL: ${{ secrets.COUNTRIES_LIBSQL_TEST_URL }}
-          COUNTRIES_LIBSQL_TEST_TOKEN: ${{ secrets.COUNTRIES_LIBSQL_TEST_TOKEN }}
-        run: |
-          if [ -z "$COUNTRIES_LIBSQL_TEST_URL" ] || [ -z "$COUNTRIES_LIBSQL_TEST_TOKEN" ]; then
-            echo 'libSQL compatibility skipped because its scheduled test credentials are not configured.'
-            exit 0
-          fi
-          COUNTRIES_REMOTE_DB_DRIVER=libsql COUNTRIES_REMOTE_DB_DSN="$COUNTRIES_LIBSQL_TEST_URL" COUNTRIES_REMOTE_DB_TOKEN="$COUNTRIES_LIBSQL_TEST_TOKEN" go test -mod=readonly -p 1 -tags "database_integration database_compatibility" -run '^TestDatabase2038Compatibility$' -count=1 ./src/database
-
   build:
     if: github.event_name != 'schedule'
     needs: [lint, test]
