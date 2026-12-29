@@ -188,6 +188,7 @@ func compatibilityTime(value any) (time.Time, error) {
 func parseCompatibilityTime(value string) (time.Time, error) {
 	for _, layout := range []string{
 		time.RFC3339Nano,
+		"2006-01-02 15:04:05.999999999-07:00",
 		"2006-01-02 15:04:05.999999999 -0700 MST",
 		"2006-01-02 15:04:05 -0700 MST",
 		"2006-01-02 15:04:05.999999999",
@@ -198,4 +199,34 @@ func parseCompatibilityTime(value string) (time.Time, error) {
 		}
 	}
 	return time.Time{}, fmt.Errorf("unsupported database time value %q", value)
+}
+
+func TestParseCompatibilityTime(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  time.Time
+	}{
+		{
+			name:  "libsql 2038 offset timestamp",
+			value: "2038-01-19 03:14:07+00:00",
+			want:  time.Unix(2147483647, 0).UTC(),
+		},
+		{
+			name:  "libsql fractional offset timestamp",
+			value: "2038-01-19 03:14:07.123456789+00:00",
+			want:  time.Unix(2147483647, 123456789).UTC(),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := parseCompatibilityTime(test.value)
+			if err != nil {
+				t.Fatalf("parseCompatibilityTime(%q): %v", test.value, err)
+			}
+			if !got.Equal(test.want) {
+				t.Fatalf("parseCompatibilityTime(%q) = %s, want %s", test.value, got, test.want)
+			}
+		})
+	}
 }
