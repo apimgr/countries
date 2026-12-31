@@ -6,7 +6,7 @@ Every `GET` route also accepts `HEAD` with the same status and representation he
 
 ### Response negotiation
 
-API endpoints return JSON by default. `Accept: application/json` explicitly selects JSON, `Accept: text/plain` selects a text serialization, and HTTP tools such as curl and wget receive text when no explicit format is requested. A `.txt` suffix selects text for GET API routes; the suffix is removed before route matching. Text API responses are serialized from the JSON response model and end with one newline. Text errors use `ERROR: CODE: message`. The health text form is flattened `key: value` data. `/api/v1/stats.txt` and `/api/v1/count.txt` are documented explicit text routes; the suffix form is available for other GET routes too.
+API endpoints return JSON by default. `Accept: application/json` explicitly selects JSON, `Accept: text/plain` selects a text serialization, and HTTP tools such as curl and wget receive text when no explicit format is requested. A `.txt` suffix selects text for GET API routes; the suffix is removed before route matching. Text API responses are serialized from the JSON response model and end with one newline. Text errors use `ERROR: CODE: message`. The health text form is flattened `key: value` data. For example, `/api/v1/stats.txt` and `/api/v1/count.txt` request text representations of the same statistics and count routes.
 
 Frontend pages with matching public GET APIs use the same response model: explicit `Accept: application/json` returns the API envelope, explicit `Accept: text/plain` returns formatted text, and curl/wget or an empty user agent defaults to text. Explicit `Accept: text/html` and text-browser user agents receive server-rendered HTML; the `countries-cli` user agent receives JSON. HTML remains the default for ordinary browsers. API auth and query parameters are preserved during negotiation.
 
@@ -29,9 +29,7 @@ Records expose `name.common`, `name.official`, `cca2`, `cca3`, `ccn3`, `capital`
 | POST | `/api/v1/coordinates` | Find the nearest record from a JSON `lat` and `lon` body. |
 | GET | `/api/v1/nearby?lat={lat}&lon={lon}&radius={km}` | Return country centroids within a radius. |
 | GET | `/api/v1/stats` | Return dataset count and version. |
-| GET | `/api/v1/stats.txt` | Return text statistics. |
 | GET | `/api/v1/count` | Return the dataset count. |
-| GET | `/api/v1/count.txt` | Return the count as text. |
 
 The API also provides `GET /api/v1/server/preferences/tokens` (masked token list), token issue/reveal/rotate/create/update/revoke operations under `/api/v1/server/preferences/tokens`, and `POST /api/v1/server/preferences` (save guest preferences). Owner-token management requires the primary owner's bearer token except initial token issuance. Full method and response metadata is published at `/api/v1/server/swagger`.
 

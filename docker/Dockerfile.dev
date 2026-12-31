@@ -21,7 +21,9 @@ RUN go generate ./src/graphql && mkdir -p /app/binary && CGO_ENABLED=0 GOOS=linu
 
 FROM alpine:latest
 
-RUN apk upgrade --no-cache \
+ARG BUILD_EPOCH
+
+RUN printf '%s' "$BUILD_EPOCH" >/dev/null && apk upgrade --no-cache \
     && apk add --no-cache git curl bash tor i2pd ca-certificates tzdata tini
 
 COPY --from=builder /app/binary/countries /usr/local/bin/countries

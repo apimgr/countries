@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	pathpkg "path"
 	"strconv"
 	"strings"
 	"time"
@@ -276,22 +275,6 @@ func (s *Server) secFetchValidationMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		stateChanging := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete
-		if stateChanging && !hasBearerAuthorization(r) && !csrfExemptPath(s.config.Server.CSRF.ExemptPaths, r.URL.Path) {
-			origin := strings.TrimSpace(r.Header.Get("Origin"))
-			isReferer := false
-			if origin == "" {
-				origin = strings.TrimSpace(r.Referer())
-				isReferer = origin != ""
-			}
-			if origin != "" && !requestOriginMatches(origin, s.reportOrigin(r), isReferer) {
-				s.recordAudit(r, "security", "security.csrf_failure", "endpoint", r.URL.Path, map[string]any{
-					"reason": "origin_mismatch", "expected_origin": s.reportOrigin(r), "got_origin": origin,
-				}, false)
-				s.errorResponse(w, r, "Cross-origin state changes are not allowed", http.StatusForbidden)
-				return
-			}
-		}
 		if !s.config.Web.Headers.SecFetchValidation {
 			next.ServeHTTP(w, r)
 			return
@@ -304,7 +287,7 @@ func (s *Server) secFetchValidationMiddleware(next http.Handler) http.Handler {
 		}
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-			if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") && !hasBearerAuthorization(r) && !csrfExemptPath(s.config.Server.CSRF.ExemptPaths, r.URL.Path) {
+			if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") && r.Header.Get("Authorization") == "" {
 				s.errorResponse(w, r, "Cross-site state changes are not allowed", http.StatusForbidden)
 				return
 			}
@@ -316,6 +299,66 @@ func (s *Server) secFetchValidationMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) csrfMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isStateChangingMethod(r.Method) || isBackendOrCompatPath(r.URL.Path) || isInternalCSRFPath(r.URL.Path) || r.Header.Get("Authorization") != "" ||
+			isWebSocketUpgrade(r) || isSetupEntryPath(r.URL.Path) || isDeclaredCrossSiteCallback(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+		if site == "cross-site" {
+			s.csrfFailure(w, r, "cross_site")
+			return
+		}
+		if site == "" {
+			origin := strings.TrimSpace(r.Header.Get("Origin"))
+			referer := false
+			if origin == "" {
+				origin = strings.TrimSpace(r.Referer())
+				referer = origin != ""
+			}
+			if origin != "" && !strings.EqualFold(origin, "null") && !requestOriginMatches(origin, s.reportOrigin(r), referer) {
+				s.csrfFailure(w, r, "cross_site")
+				return
+			}
+		}
+		if !s.validCSRF(r) {
+			s.errorResponse(w, r, "CSRF token validation failed", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isStateChangingMethod(method string) bool {
+	return method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete
+}
+
+func isSetupEntryPath(path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	return len(parts) == 3 && parts[0] == "server" && parts[1] != "" && parts[2] == "setup"
+}
+
+func isWebSocketUpgrade(r *http.Request) bool {
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket")
+}
+
+func isDeclaredCrossSiteCallback(string) bool {
+	return false
+}
+
+func isInternalCSRFPath(path string) bool {
+	return path == "/debug" || strings.HasPrefix(path, "/debug/") || path == "/metrics" || strings.HasPrefix(path, "/metrics/") ||
+		path == "/server/metrics" || strings.HasPrefix(path, "/server/metrics/") || path == "/server/cli" || strings.HasPrefix(path, "/server/cli/") ||
+		strings.HasPrefix(path, "/server/auth/oidc/") && strings.HasSuffix(path, "/backchannel-logout")
+}
+
+func (s *Server) csrfFailure(w http.ResponseWriter, r *http.Request, reason string) {
+	s.recordAudit(r, "security", "security.csrf_failure", "endpoint", r.URL.Path, map[string]any{"reason": reason}, false)
+	s.errorResponse(w, r, "CSRF token validation failed", http.StatusForbidden)
 }
 
 func requestOriginMatches(raw, expected string, referer bool) bool {
@@ -350,22 +393,9 @@ func originPort(value *url.URL) string {
 }
 
 func isBackendOrCompatPath(path string) bool {
-	return path == "/api" || strings.HasPrefix(path, "/api/") || path == "/v1" || strings.HasPrefix(path, "/v1/")
-}
-
-func csrfExemptPath(paths []string, requestPath string) bool {
-	for _, exempt := range paths {
-		exempt = strings.TrimSpace(exempt)
-		if exempt != "" && (requestPath == strings.TrimSuffix(exempt, "/") || strings.HasPrefix(requestPath, strings.TrimSuffix(exempt, "/")+"/") || matchesPathGlob(exempt, requestPath)) {
-			return true
-		}
-	}
-	return false
-}
-
-func matchesPathGlob(pattern, value string) bool {
-	matched, err := pathpkg.Match(pattern, value)
-	return err == nil && matched
+	return path == "/api" || strings.HasPrefix(path, "/api/") || path == "/v1" || strings.HasPrefix(path, "/v1/") ||
+		path == "/mcp" || strings.HasPrefix(path, "/mcp/") || path == "/server/graphql" ||
+		path == "/server/mcp" || strings.HasPrefix(path, "/server/mcp/")
 }
 
 func isSensitiveOperatorStateChange(path string) bool {
@@ -375,11 +405,6 @@ func isSensitiveOperatorStateChange(path string) bool {
 		}
 	}
 	return strings.Contains(path, "/preferences/tokens/") && (strings.HasSuffix(path, "/reveal") || strings.HasSuffix(path, "/rotate") || strings.HasSuffix(path, "/revoke"))
-}
-
-func hasBearerAuthorization(r *http.Request) bool {
-	value := strings.TrimSpace(r.Header.Get("Authorization"))
-	return len(value) > len("Bearer ") && strings.EqualFold(value[:len("Bearer ")], "Bearer ")
 }
 
 func appendCSPSource(sources, source string) string {

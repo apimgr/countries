@@ -109,8 +109,9 @@ func TestSecurityThanksAPIReturnsEmptyEntriesWithoutDatabase(t *testing.T) {
 }
 
 func TestFrontendStateChangesValidateOriginAndPreserveBackendBypasses(t *testing.T) {
-	s := &Server{config: config.DefaultConfig()}
-	next := s.secFetchValidationMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	s := newTestServer(t)
+	token := testCSRFToken(t, s, "")
+	next := s.csrfMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	for _, test := range []struct {
@@ -126,10 +127,14 @@ func TestFrontendStateChangesValidateOriginAndPreserveBackendBypasses(t *testing
 		{name: "cross origin referer", path: "/server/preferences", referer: "https://attacker.example/form", status: http.StatusForbidden},
 		{name: "missing origin still reaches CSRF layer", path: "/server/preferences", status: http.StatusNoContent},
 		{name: "backend bypass", path: "/api/v1/server/preferences", origin: "https://attacker.example", status: http.StatusNoContent},
+		{name: "GraphQL backend bypass", path: "/server/graphql", origin: "https://attacker.example", status: http.StatusNoContent},
+		{name: "MCP backend bypass", path: "/server/mcp", origin: "https://attacker.example", status: http.StatusNoContent},
 		{name: "bearer bypass", path: "/server/preferences", origin: "https://attacker.example", authorization: "Bearer opaque", status: http.StatusNoContent},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, "http://example.com"+test.path, nil)
+			request.AddCookie(&http.Cookie{Name: csrfCookieName, Value: token})
+			request.Header.Set("X-CSRF-Token", token)
 			if test.origin != "" {
 				request.Header.Set("Origin", test.origin)
 			}

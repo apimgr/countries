@@ -53,7 +53,7 @@ func (s *Server) frontendContentNegotiationMiddleware(next http.Handler) http.Ha
 		}
 		copyAPIResponseHeaders(w.Header(), response.Header)
 		if format == "text" && strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "application/json") {
-			body = serializeAPIText(body, response.StatusCode, r.Method, request.URL.Path)
+			body = serializeAPITextForRoute(body, response.StatusCode, r.Method, request.URL.Path, routeFor(s.routeRegistry, r.Method, request.URL.Path))
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Del("Content-Length")

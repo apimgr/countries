@@ -73,3 +73,49 @@ func TestTrustedProxyMiddlewareAcceptsTrustedPeerAndPreservesOriginal(t *testing
 		t.Fatalf("trusted proxy client IP = %q", got)
 	}
 }
+
+func TestTrustedProxyMiddlewareWalksForwardedChainFromNearestProxy(t *testing.T) {
+	cfg := config.DefaultConfig()
+	svc, err := countries.NewService([]byte(fixtureJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(svc, cfg, "0.0.0.0", "8080", "test", "", "")
+	request := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	request.RemoteAddr = "10.0.0.2:4321"
+	request.Header.Set("X-Forwarded-For", "198.51.100.4, 10.0.0.1")
+	var got string
+	s.trustedProxyMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r.RemoteAddr })).ServeHTTP(httptest.NewRecorder(), request)
+	if got != "198.51.100.4" {
+		t.Fatalf("resolved client IP = %q, want leftmost untrusted hop", got)
+	}
+}
+
+func TestTrustedProxyMiddlewareHonorsPinnedHeaderAndForwardedSyntax(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.TrustedProxies.IPHeader = "X-Real-IP"
+	svc, err := countries.NewService([]byte(fixtureJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(svc, cfg, "0.0.0.0", "8080", "test", "", "")
+	request := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	request.RemoteAddr = "127.0.0.1:4321"
+	request.Header.Set("X-Forwarded-For", "198.51.100.4")
+	request.Header.Set("X-Real-IP", "[2001:db8::17]:4711")
+	var got string
+	s.trustedProxyMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r.RemoteAddr })).ServeHTTP(httptest.NewRecorder(), request)
+	if got != "2001:db8::17" {
+		t.Fatalf("pinned client IP = %q, want normalized IPv6", got)
+	}
+
+	cfg.Server.TrustedProxies.IPHeader = "auto"
+	s = New(svc, cfg, "0.0.0.0", "8080", "test", "", "")
+	request = httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	request.RemoteAddr = "127.0.0.1:4321"
+	request.Header.Set("Forwarded", `for="[2001:db8::17]:4711";proto=https`)
+	s.trustedProxyMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r.RemoteAddr })).ServeHTTP(httptest.NewRecorder(), request)
+	if got != "2001:db8::17" {
+		t.Fatalf("Forwarded client IP = %q, want normalized IPv6", got)
+	}
+}

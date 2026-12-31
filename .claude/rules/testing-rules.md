@@ -28,7 +28,7 @@
 | Basic test tier | `./tests/run_tests.sh`, invoked by `make test`, for compiled-binary checks in Docker |
 
 ## QUICK REFERENCE
-The required scripts include `run_tests.sh`, `docker.sh`, `incus.sh`, and `e2e.sh`; the first two make up the basic binary tier, while Incus and E2E are explicit standalone runs. This summary was rechecked against the current spec on 2026-12-29.
+The required scripts include `run_tests.sh`, `docker.sh`, `incus.sh`, and `e2e.sh`; the first two make up the basic binary tier, while Incus and E2E are explicit standalone runs. This summary was rechecked against the current spec on 2026-12-30.
 
 ---
 For complete details, see AI.md PART 28, PART 29, and PART 30.

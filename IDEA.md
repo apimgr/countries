@@ -118,9 +118,7 @@ Country-data and public information routes below require no authentication. Owne
 | POST | `/api/{api_version}/coordinates` | Public | `-` | Find the nearest country using a JSON body containing `lat` and `lon`. |
 | GET | `/api/{api_version}/nearby` | Public | `nearby` | Find country centroids within a radius using `lat`, `lon`, and `radius` query parameters. |
 | GET | `/api/{api_version}/stats` | Public | `stats` | Return dataset count, version, and data source metadata. |
-| GET | `/api/{api_version}/stats.txt` | Public | `statsText` | Return dataset statistics as plain text. |
 | GET | `/api/{api_version}/count` | Public | `count` | Return the dataset count in the JSON envelope. |
-| GET | `/api/{api_version}/count.txt` | Public | `countText` | Return the dataset count as plain text. |
 | GET | `/api/{api_version}/server/healthz` | Public | `health` | Return service health as negotiated JSON. |
 | GET | `/api/{api_version}/server/healthz.txt` | Public | `health` | Return service health as flattened plain text. |
 | GET | `/api/{api_version}/server/about` | Public | `about` | Return service information. |

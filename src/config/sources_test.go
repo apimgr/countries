@@ -172,6 +172,17 @@ func TestMigrateGeneralServerSectionsToCanonicalLayout(t *testing.T) {
 	}
 }
 
+func TestMigrateTrustedProxyAliasesToCanonicalKeys(t *testing.T) {
+	legacy := parseYAMLConfigTestNode(t, "server:\n  trusted_proxies:\n    additional: [192.0.2.10]\n    client_ip_header: X-Real-IP\n")
+	applyLegacyConfigMigrations(legacy)
+	if got := mappingNodeValueAtPath(legacy, "proxy.trusted"); got == nil || got.Kind != yaml.SequenceNode || len(got.Content) != 1 || got.Content[0].Value != "192.0.2.10" {
+		t.Fatalf("migrated trusted proxies = %#v, want [192.0.2.10]", got)
+	}
+	if got := mappingNodeValueAtPath(legacy, "proxy.ip_header"); got == nil || got.Value != "X-Real-IP" {
+		t.Fatalf("migrated client IP header = %#v, want X-Real-IP", got)
+	}
+}
+
 func TestMergeYAMLConfigNodesRejectsDuplicateAndNull(t *testing.T) {
 	defaults := parseYAMLConfigTestNode(t, "server:\n  enabled: false\n  removed: default\n")
 	destination := cloneYAMLConfigNode(defaults)

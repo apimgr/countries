@@ -224,6 +224,9 @@ func pgpIdentityName() string {
 
 func pgpSecurityEmail(cfg *config.Config) string {
 	if email := strings.TrimSpace(cfg.Server.Contact.Security.Email); email != "" {
+		if email == "security@localhost" && strings.TrimSpace(cfg.Server.FQDN) != "" {
+			return "security@" + strings.TrimSpace(cfg.Server.FQDN)
+		}
 		return email
 	}
 	if email := strings.TrimSpace(cfg.Server.Contact.Admin.Email); email != "" {

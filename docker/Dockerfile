@@ -24,7 +24,9 @@ RUN PROJECT_TMP_DIR=/tmp/apimgr/countries bash ./scripts/verify-generated-api.sh
 # Runtime Stage - Minimal Alpine image.
 FROM alpine:latest
 
-RUN apk upgrade --no-cache \
+ARG BUILD_EPOCH
+
+RUN printf '%s' "$BUILD_EPOCH" >/dev/null && apk upgrade --no-cache \
     && apk add --no-cache \
     git \
     curl \

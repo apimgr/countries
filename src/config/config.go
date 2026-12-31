@@ -399,7 +399,6 @@ type ServerSettingsConfig struct {
 	I18N           I18NConfig                `yaml:"i18n"`
 	Token          string                    `yaml:"-"`
 	Cache          CacheConfig               `yaml:"cache"`
-	CSRF           CSRFConfig                `yaml:"csrf"`
 	Update         UpdateConfig              `yaml:"update"`
 	Tokens         TokensConfig              `yaml:"tokens"`
 	Metrics        MetricsConfig             `yaml:"metrics"`
@@ -465,15 +464,6 @@ func (c CORSConfig) MarshalYAML() (any, error) {
 		return "*", nil
 	}
 	return strings.Join(c.AllowedOrigins, ","), nil
-}
-
-type CSRFConfig struct {
-	Enabled     bool     `yaml:"enabled"`
-	TokenLength int      `yaml:"token_length"`
-	CookieName  string   `yaml:"cookie_name"`
-	HeaderName  string   `yaml:"header_name"`
-	Secure      string   `yaml:"secure"`
-	ExemptPaths []string `yaml:"exempt_paths"`
 }
 
 type MaintenanceConfig struct {
@@ -790,11 +780,23 @@ func (p PrivacyConfig) GetConsentMessage() string {
 }
 
 type ContactConfig struct {
-	General  PublicContactConfig `yaml:"general"`
-	Abuse    PublicContactConfig `yaml:"abuse"`
-	Security PublicContactConfig `yaml:"security"`
-	Admin    PublicContactConfig `yaml:"admin"`
-	DPO      PublicContactConfig `yaml:"dpo"`
+	General    PublicContactConfig `yaml:"general"`
+	Abuse      PublicContactConfig `yaml:"abuse"`
+	Security   PublicContactConfig `yaml:"security"`
+	Admin      PublicContactConfig `yaml:"admin"`
+	Postmaster ContactEmailConfig  `yaml:"postmaster"`
+	DPO        PublicContactConfig `yaml:"dpo"`
+}
+
+type ContactEmailConfig struct {
+	Email string `yaml:"email"`
+}
+
+func (c ContactConfig) PostmasterRecipient() string {
+	if email := strings.TrimSpace(c.Postmaster.Email); email != "" {
+		return email
+	}
+	return strings.TrimSpace(c.Admin.Email)
 }
 
 type PagesConfig struct {
@@ -1023,12 +1025,17 @@ func (c TokensConfig) CookieMaxAgeSeconds() int {
 }
 
 type RateLimitConfig struct {
-	Read         RateLimitRuleConfig `yaml:"read"`
-	Write        RateLimitRuleConfig `yaml:"write"`
-	Health       RateLimitRuleConfig `yaml:"health"`
-	Strict       RateLimitRuleConfig `yaml:"strict"`
-	AuthFailures RateLimitRuleConfig `yaml:"auth_failures"`
-	GlobalBurst  int                 `yaml:"global_burst"`
+	Read              RateLimitRuleConfig `yaml:"read"`
+	Write             RateLimitRuleConfig `yaml:"write"`
+	Health            RateLimitRuleConfig `yaml:"health"`
+	Strict            RateLimitRuleConfig `yaml:"strict"`
+	AuthFailures      RateLimitRuleConfig `yaml:"auth_failures"`
+	GlobalBurst       int                 `yaml:"global_burst"`
+	MaxBodySize       string              `yaml:"max_body_size"`
+	MaxActiveRequests int                 `yaml:"max_active_requests"`
+	ReadTimeout       string              `yaml:"read_timeout"`
+	WriteTimeout      string              `yaml:"write_timeout"`
+	IdleTimeout       string              `yaml:"idle_timeout"`
 }
 
 type GeoIPConfig struct {
@@ -1122,7 +1129,8 @@ type RateLimitRuleConfig struct {
 }
 
 type TrustedProxiesConfig struct {
-	Additional []string `yaml:"additional"`
+	Trusted  []string `yaml:"trusted"`
+	IPHeader string   `yaml:"ip_header"`
 }
 
 type MetricsConfig struct {
@@ -1349,7 +1357,8 @@ func DefaultConfig() *Config {
 			Health:       RateLimitRuleConfig{Requests: 120, Window: 60},
 			Strict:       RateLimitRuleConfig{Requests: 10, Window: 900},
 			AuthFailures: RateLimitRuleConfig{Requests: 5, Window: 900, PrefixRequests: 20, GlobalRequests: 1000},
-			GlobalBurst:  240,
+			GlobalBurst:  240, MaxBodySize: "10MB", MaxActiveRequests: defaultMaxActiveRequests(),
+			ReadTimeout: "30s", WriteTimeout: "30s", IdleTimeout: "120s",
 		},
 		Web: WebConfig{
 			CORS:    CORSConfig{AllowedOrigins: []string{"*"}},
@@ -1364,10 +1373,15 @@ func DefaultConfig() *Config {
 			Security:      WebDisclosureConfig{Keyservers: []string{}},
 		},
 		Server: ServerSettingsConfig{
+			Contact: ContactConfig{
+				Admin:      PublicContactConfig{Email: "webmaster@localhost"},
+				Security:   PublicContactConfig{Email: "security@localhost"},
+				Abuse:      PublicContactConfig{Email: "abuse@localhost"},
+				Postmaster: ContactEmailConfig{Email: "postmaster@localhost"},
+			},
 			Port:    "8080",
 			BaseURL: "/",
 			Cache:   CacheConfig{Type: "memory", Host: "localhost", Port: 6379, TLSSkipVerify: true, PoolSize: 10, MinIdle: 2, Timeout: "5s", Prefix: "countries:", TTL: "1h"},
-			CSRF:    CSRFConfig{Enabled: true, TokenLength: 32, CookieName: "csrf_token", HeaderName: "X-CSRF-Token", Secure: "auto", ExemptPaths: []string{}},
 			Maintenance: MaintenanceConfig{
 				SelfHealing: SelfHealingConfig{RetryInterval: "30s", MaxAttempts: 0},
 				Notify:      MaintenanceNotifyConfig{OnEnter: true, OnExit: true},
@@ -1392,7 +1406,7 @@ func DefaultConfig() *Config {
 				Help:    HelpPagesConfig{Content: "", MCP: DefaultMCPHelpProjectContent()},
 			},
 			Address:        "::",
-			TrustedProxies: TrustedProxiesConfig{Additional: []string{}},
+			TrustedProxies: TrustedProxiesConfig{Trusted: []string{}, IPHeader: "auto"},
 			Mode:           "production",
 			I18N:           I18NConfig{DefaultLanguage: "en", AvailableLanguages: i18n.Languages()},
 			Notifications: ServerNotificationsConfig{
@@ -1505,6 +1519,34 @@ func sanitizePublicContact(contact PublicContactConfig) PublicContactConfig {
 	}
 	contact.Webhooks = webhooks
 	return contact
+}
+
+func applyContactMailboxDefaults(cfg *Config) {
+	if cfg == nil {
+		return
+	}
+	fqdn := strings.TrimSpace(cfg.Server.FQDN)
+	defaultEmail := func(localPart, current string, emptyUsesDefault bool) string {
+		if !emptyUsesDefault && current == "" {
+			return current
+		}
+		if current != "" && current != localPart+"@localhost" {
+			return current
+		}
+		if fqdn == "" {
+			return ""
+		}
+		candidate := localPart + "@" + fqdn
+		parsed, err := mail.ParseAddress(candidate)
+		if err != nil || parsed.Address != candidate {
+			return ""
+		}
+		return candidate
+	}
+	cfg.Server.Contact.Admin.Email = defaultEmail("webmaster", cfg.Server.Contact.Admin.Email, true)
+	cfg.Server.Contact.Security.Email = defaultEmail("security", cfg.Server.Contact.Security.Email, false)
+	cfg.Server.Contact.Abuse.Email = defaultEmail("abuse", cfg.Server.Contact.Abuse.Email, false)
+	cfg.Server.Contact.Postmaster.Email = defaultEmail("postmaster", cfg.Server.Contact.Postmaster.Email, false)
 }
 
 func redactStringMap(values map[string]string) map[string]string {
@@ -1712,6 +1754,7 @@ func LoadConfigFromFile(path string) (*Config, error) {
 		cfg = DefaultConfig()
 		cfg.ConfigDir = filepath.Dir(path)
 	}
+	applyContactMailboxDefaults(cfg)
 	cfg.Web.CSP.ModeExplicit = cspModeExplicit
 	if !portConfigured {
 		cfg.Server.Port, err = firstRunServerPort()
@@ -1762,6 +1805,7 @@ func LoadConfigFromFile(path string) (*Config, error) {
 	}
 	validateRuntimeDataConfig(cfg)
 	validateRateLimitConfig(cfg)
+	validateTrustedProxiesConfig(cfg)
 	validateOverlayConfig(cfg)
 	validateTokensConfig(cfg)
 	validateUpdateConfig(cfg)
@@ -4951,6 +4995,79 @@ func validateRateLimitConfig(cfg *Config) {
 		log.Printf("Warning: invalid limit.global_burst value; using default")
 		cfg.Limit.GlobalBurst = defaults.GlobalBurst
 	}
+	if _, ok := parseDebugBodyLogSize(cfg.Limit.MaxBodySize); !ok {
+		log.Printf("Warning: invalid limit.max_body_size value; using default")
+		cfg.Limit.MaxBodySize = defaults.MaxBodySize
+	}
+	if cfg.Limit.MaxActiveRequests < 1 || cfg.Limit.MaxActiveRequests > 65536 {
+		log.Printf("Warning: invalid limit.max_active_requests value; using default")
+		cfg.Limit.MaxActiveRequests = defaults.MaxActiveRequests
+	}
+	for name, value := range map[string]*string{
+		"read_timeout":  &cfg.Limit.ReadTimeout,
+		"write_timeout": &cfg.Limit.WriteTimeout,
+		"idle_timeout":  &cfg.Limit.IdleTimeout,
+	} {
+		duration, err := time.ParseDuration(strings.TrimSpace(*value))
+		if err != nil || duration <= 0 {
+			log.Printf("Warning: invalid limit.%s value; using default", name)
+			switch name {
+			case "read_timeout":
+				*value = defaults.ReadTimeout
+			case "write_timeout":
+				*value = defaults.WriteTimeout
+			case "idle_timeout":
+				*value = defaults.IdleTimeout
+			}
+		}
+	}
+}
+
+var proxyHeaderNamePattern = regexp.MustCompile(`^[!#$%&'*+\-.^_` + "`" + `|~0-9A-Za-z]{1,64}$`)
+
+func validateTrustedProxiesConfig(cfg *Config) {
+	defaults := DefaultConfig().Server.TrustedProxies
+	if cfg.Server.TrustedProxies.IPHeader == "" {
+		cfg.Server.TrustedProxies.IPHeader = defaults.IPHeader
+	}
+	header := strings.TrimSpace(cfg.Server.TrustedProxies.IPHeader)
+	if !strings.EqualFold(header, "auto") && !proxyHeaderNamePattern.MatchString(header) {
+		log.Printf("Warning: invalid server.proxy.ip_header value; using default")
+		cfg.Server.TrustedProxies.IPHeader = defaults.IPHeader
+	} else if strings.EqualFold(header, "auto") {
+		cfg.Server.TrustedProxies.IPHeader = "auto"
+	} else {
+		cfg.Server.TrustedProxies.IPHeader = header
+	}
+	trusted := make([]string, 0, len(cfg.Server.TrustedProxies.Trusted))
+	invalid := 0
+	for _, entry := range cfg.Server.TrustedProxies.Trusted {
+		entry = strings.TrimSpace(entry)
+		if _, err := netip.ParseAddr(entry); err == nil {
+			trusted = append(trusted, entry)
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(entry); err == nil && prefix == prefix.Masked() {
+			trusted = append(trusted, entry)
+			continue
+		}
+		invalid++
+	}
+	if invalid > 0 {
+		log.Printf("Warning: ignored %d invalid server.proxy.trusted address(es); entries must be IP addresses or CIDRs", invalid)
+	}
+	cfg.Server.TrustedProxies.Trusted = trusted
+}
+
+func defaultMaxActiveRequests() int {
+	value := runtime.NumCPU() * 64
+	if value < 32 {
+		return 32
+	}
+	if value > 4096 {
+		return 4096
+	}
+	return value
 }
 
 func validateTokensConfig(cfg *Config) {

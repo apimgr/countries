@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -14,8 +15,8 @@ var builtInTrustedProxyCIDRs = []string{
 	"192.168.0.0/16", "fc00::/7", "169.254.0.0/16", "fe80::/10",
 }
 
-func buildTrustedProxies(listenAddress string, additional []string) []*net.IPNet {
-	networks := make([]*net.IPNet, 0, len(builtInTrustedProxyCIDRs)+len(additional)+1)
+func buildTrustedProxies(listenAddress string, configured []string) []*net.IPNet {
+	networks := make([]*net.IPNet, 0, len(builtInTrustedProxyCIDRs)+len(configured)+1)
 	addCIDR := func(value string) {
 		_, network, err := net.ParseCIDR(value)
 		if err == nil {
@@ -32,7 +33,7 @@ func buildTrustedProxies(listenAddress string, additional []string) []*net.IPNet
 			addCIDR(ip.Mask(net.CIDRMask(64, 128)).String() + "/64")
 		}
 	}
-	for _, value := range additional {
+	for _, value := range configured {
 		value = strings.TrimSpace(value)
 		if value == "" {
 			continue
@@ -48,17 +49,6 @@ func buildTrustedProxies(listenAddress string, additional []string) []*net.IPNet
 				addCIDR(ip.String() + "/128")
 			}
 			continue
-		}
-		addresses, err := net.LookupIP(value)
-		if err != nil {
-			continue
-		}
-		for _, ip := range addresses {
-			if ipv4 := ip.To4(); ipv4 != nil {
-				addCIDR(ipv4.String() + "/32")
-			} else {
-				addCIDR(ip.String() + "/128")
-			}
 		}
 	}
 	return networks
@@ -101,7 +91,7 @@ func (s *Server) trustedProxyMiddleware(next http.Handler) http.Handler {
 		originalPeer := r.RemoteAddr
 		r = r.WithContext(context.WithValue(r.Context(), originalPeerKey{}, originalPeer))
 		if s.isTrustedPeer(r) {
-			if clientIP := clientIPFromHeaders(r); clientIP != "" {
+			if clientIP := clientIPFromHeaders(r, s.config.Server.TrustedProxies.IPHeader, s.trustedProxies); clientIP != "" {
 				r.RemoteAddr = clientIP
 			}
 		}
@@ -109,20 +99,129 @@ func (s *Server) trustedProxyMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func clientIPFromHeaders(r *http.Request) string {
-	for _, header := range []string{"CF-Connecting-IP", "True-Client-IP", "X-Real-IP", "X-Forwarded-For", "X-Client-IP"} {
-		value := strings.TrimSpace(r.Header.Get(header))
-		if header == "X-Forwarded-For" {
-			if values := strings.Split(value, ","); len(values) > 0 {
-				value = strings.TrimSpace(values[0])
-			}
+func clientIPFromHeaders(r *http.Request, configuredHeader string, trusted []*net.IPNet) string {
+	headers := []string{configuredHeader}
+	if strings.EqualFold(strings.TrimSpace(configuredHeader), "auto") || strings.TrimSpace(configuredHeader) == "" {
+		headers = []string{"X-Forwarded-For", "Forwarded", "CF-Connecting-IP", "True-Client-IP", "X-Real-IP", "X-Client-IP"}
+	}
+	for _, header := range headers {
+		values := r.Header.Values(header)
+		if len(values) == 0 {
+			continue
 		}
-		if host, _, err := net.SplitHostPort(value); err == nil {
-			value = host
+		if strings.EqualFold(header, "Forwarded") {
+			return resolveForwardedClientIP(values, r.RemoteAddr, trusted)
 		}
-		if ip := net.ParseIP(value); ip != nil {
-			return ip.String()
+		if strings.EqualFold(header, "X-Forwarded-For") {
+			return resolveProxyChain(strings.Join(values, ","), r.RemoteAddr, trusted)
 		}
+		if len(values) != 1 {
+			return ""
+		}
+		return normalizedProxyIP(values[0])
 	}
 	return ""
+}
+
+func resolveForwardedClientIP(values []string, peer string, trusted []*net.IPNet) string {
+	var hops []string
+	for _, value := range values {
+		for _, element := range splitForwardedElements(value) {
+			for _, parameter := range strings.Split(element, ";") {
+				name, value, ok := strings.Cut(strings.TrimSpace(parameter), "=")
+				if ok && strings.EqualFold(strings.TrimSpace(name), "for") {
+					hops = append(hops, strings.TrimSpace(value))
+					break
+				}
+			}
+		}
+	}
+	return resolveProxyHops(hops, peer, trusted)
+}
+
+func splitForwardedElements(value string) []string {
+	var elements []string
+	start := 0
+	quoted, escaped := false, false
+	for index, char := range value {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quoted && char == '\\' {
+			escaped = true
+			continue
+		}
+		if char == '"' {
+			quoted = !quoted
+			continue
+		}
+		if char == ',' && !quoted {
+			elements = append(elements, value[start:index])
+			start = index + 1
+		}
+	}
+	return append(elements, value[start:])
+}
+
+func resolveProxyChain(value, peer string, trusted []*net.IPNet) string {
+	hops := strings.Split(value, ",")
+	return resolveProxyHops(hops, peer, trusted)
+}
+
+func resolveProxyHops(hops []string, peer string, trusted []*net.IPNet) string {
+	if len(hops) > 32 {
+		hops = hops[len(hops)-32:]
+	}
+	nearest := normalizedProxyIP(peer)
+	for index := len(hops) - 1; index >= 0; index-- {
+		ip := normalizedProxyIP(hops[index])
+		if ip == "" {
+			return nearest
+		}
+		if proxyIPTrusted(ip, trusted) {
+			nearest = ip
+			continue
+		}
+		return ip
+	}
+	if len(hops) > 0 {
+		return normalizedProxyIP(hops[0])
+	}
+	return nearest
+}
+
+func normalizedProxyIP(value string) string {
+	value = strings.TrimSpace(value)
+	if unquoted, err := strconv.Unquote(value); err == nil {
+		value = unquoted
+	}
+	if host, _, err := net.SplitHostPort(value); err == nil {
+		value = host
+	}
+	value = strings.Trim(value, "[]")
+	if zone := strings.LastIndexByte(value, '%'); zone >= 0 {
+		value = value[:zone]
+	}
+	ip := net.ParseIP(value)
+	if ip == nil {
+		return ""
+	}
+	if ipv4 := ip.To4(); ipv4 != nil {
+		return ipv4.String()
+	}
+	return ip.String()
+}
+
+func proxyIPTrusted(value string, trusted []*net.IPNet) bool {
+	ip := net.ParseIP(value)
+	if ip == nil {
+		return false
+	}
+	for _, network := range trusted {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }

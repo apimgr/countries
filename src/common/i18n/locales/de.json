@@ -102,6 +102,8 @@
   "error.title": "Anfragefehler",
   "error.not_found": "Die angeforderte Seite wurde nicht gefunden.",
   "error.generic": "Die Anfrage konnte nicht abgeschlossen werden. Versuchen Sie es erneut oder kehren Sie zur Startseite zurück.",
+  "error.csrf_retry": "Laden Sie die Seite neu und senden Sie das Formular erneut ab.",
+  "error.back_to_form": "Zum Formular zurückkehren",
   "error.home": "Zur Startseite",
   "contact.captcha.solve": "Lösen Sie diese Rechenaufgabe:",
   "about.description_heading": "Über diesen Service",

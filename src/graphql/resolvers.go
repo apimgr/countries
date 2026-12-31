@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -269,10 +268,6 @@ func (q *queryResolver) Nearby(_ context.Context, args struct {
 
 func (q *queryResolver) Count() *countResolver {
 	return &countResolver{count: int32(q.service.Count())}
-}
-func (q *queryResolver) CountText() string { return strconv.Itoa(q.service.Count()) }
-func (q *queryResolver) StatsText() string {
-	return "Total Countries: " + strconv.Itoa(q.service.Count()) + "\nVersion: " + q.version + "\nData Source: embedded country dataset\n"
 }
 
 type countResolver struct{ count int32 }

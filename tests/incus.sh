@@ -388,8 +388,8 @@ for route in / /search?q=Japan /coordinates?lat=40.7128\&lon=-74.0060 /server/ab
  body=$(curl -q -LSsf --max-time 15 "$base$route") || { fail "GET $route"; continue; }
  [ -n "$body" ] && pass "GET $route" || fail "empty GET $route"
 done
-check "stats text endpoint" sh -c "curl -q -LSsf '$base/api/v1/stats.txt' | grep 'Total Countries: 249'"
-check "count text endpoint" sh -c "curl -q -LSsf '$base/api/v1/count.txt' | grep 249"
+check "stats text representation" sh -c "curl -q -LSsf '$base/api/v1/stats.txt' | grep 'total_countries: 249'"
+check "count text representation" sh -c "curl -q -LSsf '$base/api/v1/count.txt' | grep 249"
 check "GraphQL countries query" sh -c "curl -q -LSsf -H 'Content-Type: application/json' -d '{\"query\":\"{ countries { name { common } } }\"}' '$base/api/v1/server/graphql' | grep Japan"
 check "GraphQL countries GET query" sh -c "curl -q -LSsf '$base/api/v1/server/graphql?query=%7B%20countries%20%7B%20name%20%7B%20common%20%7D%20%7D%20%7D' | grep Japan"
 check "GraphQL alias" sh -c "curl -q -LSsf -H 'Content-Type: application/json' -d '{\"query\":\"{ countries { name { common } } }\"}' '$base/api/graphql' | grep Japan"

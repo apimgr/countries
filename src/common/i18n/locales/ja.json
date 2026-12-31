@@ -102,6 +102,8 @@
   "error.title": "リクエストエラー",
   "error.not_found": "指定されたページが見つかりません。",
   "error.generic": "リクエストを完了できませんでした。もう一度試すか、ホームに戻ってください。",
+  "error.csrf_retry": "ページを再読み込みして、もう一度フォームを送信してください。",
+  "error.back_to_form": "フォームに戻る",
   "error.home": "ホームに戻る",
   "contact.captcha.solve": "次の計算問題を解いてください：",
   "about.description_heading": "このサービスについて",

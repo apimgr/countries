@@ -104,7 +104,7 @@ image-scan:
       trap 'rm -r -- "$SCAN_DIR"' EXIT
       for variant in standard devel; do
         if [ "$variant" = standard ]; then dockerfile=docker/Dockerfile; tag=countries:ci; else dockerfile=docker/Dockerfile.dev; tag=countries:devel; fi
-        docker build -t "$tag" -f "$dockerfile" .
+        docker build --pull --no-cache -t "$tag" -f "$dockerfile" .
         bash .github/scripts/verify-container-image.sh "$tag"
         docker save "$tag" -o "$SCAN_DIR/${variant}.tar"
         docker run --rm --no-healthcheck --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" --memory=1g --cpus=2 --cpu-shares=256 -v "$SCAN_DIR:/scan:ro" aquasec/trivy:latest@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --input "/scan/${variant}.tar" --exit-code 1 --severity CRITICAL,HIGH

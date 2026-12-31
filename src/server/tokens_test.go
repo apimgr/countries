@@ -158,7 +158,7 @@ func TestOwnerTokenPageIssueRestoreAndMasking(t *testing.T) {
 	}
 	var csrf string
 	for _, cookie := range page.Result().Cookies() {
-		if cookie.Name == "csrf_token" {
+		if cookie.Name == csrfCookieName {
 			csrf = cookie.Value
 		}
 	}
@@ -168,7 +168,7 @@ func TestOwnerTokenPageIssueRestoreAndMasking(t *testing.T) {
 	form := url.Values{"csrf_token": []string{csrf}}
 	request := httptest.NewRequest(http.MethodPost, "/server/preferences/token/create", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	request.AddCookie(&http.Cookie{Name: "csrf_token", Value: csrf})
+	request.AddCookie(&http.Cookie{Name: csrfCookieName, Value: csrf})
 	created := httptest.NewRecorder()
 	s.router.ServeHTTP(created, request)
 	if created.Code != http.StatusSeeOther || created.Header().Get("Cache-Control") != "no-store" {
@@ -211,7 +211,7 @@ func TestOwnerTokenPageIssueRestoreAndMasking(t *testing.T) {
 	if masked.Code != http.StatusOK || strings.Contains(masked.Body.String(), ownerCookie.Value) || !strings.Contains(masked.Body.String(), "••") {
 		t.Fatalf("token page did not mask saved token: status=%d body=%q", masked.Code, masked.Body.String())
 	}
-	maskedCSRF := findCookie(masked.Result().Cookies(), "csrf_token")
+	maskedCSRF := findCookie(masked.Result().Cookies(), csrfCookieName)
 	if maskedCSRF == nil {
 		t.Fatal("authenticated token page did not issue a CSRF cookie")
 	}
@@ -247,14 +247,14 @@ func TestOwnerTokenPageIssueRestoreAndMasking(t *testing.T) {
 	s.router.ServeHTTP(restorePage, httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil))
 	var restoreCSRF string
 	for _, cookie := range restorePage.Result().Cookies() {
-		if cookie.Name == "csrf_token" {
+		if cookie.Name == csrfCookieName {
 			restoreCSRF = cookie.Value
 		}
 	}
 	restoreForm := url.Values{"csrf_token": []string{restoreCSRF}, "primary_token": []string{ownerCookie.Value}}
 	restoreRequest := httptest.NewRequest(http.MethodPost, "/server/preferences/token/restore", strings.NewReader(restoreForm.Encode()))
 	restoreRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	restoreRequest.AddCookie(&http.Cookie{Name: "csrf_token", Value: restoreCSRF})
+	restoreRequest.AddCookie(&http.Cookie{Name: csrfCookieName, Value: restoreCSRF})
 	restored := httptest.NewRecorder()
 	s.router.ServeHTTP(restored, restoreRequest)
 	if restored.Code != http.StatusSeeOther || restored.Header().Get("Location") != "/server/preferences/tokens?status=restored" {
@@ -266,7 +266,7 @@ func TestOwnerTokenPageIssueRestoreAndMasking(t *testing.T) {
 	invalidRestoreForm := url.Values{"csrf_token": []string{restoreCSRF}, "primary_token": []string{"invalid-owner-token"}}
 	invalidRestoreRequest := httptest.NewRequest(http.MethodPost, "/server/preferences/token/restore", strings.NewReader(invalidRestoreForm.Encode()))
 	invalidRestoreRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	invalidRestoreRequest.AddCookie(&http.Cookie{Name: "csrf_token", Value: restoreCSRF})
+	invalidRestoreRequest.AddCookie(&http.Cookie{Name: csrfCookieName, Value: restoreCSRF})
 	invalidRestore := httptest.NewRecorder()
 	s.router.ServeHTTP(invalidRestore, invalidRestoreRequest)
 	if invalidRestore.Code != http.StatusSeeOther || invalidRestore.Header().Get("Location") != "/server/preferences/tokens?error=invalid" {
@@ -636,7 +636,7 @@ func TestLinkedTokenWebUpdateRevokeAndForgetFlows(t *testing.T) {
 	pageRequest.AddCookie(&http.Cookie{Name: ownerTokenCookieName, Value: raw})
 	page := httptest.NewRecorder()
 	s.router.ServeHTTP(page, pageRequest)
-	csrf := findCookie(page.Result().Cookies(), "csrf_token")
+	csrf := findCookie(page.Result().Cookies(), csrfCookieName)
 	if page.Code != http.StatusOK || csrf == nil {
 		t.Fatalf("owner tokens page status=%d csrf=%+v body=%s", page.Code, csrf, page.Body.String())
 	}
@@ -680,7 +680,7 @@ func TestPrimaryTokenRevocationWebRequiresLastFourAndDeletesOwner(t *testing.T) 
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `id="revoke-primary-title"`) || !strings.Contains(page.Body.String(), primary.Last4) {
 		t.Fatalf("primary revoke card missing: status=%d body=%q", page.Code, page.Body.String())
 	}
-	csrf := findCookie(page.Result().Cookies(), "csrf_token")
+	csrf := findCookie(page.Result().Cookies(), csrfCookieName)
 	if csrf == nil {
 		t.Fatal("tokens page did not issue CSRF cookie")
 	}

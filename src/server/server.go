@@ -79,6 +79,7 @@ func EmailTemplateFS() fs.FS {
 type Server struct {
 	router                 *chi.Mux
 	apiHandlers            *chi.Mux
+	routeRegistry          *RouteRegistry
 	db                     *sql.DB
 	contactKey             []byte
 	contactPreviousKey     []byte
@@ -90,6 +91,13 @@ type Server struct {
 	dataDir                string
 	auditLogDir            string
 	accessLogMu            sync.Mutex
+	httpServerMu           sync.Mutex
+	httpListenerSpecs      []httpListenerSpec
+	httpServers            *httpServerGeneration
+	activeRequestMu        sync.Mutex
+	activeRequests         int
+	transferMu             sync.Mutex
+	transfersByClient      map[string]int
 	logDir                 string
 	templates              map[string]*template.Template
 	version                string
@@ -162,7 +170,7 @@ func New(countriesService *countries.Service, cfg *config.Config, address, port,
 		commit:               commit,
 		startedAt:            time.Now().UTC(),
 		healthStats:          newHealthCounters(),
-		trustedProxies:       buildTrustedProxies(address, cfg.Server.TrustedProxies.Additional),
+		trustedProxies:       buildTrustedProxies(address, cfg.Server.TrustedProxies.Trusted),
 		learnedCORSOrigins:   make(map[string]struct{}),
 		rateLimiter:          newRateLimiter(cfg.Limit, db),
 		floodRequests:        make(map[string][]requestFloodHit),
@@ -285,6 +293,7 @@ func New(countriesService *countries.Service, cfg *config.Config, address, port,
 		"markdownToHTML":   markdownToHTML,
 		"trackingScript":   s.trackingScript,
 		"trackingNoscript": s.trackingNoscript,
+		"csrfField":        csrfFormField,
 		"toastContainer":   func(lang string) template.HTML { return template.HTML(s.toastContainer(lang)) },
 		"consentRequired": func(r *http.Request) bool {
 			return r != nil && r.URL.Query().Get("consent_required") == "1"
@@ -312,14 +321,23 @@ func New(countriesService *countries.Service, cfg *config.Config, address, port,
 			return ""
 		},
 	})
-	graphqlHandler, err := graphqlapi.NewHandler(countriesService, version)
+	s.setupRoutes()
+	if s.routeRegistry != nil {
+		definitions, definitionErr := swagger.RouteDefinitions()
+		if definitionErr != nil {
+			panic(fmt.Errorf("initialize route metadata: %w", definitionErr))
+		}
+		s.routeRegistry.ApplyRouteDefinitions(definitions)
+		if registryErr := s.routeRegistry.Validate(); registryErr != nil {
+			panic(fmt.Errorf("validate route registry: %w", registryErr))
+		}
+	}
+	graphqlHandler, err := graphqlapi.NewHandler(countriesService, version, s.graphqlRouteMetadata())
 	if err != nil {
-		log.Printf("Warning: could not initialize GraphQL schema: %v", err)
+		panic(fmt.Errorf("initialize GraphQL schema: %w", err))
 	} else {
 		s.graphqlHandler = graphqlHandler
 	}
-
-	s.setupRoutes()
 	if graphqlHandler != nil {
 		graphqlHandler.SetAPIReader(func(ctx context.Context, request *http.Request, path string) (json.RawMessage, error) {
 			if s.apiHandlers == nil {
@@ -384,7 +402,44 @@ func (s *Server) OverlayHandler() http.Handler { return s.router }
 
 // OpenAPISpec returns the OpenAPI document for the registered application routes.
 func (s *Server) OpenAPISpec() (map[string]interface{}, error) {
-	return swagger.Spec(s.version, s.router)
+	return s.routeOpenAPISpec()
+}
+
+func (s *Server) graphqlRouteMetadata() []graphqlapi.RouteMetadata {
+	if s.routeRegistry == nil {
+		return nil
+	}
+	routes := s.routeRegistry.Routes()
+	metadata := make([]graphqlapi.RouteMetadata, 0, len(routes))
+	for _, route := range routes {
+		metadata = append(metadata, graphqlapi.RouteMetadata{
+			Method: route.Method, Kind: route.Kind, Path: route.Path,
+			OperationID: route.OperationID, Auth: route.Auth,
+			Listed: route.Listed, Internal: route.Internal, Binary: route.Binary,
+		})
+	}
+	return metadata
+}
+
+func (s *Server) routeOpenAPISpec() (map[string]interface{}, error) {
+	if s.routeRegistry == nil {
+		return swagger.Spec(s.version, s.router)
+	}
+	routes := s.routeRegistry.Routes()
+	records := make([]swagger.RouteRecord, 0, len(routes))
+	for _, route := range routes {
+		if route.Kind != "api" || route.Internal || !route.Listed {
+			continue
+		}
+		records = append(records, swagger.RouteRecord{
+			Method: route.Method, Path: route.Path, OperationID: route.OperationID,
+			Summary: route.Summary, Auth: route.Auth, Listed: route.Listed,
+			Internal: route.Internal, Request: route.Request, Response: route.Response,
+			Primary: route.Primary, Message: route.Message, Binary: route.Binary,
+			Class: route.Class, PathParams: route.PathParams, Metadata: route.Metadata,
+		})
+	}
+	return swagger.Spec(s.version, s.router, records)
 }
 
 // TorOverlayHandler adds the Tor-specific aggregate request metric.
@@ -534,6 +589,7 @@ func (s *Server) renderTemplateResponse(w http.ResponseWriter, r *http.Request, 
 		renderFallbackError(w, r, http.StatusInternalServerError)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/plain") {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
@@ -551,6 +607,10 @@ func (s *Server) renderTemplateResponse(w http.ResponseWriter, r *http.Request, 
 	if _, err := w.Write(rendered.Bytes()); err != nil {
 		log.Printf("Write rendered template %q: %v", name, err)
 	}
+}
+
+func csrfFormField(value string) template.HTML {
+	return template.HTML(`<input type="hidden" name="csrf_token" value="` + template.HTMLEscapeString(value) + `">`)
 }
 
 func renderHTMLText(document []byte, width int) []byte {
@@ -657,7 +717,11 @@ func renderFallbackError(w http.ResponseWriter, r *http.Request, status int) {
 }
 
 func (s *Server) setupRoutes() {
-	r := withHeadRoutes(s.router)
+	s.routeRegistry = newRouteRegistry()
+	r := registryRouter{Router: withHeadRoutes(s.router), registry: s.routeRegistry}
+	r.Use(s.configReloadMiddleware)
+	r.Use(s.requestLimitsMiddleware)
+	r.Use(s.requestDeadlineMiddleware)
 	r.Use(requestIDMiddleware)
 	r.Use(s.requestTimeZoneMiddleware)
 	r.Use(s.authenticationResponseFloorMiddleware)
@@ -670,10 +734,10 @@ func (s *Server) setupRoutes() {
 	r.Use(s.securityHeadersMiddleware)
 	r.Use(s.serverTimingMiddleware)
 	r.Use(s.privacySignalMiddleware)
+	r.Use(s.csrfMiddleware)
 	r.Use(s.secFetchValidationMiddleware)
-	r.Use(s.configReloadMiddleware)
 	r.Use(s.maintenanceWriteMiddleware)
-	r.Use(apiContentNegotiation)
+	r.Use(apiContentNegotiationWithRegistry(s.routeRegistry))
 	r.Use(s.publicNotificationsMiddleware)
 	r.Use(s.healthStatsMiddleware)
 	if s.metrics != nil {
@@ -812,7 +876,10 @@ func (s *Server) setupRoutes() {
 	s.apiHandlers = chi.NewRouter()
 	s.apiHandlers.Use(headResponseMiddleware)
 	r.Route(api.APIBasePath(), s.registerAPIRoutes)
-	withHeadRoutes(s.apiHandlers).Route(api.APIBasePath(), s.registerAPIRoutes)
+	r.Get(api.APIBasePath(), s.handleAutodiscover)
+	apiRouter := withHeadRoutes(s.apiHandlers)
+	apiRouter.Route(api.APIBasePath(), s.registerAPIRoutes)
+	apiRouter.Get(api.APIBasePath(), s.handleAutodiscover)
 
 	// Stable discovery aliases serve the same handlers directly.
 	r.Get("/api/healthz", s.handleHealthAPI)
@@ -920,6 +987,8 @@ func (s *Server) ApplyReloadedConfig(cfg *config.Config) {
 	s.config = cfg
 	s.rateLimiter.config = cfg.Limit
 	s.allowlist = s.buildAllowlist()
+	s.trustedProxies = buildTrustedProxies(cfg.Server.Address, cfg.Server.TrustedProxies.Trusted)
+	s.replaceHTTPServerGeneration()
 	allowlisted := make([]string, 0, len(cfg.Server.Security.Allowlist))
 	for _, entry := range cfg.Server.Security.Allowlist {
 		allowlisted = append(allowlisted, entry.CIDR)
@@ -1053,9 +1122,8 @@ func (s *Server) requireDebugOperator(next http.Handler) http.Handler {
 
 func (s *Server) registerAPIRoutes(r chi.Router) {
 	r = withHeadRoutes(r)
-	r.Get("/", s.handleAutodiscover)
 	r.Get("/homepage", s.handleHomepageAPI)
-	r.Get("/cli/binaries/{filename}", s.handleCLIBinary)
+	r.With(s.downloadTransferMiddleware).Get("/cli/binaries/{filename}", s.handleCLIBinary)
 	r.Get("/server/preferences", s.handlePreferencesAPI)
 	r.Get("/server/preferences/sync/import", s.handlePreferencesImport)
 	r.Post("/server/preferences/sync", s.handlePreferencesSyncAPI)
@@ -1095,9 +1163,7 @@ func (s *Server) registerAPIRoutes(r chi.Router) {
 	r.Post("/coordinates", s.handleFindNearestCountryPost)
 	r.Get("/nearby", s.handleFindNearby)
 	r.Get("/stats", s.handleStats)
-	r.Get("/stats.txt", s.handleStatsTxt)
 	r.Get("/count", s.handleCount)
-	r.Get("/count.txt", s.handleCountTxt)
 }
 
 func (s *Server) handleAutodiscover(w http.ResponseWriter, r *http.Request) {
@@ -1891,6 +1957,7 @@ func (s *Server) RunListenersWithPrebound(ctx context.Context, httpAddr, httpsAd
 	type listenerServer struct {
 		server   *http.Server
 		listener net.Listener
+		handler  http.Handler
 	}
 	servers := make([]listenerServer, 0, 5)
 	startedServing := false
@@ -1922,13 +1989,14 @@ func (s *Server) RunListenersWithPrebound(ctx context.Context, httpAddr, httpsAd
 		if err != nil {
 			return fmt.Errorf("listen on HTTP address %s: %w", httpAddr, err)
 		}
-		servers = append(servers, listenerServer{server: &http.Server{Handler: handler}, listener: listener})
+		servers = append(servers, listenerServer{server: s.newHTTPServer(handler), listener: listener, handler: handler})
 		if loopbackAddr, required := internalLoopbackAddress(listener); required {
 			internalListener, listenErr := net.Listen("tcp", loopbackAddr)
 			if listenErr != nil {
 				return fmt.Errorf("listen on internal HTTP address %s: %w", loopbackAddr, listenErr)
 			}
-			servers = append(servers, listenerServer{server: &http.Server{Handler: s.internalListenerHandler(s.router)}, listener: internalListener})
+			internalHandler := s.internalListenerHandler(s.router)
+			servers = append(servers, listenerServer{server: s.newHTTPServer(internalHandler), listener: internalListener, handler: internalHandler})
 		}
 	}
 	if httpsAddr != "" {
@@ -1945,7 +2013,7 @@ func (s *Server) RunListenersWithPrebound(ctx context.Context, httpAddr, httpsAd
 		if err != nil {
 			return fmt.Errorf("listen on HTTPS address %s: %w", httpsAddr, err)
 		}
-		servers = append(servers, listenerServer{server: &http.Server{Handler: s.router}, listener: tls.NewListener(listener, tlsConfig)})
+		servers = append(servers, listenerServer{server: s.newHTTPServer(s.router), listener: tls.NewListener(listener, tlsConfig), handler: s.router})
 		if loopbackAddr, required := internalLoopbackAddress(listener); required {
 			alreadyBound := false
 			for _, item := range servers {
@@ -1959,41 +2027,51 @@ func (s *Server) RunListenersWithPrebound(ctx context.Context, httpAddr, httpsAd
 				if listenErr != nil {
 					return fmt.Errorf("listen on internal HTTPS address %s: %w", loopbackAddr, listenErr)
 				}
-				servers = append(servers, listenerServer{server: &http.Server{Handler: s.internalListenerHandler(s.router)}, listener: tls.NewListener(internalListener, tlsConfig)})
+				internalHandler := s.internalListenerHandler(s.router)
+				servers = append(servers, listenerServer{server: s.newHTTPServer(internalHandler), listener: tls.NewListener(internalListener, tlsConfig), handler: internalHandler})
 			}
 		}
 	}
 	if len(servers) == 0 {
 		return fmt.Errorf("at least one HTTP or HTTPS listener is required")
 	}
-	errChan := make(chan error, len(servers))
+	listenerSpecs := make([]httpListenerSpec, 0, len(servers))
+	initialServers := make([]*http.Server, 0, len(servers))
 	for _, item := range servers {
-		item := item
-		go func() {
-			if err := item.server.Serve(item.listener); err != nil && err != http.ErrServerClosed {
-				errChan <- err
-			}
-		}()
+		listenerSpecs = append(listenerSpecs, httpListenerSpec{listener: item.listener, handler: item.handler})
+		initialServers = append(initialServers, item.server)
+	}
+	s.installHTTPServerGeneration(listenerSpecs, initialServers)
+	defer s.clearHTTPServerGeneration()
+	errChan := make(chan error, len(servers))
+	for index, item := range servers {
+		go s.serveListener(ctx, index, item.listener, errChan)
 	}
 	startedServing = true
 
 	select {
 	case <-ctx.Done():
 		s.shuttingDown.Store(true)
+		for _, item := range servers {
+			_ = item.listener.Close()
+		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		var shutdownErr error
-		for _, item := range servers {
-			if err := item.server.Shutdown(shutdownCtx); err != nil && shutdownErr == nil {
+		for _, server := range s.currentHTTPServers() {
+			if err := server.Shutdown(shutdownCtx); err != nil && shutdownErr == nil {
 				shutdownErr = err
 			}
 		}
 		return shutdownErr
 	case err := <-errChan:
+		for _, item := range servers {
+			_ = item.listener.Close()
+		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		for _, item := range servers {
-			_ = item.server.Shutdown(shutdownCtx)
+		for _, server := range s.currentHTTPServers() {
+			_ = server.Shutdown(shutdownCtx)
 		}
 		return err
 	}
@@ -2396,53 +2474,24 @@ func (s *Server) handleLLMS(w http.ResponseWriter, r *http.Request) {
 	requestsPerMinute := float64(readLimit.Requests) * 60 / float64(readLimit.Window)
 	fmt.Fprintf(&content, "# %s\n> %s\n\n## API\nBase URL: %s\nAuthentication: Public country reads require no authentication; protected operations are marked below.\nRate limit: %.2f requests/minute for public reads (configured %d requests per %d seconds).\nMCP: %s (Streamable HTTP; bearer token required)\n\n", name, description, s.BuildURL(r, api.APIBasePath()), requestsPerMinute, readLimit.Requests, readLimit.Window, s.BuildURL(r, "/mcp"))
 	if s.config.Web.LLMS.IncludeEndpoints {
-		specification, err := swagger.Spec(s.version, s.router)
-		if err != nil {
-			http.Error(w, "AI discovery is temporarily unavailable", http.StatusInternalServerError)
-			return
-		}
-		paths, _ := specification["paths"].(map[string]interface{})
-		pathNames := make([]string, 0, len(paths))
-		for path := range paths {
-			if strings.HasPrefix(path, "/api/") || path == "/mcp" {
-				if strings.Contains(path, "/metrics") || strings.Contains(path, "/debug/") {
-					continue
-				}
-				pathNames = append(pathNames, path)
-			}
-		}
-		sort.Strings(pathNames)
 		content.WriteString("## Endpoints\n")
-		content.WriteString("- GET /server/healthz — Health check (no authentication)\n- GET /server/about — Server information (no authentication)\n")
-		for _, path := range pathNames {
-			operations, _ := paths[path].(map[string]interface{})
-			methods := make([]string, 0, len(operations))
-			for method := range operations {
-				methods = append(methods, method)
-			}
-			sort.Strings(methods)
-			for _, method := range methods {
-				operation, _ := operations[method].(map[string]interface{})
-				if operation == nil {
+		if s.routeRegistry != nil {
+			for _, route := range s.routeRegistry.Routes() {
+				if route.Kind != "api" || route.Internal || !route.Listed || route.Metadata == nil {
 					continue
 				}
-				summary, _ := operation["summary"].(string)
-				security, protected := operation["security"].([]interface{})
-				if protected && len(security) == 0 {
-					protected = false
+				fmt.Fprintf(&content, "- %s %s", route.Method, route.Path)
+				if route.Summary != "" {
+					fmt.Fprintf(&content, " — %s", route.Summary)
 				}
-				fmt.Fprintf(&content, "- %s %s", strings.ToUpper(method), path)
-				if summary != "" {
-					fmt.Fprintf(&content, " — %s", summary)
-				}
-				if protected {
-					content.WriteString(" (bearer token required)")
+				if route.Auth != "none" {
+					fmt.Fprintf(&content, " (auth: %s)", route.Auth)
 				}
 				content.WriteByte('\n')
 				if s.config.Web.LLMS.IncludeSchemas {
 					details := make(map[string]interface{})
 					for _, key := range []string{"parameters", "requestBody", "responses"} {
-						if value, ok := operation[key]; ok {
+						if value, ok := route.Metadata[key]; ok {
 							details[key] = value
 						}
 					}
@@ -2455,6 +2504,11 @@ func (s *Server) handleLLMS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if s.config.Web.LLMS.IncludeSchemas {
+			specification, err := s.routeOpenAPISpec()
+			if err != nil {
+				http.Error(w, "AI discovery is temporarily unavailable", http.StatusInternalServerError)
+				return
+			}
 			if components, ok := specification["components"].(map[string]interface{}); ok {
 				if schemas, ok := components["schemas"]; ok {
 					if encoded, err := json.MarshalIndent(schemas, "", "  "); err == nil {
@@ -2754,21 +2808,11 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleStatsTxt(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/plain")
-	_, _ = w.Write([]byte("Total Countries: " + strconv.Itoa(s.countriesService.Count()) + "\nVersion: " + s.version + "\nData Source: embedded country dataset\n"))
-}
-
 func (s *Server) handleCount(w http.ResponseWriter, r *http.Request) {
 	s.jsonResponse(w, map[string]interface{}{
 		"ok":   true,
 		"data": map[string]interface{}{"count": s.countriesService.Count()},
 	})
-}
-
-func (s *Server) handleCountTxt(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/plain")
-	_, _ = w.Write([]byte(strconv.Itoa(s.countriesService.Count())))
 }
 
 func validCoordinates(lat, lon float64) bool {
@@ -2787,10 +2831,14 @@ func (s *Server) errorResponse(w http.ResponseWriter, r *http.Request, message s
 		code = "NOT_FOUND"
 	case http.StatusForbidden:
 		code = "FORBIDDEN"
+	case http.StatusTooManyRequests:
+		code = "RATE_LIMITED"
 	case http.StatusMethodNotAllowed:
 		code = "METHOD_NOT_ALLOWED"
 	case http.StatusServiceUnavailable:
 		code = "SERVICE_UNAVAILABLE"
+	case http.StatusRequestEntityTooLarge:
+		code = "PAYLOAD_TOO_LARGE"
 	case http.StatusInternalServerError:
 		code = "INTERNAL_ERROR"
 	}
@@ -2800,6 +2848,7 @@ func (s *Server) errorResponse(w http.ResponseWriter, r *http.Request, message s
 	if acceptsHTML(r) && !strings.HasPrefix(r.URL.Path, "/api/") && s.templates != nil {
 		data := s.pageContext(w, r, r.URL.Path)
 		data["StatusCode"] = status
+		data["CSRFError"] = code == "CSRF_FAILED"
 		if status == http.StatusNotFound {
 			data["ErrorMessage"] = i18n.Translate(data["Lang"].(string), "error.not_found")
 		} else if status >= http.StatusInternalServerError {

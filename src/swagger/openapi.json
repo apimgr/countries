@@ -1419,7 +1419,34 @@
     },
     "/api/graphql.txt": {
       "get": {
+        "deprecated": true,
         "operationId": "getGraphqlText",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "variables",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "operationName",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -1529,6 +1556,7 @@
     },
     "/api/swagger.txt": {
       "get": {
+        "deprecated": true,
         "operationId": "getSwaggerText",
         "responses": {
           "200": {
@@ -1791,6 +1819,28 @@
     "/api/v1/coordinates.txt": {
       "get": {
         "operationId": "getCoordinatesText",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "lat",
+            "required": true,
+            "schema": {
+              "maximum": 90,
+              "minimum": -90,
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lon",
+            "required": true,
+            "schema": {
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -1854,10 +1904,10 @@
                 }
               }
             },
-            "description": "Country count"
+            "description": "Plain-text response"
           }
         },
-        "summary": "Read the plain-text country count"
+        "summary": "Plain-text response"
       }
     },
     "/api/v1/countries": {
@@ -1982,6 +2032,67 @@
     "/api/v1/countries.txt": {
       "get": {
         "operationId": "getCountriesText",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 250,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "region",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "language",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -2100,6 +2211,48 @@
     "/api/v1/countries/search.txt": {
       "get": {
         "operationId": "getCountriesSearchText",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "region",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "currency",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "language",
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -2180,6 +2333,17 @@
     "/api/v1/countries/{code}.txt": {
       "get": {
         "operationId": "getCountriesCodeText",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "pattern": "^([A-Za-z]{2}|[A-Za-z]{3}|[0-9]{3})$",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -2243,6 +2407,15 @@
     "/api/v1/homepage.txt": {
       "get": {
         "operationId": "getHomepageText",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "lang",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -2353,6 +2526,39 @@
     "/api/v1/nearby.txt": {
       "get": {
         "operationId": "getNearbyText",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "lat",
+            "required": true,
+            "schema": {
+              "maximum": 90,
+              "minimum": -90,
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lon",
+            "required": true,
+            "schema": {
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "radius",
+            "required": false,
+            "schema": {
+              "default": 500,
+              "maximum": 20038,
+              "minimum": 0,
+              "type": "number"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -2673,6 +2879,16 @@
     "/api/v1/server/contact.txt": {
       "get": {
         "operationId": "getContactText",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "security_id",
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -2860,7 +3076,33 @@
     },
     "/api/v1/server/graphql.txt": {
       "get": {
-        "operationId": "getGraphqlTextAtapiv1servergraphqlTexttxt",
+        "operationId": "getGraphqlAtapiv1servergraphqlText",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "variables",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "operationName",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -3250,6 +3492,11 @@
             "description": "Current preference state, share URL, and short code"
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "summary": "Export guest preferences"
       },
       "post": {
@@ -3335,6 +3582,11 @@
             "description": "No supported preference value was supplied"
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "summary": "Import guest preferences from a code"
       }
     },
@@ -3353,6 +3605,11 @@
             "description": "Plain-text response"
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "summary": "Plain-text response"
       }
     },
@@ -3376,6 +3633,11 @@
             "description": "Applied and ignored preference names"
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "summary": "Import guest preferences from a share link"
       }
     },
@@ -3394,6 +3656,11 @@
             "description": "Plain-text response"
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "summary": "Plain-text response"
       }
     },
@@ -4494,7 +4761,7 @@
     },
     "/api/v1/server/swagger.txt": {
       "get": {
-        "operationId": "getSwaggerTextAtapiv1serverswaggerTexttxt",
+        "operationId": "getSwaggerAtapiv1serverswaggerText",
         "responses": {
           "200": {
             "content": {
@@ -4612,10 +4879,10 @@
                 }
               }
             },
-            "description": "Dataset statistics"
+            "description": "Plain-text response"
           }
         },
-        "summary": "Read plain-text dataset statistics"
+        "summary": "Plain-text response"
       }
     },
     "/mcp": {

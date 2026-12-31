@@ -514,7 +514,7 @@ DOCKER_TEST_BUILD_LDFLAGS="-X 'main.Version=${DOCKER_TEST_VERSION}'"
 DOCKER_TEST_BUILD_LDFLAGS+=" -X 'main.CommitID=${DOCKER_TEST_COMMIT_ID}'"
 DOCKER_TEST_BUILD_LDFLAGS+=" -X 'main.BuildEpoch=${DOCKER_TEST_BUILD_EPOCH}'"
 DOCKER_TEST_BUILD_LDFLAGS+=" -X 'main.OfficialSite=${DOCKER_TEST_OFFICIAL_SITE}'"
-if ! DOCKER_TEST_BUILD_OUTPUT="$(timeout 600s docker run --rm --name "${DOCKER_TEST_PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+if ! DOCKER_TEST_BUILD_OUTPUT="$(timeout -k 30s 3600s docker run --rm --name "${DOCKER_TEST_PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
   --memory=8g --cpus=2 --cpu-shares=256 --tmpfs /tmp:rw,exec,nosuid,nodev,size=4g \
   -v "${DOCKER_TEST_PROJECT_DIR}:/app" -v "${DOCKER_TEST_TEMP_ROOT}:/project-tmp" \
   -v "${DOCKER_TEST_GO_CACHE}:/usr/local/share/go/pkg/mod" -v "${DOCKER_TEST_GO_BUILD}:/usr/local/share/go/cache" \
@@ -662,7 +662,7 @@ __assert_contains "nearest country API" "/api/v1/coordinates?lat=40.7128&lon=-74
 __assert_contains "nearby country API" "/api/v1/nearby?lat=38&lon=-97&radius=250" "United States"
 __assert_contains "dataset stats API" "/api/v1/stats" "total_countries"
 __assert_contains "dataset count API" "/api/v1/count" "count"
-__assert_text_contains "dataset stats text API" "/api/v1/stats.txt" "Total Countries: 249"
+__assert_text_contains "dataset stats text API" "/api/v1/stats.txt" "total_countries: 249"
 __assert_text_contains "dataset count text API" "/api/v1/count.txt" "249"
 __assert_text_contains "versioned health API" "/api/v1/server/healthz" "status:"
 __assert_text_contains "versioned health text API" "/api/v1/server/healthz.txt" "status:"

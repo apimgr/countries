@@ -13,7 +13,6 @@ import (
 
 	"github.com/apimgr/countries/src/common/api"
 	appmode "github.com/apimgr/countries/src/mode"
-	"github.com/apimgr/countries/src/swagger"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -48,14 +47,23 @@ func TestAPIRouteContractMatchesSpecAndRouter(t *testing.T) {
 		t.Fatalf("walk registered routes: %v", err)
 	}
 	routerRoutes = excludeInternalRouteSet(normalizeRouteSet(routerRoutes))
-	spec, err := swagger.Spec("test-version", server.router)
+	spec, err := server.OpenAPISpec()
 	if err != nil {
 		t.Fatalf("build OpenAPI route list: %v", err)
 	}
 	specRoutes := excludeInternalRouteSet(normalizeRouteSet(openAPIRoutes(spec)))
+	registryRoutes := make(map[string]struct{})
+	for _, route := range server.routeRegistry.Routes() {
+		if route.Kind == "api" && route.Method != "*" {
+			registryRoutes[route.Method+" "+route.Path] = struct{}{}
+		}
+	}
+	registryRoutes = normalizeRouteSet(registryRoutes)
 	assertRouteSetsMatch(t, "AI.md + IDEA.md inventory", contract, "router", routerRoutes)
 	assertRouteSetsMatch(t, "router", routerRoutes, "OpenAPI", specRoutes)
 	assertRouteSetsMatch(t, "AI.md + IDEA.md inventory", contract, "OpenAPI", specRoutes)
+	assertRouteSetsMatch(t, "router", routerRoutes, "route registry", registryRoutes)
+	assertRouteSetsMatch(t, "route registry", registryRoutes, "OpenAPI", specRoutes)
 	assertRoutePrefixesMounted(t, templateInventory, routerRoutes)
 }
 
@@ -140,9 +148,17 @@ func TestMethodedPageInventoriesMatchRouter(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("walk registered page routes: %v", err)
 	}
+	registryPages := make(map[string]struct{})
+	for _, route := range server.routeRegistry.Routes() {
+		key := route.Method + " " + route.Path
+		if route.Kind == "page" && route.Method != "*" && isPageContractRoute(key) {
+			registryPages[key] = struct{}{}
+		}
+	}
 	expected = normalizeRouteSet(expected)
 	assertRouteSetsMatch(t, "AI.md + IDEA.md page inventory", expected, "router", normalizeRouteSet(registered))
 	assertRouteSetsMatch(t, "router page routes", normalizeRouteSet(registered), "AI.md + IDEA.md page inventory", expected)
+	assertRouteSetsMatch(t, "router page routes", normalizeRouteSet(registered), "route registry page routes", normalizeRouteSet(registryPages))
 }
 
 func readMethodedRouteInventory(t *testing.T, path string) map[string]struct{} {
@@ -359,6 +375,13 @@ func normalizeRouteSet(routes map[string]struct{}) map[string]struct{} {
 	parameters := regexp.MustCompile(`\{[^}]+\}`)
 	for route := range routes {
 		route = strings.Replace(route, "/sitemap-{n}.xml", "/sitemap-*", 1)
+		separator := strings.IndexByte(route, ' ')
+		if separator >= 0 {
+			path := route[separator+1:]
+			if strings.HasPrefix(path, "/api/") && strings.HasSuffix(path, ".txt") && !strings.HasSuffix(path, "/server/healthz.txt") {
+				route = route[:separator+1] + strings.TrimSuffix(path, ".txt")
+			}
+		}
 		route = parameters.ReplaceAllString(route, "{}")
 		result[route] = struct{}{}
 	}
@@ -392,13 +415,16 @@ func isMarkdownTableSeparator(line string) bool {
 
 func collectRegisteredRoutes(routes chi.Routes, result map[string]struct{}) error {
 	if err := chi.Walk(routes, func(method, path string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
-		if path == api.APIBasePath()+"/" || (!strings.HasPrefix(path, "/api/") && path != "/mcp") || !projectMethodRE.MatchString(method) {
+		if method == http.MethodHead || path == api.APIBasePath()+"/" || (!strings.HasPrefix(path, "/api/") && path != "/mcp") || !projectMethodRE.MatchString(method) {
 			return nil
 		}
 		result[method+" "+path] = struct{}{}
 		return nil
 	}); err != nil {
 		return err
+	}
+	if routes.Match(chi.NewRouteContext(), http.MethodGet, api.APIBasePath()) {
+		result[http.MethodGet+" "+api.APIBasePath()] = struct{}{}
 	}
 	for _, route := range routes.Routes() {
 		if route.Pattern != api.APIBasePath()+"/*" || route.SubRoutes == nil {
@@ -407,9 +433,6 @@ func collectRegisteredRoutes(routes chi.Routes, result map[string]struct{}) erro
 		for _, child := range route.SubRoutes.Routes() {
 			if child.Pattern == "/" && child.Handlers[http.MethodGet] != nil {
 				result[http.MethodGet+" "+api.APIBasePath()] = struct{}{}
-				if child.Handlers[http.MethodHead] != nil {
-					result[http.MethodHead+" "+api.APIBasePath()] = struct{}{}
-				}
 			}
 		}
 	}

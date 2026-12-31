@@ -61,11 +61,19 @@ func parseAPIError(message string) (*APIError, bool) {
 
 type requestContextKey struct{}
 
-func NewHandler(service *countries.Service, version string) (*Handler, error) {
+func NewHandler(service *countries.Service, version string, routeSets ...[]RouteMetadata) (*Handler, error) {
 	resolver := &queryResolver{service: service, version: version}
+	var routes []RouteMetadata
+	if len(routeSets) > 0 {
+		routes = routeSets[0]
+	}
 	schemas := make(map[string]*graphqlgo.Schema, len(i18n.Languages()))
 	for _, lang := range i18n.Languages() {
-		schema, err := graphqlgo.ParseSchema(SchemaSDLForLanguage(lang), resolver, graphqlgo.UseStringDescriptions())
+		sdl, err := SchemaSDLForRoutes(lang, routes)
+		if err != nil {
+			return nil, err
+		}
+		schema, err := graphqlgo.ParseSchema(sdl, resolver, graphqlgo.UseStringDescriptions())
 		if err != nil {
 			return nil, err
 		}

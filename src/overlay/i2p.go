@@ -84,7 +84,7 @@ func (m *Manager) startI2P(ctx context.Context) i2pStartResult {
 	m.mu.Lock()
 	m.i2pBackend = backend
 	m.mu.Unlock()
-	backendServer := &http.Server{Handler: m.opts.Handler, ReadHeaderTimeout: 15 * time.Second}
+	backendServer := &http.Server{Handler: m.opts.Handler, ReadHeaderTimeout: 10 * time.Second}
 	m.mu.Lock()
 	m.i2pServer = backendServer
 	m.mu.Unlock()

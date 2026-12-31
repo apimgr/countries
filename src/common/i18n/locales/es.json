@@ -102,6 +102,8 @@
   "error.title": "Error de solicitud",
   "error.not_found": "No se encontró la página solicitada.",
   "error.generic": "No se pudo completar la solicitud. Inténtelo de nuevo o vuelva al inicio.",
+  "error.csrf_retry": "Vuelva a cargar la página y envíe el formulario de nuevo.",
+  "error.back_to_form": "Volver al formulario",
   "error.home": "Volver al inicio",
   "contact.captcha.solve": "Resuelva esta operación matemática:",
   "about.description_heading": "Acerca de este servicio",

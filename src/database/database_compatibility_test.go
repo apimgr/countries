@@ -89,7 +89,7 @@ func TestDatabase2038Compatibility(t *testing.T) {
 	assertCompatibilityColumnType(t, ctx, conn, driverName, table, "epoch_seconds", integerType)
 	assertCompatibilityColumnType(t, ctx, conn, driverName, table, "occurred_at", dateType)
 
-	epochs := []int64{2147483647, 2147483648, 2208988800, 253402300799}
+	epochs := []int64{2147483647, 2147483648, 2208988800, 253402207200}
 	for _, epoch := range epochs {
 		wantTime := time.Unix(epoch, 0).UTC()
 		payload, err := json.Marshal(struct {

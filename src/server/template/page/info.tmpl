@@ -184,7 +184,7 @@
       <h2 id="privacy-ccpa">{{t .Lang "privacy.ccpa_title"}}</h2><p>{{t .Lang "privacy.ccpa_description"}}</p>
       {{if .CCPAOptedOut}}<p role="status">{{t .Lang "privacy.ccpa_opted_out"}}</p>{{end}}
       <form method="post" action="{{path .URLPrefix "/server/ccpa"}}">
-        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        {{csrfField .CSRFToken}}
         {{if .CCPAOptedOut}}<input type="hidden" name="choice" value="opt-in"><button class="btn btn-secondary" type="submit">{{t .Lang "privacy.ccpa_opt_in"}}</button>
         {{else}}<input type="hidden" name="choice" value="opt-out"><button class="btn btn-primary" type="submit">{{t .Lang "privacy.ccpa_opt_out"}}</button>{{end}}
       </form>

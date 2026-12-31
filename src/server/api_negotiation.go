@@ -15,73 +15,90 @@ import (
 )
 
 func apiContentNegotiation(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isAPIRequestPath(r.URL.Path) || isMCPRequestPath(r.URL.Path) {
-			next.ServeHTTP(w, r)
-			return
-		}
-		request := r.Clone(r.Context())
-		requestURL := *r.URL
-		request.URL = &requestURL
-		path := request.URL.Path
-		txtPath := strings.HasSuffix(path, ".txt")
-		explicitTextRoute := isExplicitTextAPIRoute(path)
-		if txtPath && !explicitTextRoute && !isUnversionedHealthTextSuffix(path) {
-			request.URL.Path = strings.TrimSuffix(path, ".txt")
-			request.URL.RawPath = strings.TrimSuffix(request.URL.RawPath, ".txt")
-		}
-		wantsText := txtPath || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/plain")
-		if !wantsText && !strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json") {
-			wantsText = isHTTPTool(r)
-		}
-		if !wantsText {
+	return apiContentNegotiationWithRegistry(nil)(next)
+}
+
+func apiContentNegotiationWithRegistry(registry *RouteRegistry) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !isAPIRequestPath(r.URL.Path) || isMCPRequestPath(r.URL.Path) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			request := r.Clone(r.Context())
+			requestURL := *r.URL
+			request.URL = &requestURL
+			path := request.URL.Path
+			txtPath := strings.HasSuffix(path, ".txt")
+			registeredRoute, registered := Route{}, false
+			if registry != nil {
+				registeredRoute, registered = registry.Lookup(r.Method, path)
+			}
+			explicitTextRoute := registered && strings.HasSuffix(registeredRoute.Path, ".txt")
+			if registry == nil {
+				explicitTextRoute = isExplicitTextAPIRoute(path)
+			}
+			if txtPath && !explicitTextRoute && !isUnversionedHealthTextSuffix(path) {
+				request.URL.Path = strings.TrimSuffix(path, ".txt")
+				request.URL.RawPath = strings.TrimSuffix(request.URL.RawPath, ".txt")
+			}
+			wantsText := txtPath || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/plain")
+			if !wantsText && !strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json") {
+				wantsText = isHTTPTool(r)
+			}
+			if !wantsText {
+				recorder := httptest.NewRecorder()
+				next.ServeHTTP(recorder, request)
+				response := recorder.Result()
+				body, err := io.ReadAll(response.Body)
+				closeErr := response.Body.Close()
+				if err != nil || closeErr != nil {
+					http.Error(w, "ERROR: INTERNAL_ERROR: Unable to read response\n", http.StatusInternalServerError)
+					return
+				}
+				setAPIResponseCacheHeaders(response.Header, request, response.StatusCode)
+				copyAPIResponse(w, response, body)
+				return
+			}
+
 			recorder := httptest.NewRecorder()
 			next.ServeHTTP(recorder, request)
 			response := recorder.Result()
 			body, err := io.ReadAll(response.Body)
 			closeErr := response.Body.Close()
-			if err != nil || closeErr != nil {
+			if err != nil {
+				http.Error(w, "ERROR: INTERNAL_ERROR: Unable to read response\n", http.StatusInternalServerError)
+				return
+			}
+			if closeErr != nil {
 				http.Error(w, "ERROR: INTERNAL_ERROR: Unable to read response\n", http.StatusInternalServerError)
 				return
 			}
 			setAPIResponseCacheHeaders(response.Header, request, response.StatusCode)
-			copyAPIResponse(w, response, body)
-			return
-		}
-
-		recorder := httptest.NewRecorder()
-		next.ServeHTTP(recorder, request)
-		response := recorder.Result()
-		body, err := io.ReadAll(response.Body)
-		closeErr := response.Body.Close()
-		if err != nil {
-			http.Error(w, "ERROR: INTERNAL_ERROR: Unable to read response\n", http.StatusInternalServerError)
-			return
-		}
-		if closeErr != nil {
-			http.Error(w, "ERROR: INTERNAL_ERROR: Unable to read response\n", http.StatusInternalServerError)
-			return
-		}
-		setAPIResponseCacheHeaders(response.Header, request, response.StatusCode)
-		if response.StatusCode < http.StatusBadRequest && isMetricsAPIPath(request.URL.Path) {
-			copyAPIResponse(w, response, body)
-			return
-		}
-		contentType := strings.ToLower(response.Header.Get("Content-Type"))
-		if !strings.Contains(contentType, "application/json") {
-			if strings.Contains(contentType, "text/plain") {
-				body = ensureTextNewline(body)
+			if response.StatusCode < http.StatusBadRequest && isMetricsAPIPath(request.URL.Path) {
+				copyAPIResponse(w, response, body)
+				return
 			}
-			copyAPIResponse(w, response, body)
-			return
-		}
-		textBody := serializeAPIText(body, response.StatusCode, r.Method, request.URL.Path)
-		copyAPIResponseHeaders(w.Header(), response.Header)
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Del("Content-Length")
-		w.WriteHeader(response.StatusCode)
-		_, _ = w.Write(textBody)
-	})
+			contentType := strings.ToLower(response.Header.Get("Content-Type"))
+			if !strings.Contains(contentType, "application/json") {
+				if strings.Contains(contentType, "text/plain") {
+					body = ensureTextNewline(body)
+				}
+				copyAPIResponse(w, response, body)
+				return
+			}
+			textRoute, _ := Route{}, false
+			if registry != nil {
+				textRoute, _ = registry.Lookup(r.Method, request.URL.Path)
+			}
+			textBody := serializeAPITextForRoute(body, response.StatusCode, r.Method, request.URL.Path, textRoute)
+			copyAPIResponseHeaders(w.Header(), response.Header)
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Del("Content-Length")
+			w.WriteHeader(response.StatusCode)
+			_, _ = w.Write(textBody)
+		})
+	}
 }
 
 func isUnversionedHealthTextSuffix(path string) bool {
@@ -111,7 +128,7 @@ func isPublicCountryDataAPIPath(path string) bool {
 	if strings.HasPrefix(base, "/countries/") {
 		return true
 	}
-	for _, route := range []string{"/countries", "/coordinates", "/nearby", "/stats", "/stats.txt", "/count", "/count.txt"} {
+	for _, route := range []string{"/countries", "/coordinates", "/nearby", "/stats", "/count"} {
 		if base == route {
 			return true
 		}
@@ -135,7 +152,7 @@ func isMetricsAPIPath(path string) bool {
 func isExplicitTextAPIRoute(path string) bool {
 	base := api.APIBasePath()
 	switch path {
-	case base + "/stats.txt", base + "/count.txt", base + "/server/healthz.txt":
+	case base + "/server/healthz.txt":
 		return true
 	default:
 		return false
@@ -164,7 +181,7 @@ func isHTTPTool(r *http.Request) bool {
 	return false
 }
 
-func serializeAPIText(body []byte, status int, method, path string) []byte {
+func serializeAPITextForRoute(body []byte, status int, method, path string, route Route) []byte {
 	if len(bytes.TrimSpace(body)) == 0 {
 		if status >= 400 {
 			return []byte(fmt.Sprintf("ERROR: %s: %s\n", http.StatusText(status), http.StatusText(status)))
@@ -184,7 +201,8 @@ func serializeAPIText(body []byte, status int, method, path string) []byte {
 	if !ok {
 		return appendTextValue(nil, value)
 	}
-	if path == "/api/v1/server/healthz" || path == "/api/healthz" {
+	if strings.Contains(strings.ToLower(route.OperationID), "healthz") ||
+		(route.OperationID == "" && (path == "/api/v1/server/healthz" || path == "/api/healthz")) {
 		return serializeAPIObject(root, true, "")
 	}
 	if success, exists := root["ok"].(bool); exists && !success {
@@ -195,7 +213,11 @@ func serializeAPIText(body []byte, status int, method, path string) []byte {
 		data = root
 	}
 	message, _ := root["message"].(string)
-	if primary := apiPrimaryValue(path); primary != "" {
+	primary := route.Primary
+	if primary == "" {
+		primary = apiPrimaryValue(path)
+	}
+	if primary != "" {
 		if object, ok := data.(map[string]interface{}); ok {
 			if result, exists := object[primary]; exists {
 				return appendTextValue(nil, result)
@@ -203,7 +225,10 @@ func serializeAPIText(body []byte, status int, method, path string) []byte {
 		}
 	}
 	if message == "" {
-		message = apiDefaultMessage(method)
+		message = route.Message
+		if message == "" {
+			message = apiDefaultMessage(method)
+		}
 	}
 	return serializeAPIValue(data, message)
 }

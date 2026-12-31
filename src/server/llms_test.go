@@ -23,7 +23,7 @@ func TestHandleLLMSUsesRouteSchemaAndContactConfiguration(t *testing.T) {
 	for _, expected := range []string{
 		"Base URL: http://example.com/api/v1",
 		"GET /api/v1/countries — List and filter countries",
-		"POST /api/v1/server/preferences/tokens — Create a linked owner token (bearer token required)",
+		"POST /api/v1/server/preferences/tokens — Create a linked owner token (auth: owner)",
 		"\"responses\"",
 		"## Operator notes",
 		"API issues: api@example.test",

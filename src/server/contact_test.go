@@ -313,6 +313,7 @@ func TestSecurityDataEncryptionAndStorageValidation(t *testing.T) {
 func TestExplicitSecurityReportRecipientDoesNotUseRoleFallback(t *testing.T) {
 	s := newTestServer(t)
 	s.config.Server.Contact.Admin.Email = "admin@example.test"
+	s.config.Server.Contact.Security.Email = ""
 	if got := s.explicitSecurityReportRecipient(); got != "" {
 		t.Fatalf("explicit security recipient = %q, want empty", got)
 	}

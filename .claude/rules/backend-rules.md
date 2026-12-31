@@ -29,7 +29,7 @@
 | Public-safe data | Information explicitly allowed on unauthenticated surfaces |
 
 ## QUICK REFERENCE
-Treat logs, errors, caches, migrations, and overlay-network data as security-sensitive. This summary was rechecked against the current spec on 2026-12-29.
+Treat logs, errors, caches, migrations, and overlay-network data as security-sensitive. This summary was rechecked against the current spec on 2026-12-30.
 
 ---
 For complete details, see AI.md PART 9, PART 10, PART 11, and PART 31.

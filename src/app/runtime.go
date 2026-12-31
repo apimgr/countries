@@ -1027,7 +1027,7 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 		netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("::1/128"),
 		netip.MustParsePrefix("fc00::/7"), netip.MustParsePrefix("fe80::/10"),
 	}
-	for _, value := range cfg.Server.TrustedProxies.Additional {
+	for _, value := range cfg.Server.TrustedProxies.Trusted {
 		if addr, parseErr := netip.ParseAddr(strings.TrimSpace(value)); parseErr == nil {
 			trustedRanges = append(trustedRanges, netip.PrefixFrom(addr.Unmap(), addr.Unmap().BitLen()))
 		} else if prefix, parseErr := netip.ParsePrefix(strings.TrimSpace(value)); parseErr == nil {
@@ -1876,7 +1876,7 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 				if backupSchedule != nil {
 					diskErr = backupSchedule.DiskCheck(taskCtx)
 				}
-			if diskErr == nil {
+				if diskErr == nil {
 					diskErr = diskMonitor.Check(taskCtx, dataDir, logsDir, backupDirResolved, emailManager)
 				}
 				srv.RecordScheduledTaskEnd("disk_check", time.Since(started), diskErr, time.Now())
@@ -2500,31 +2500,6 @@ func detectSMTPWithCheck(smtp config.SMTPConfig, fqdn string, check func(notific
 		}
 	}
 	return "", 0, false
-}
-
-func defaultGatewayIPv4() string {
-	data, err := os.ReadFile("/proc/net/route")
-	if err != nil {
-		return ""
-	}
-	for index, line := range strings.Split(string(data), "\n") {
-		if index == 0 {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 4 || fields[1] != "00000000" {
-			continue
-		}
-		flags, parseErr := strconv.ParseUint(fields[3], 16, 32)
-		if parseErr != nil || flags&2 == 0 {
-			continue
-		}
-		gateway, parseErr := strconv.ParseUint(fields[2], 16, 32)
-		if parseErr == nil {
-			return fmt.Sprintf("%d.%d.%d.%d", gateway&255, (gateway>>8)&255, (gateway>>16)&255, (gateway>>24)&255)
-		}
-	}
-	return ""
 }
 
 func globalIPv4() string {

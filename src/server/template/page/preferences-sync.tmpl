@@ -13,7 +13,7 @@
     <section class="section-card" aria-labelledby="sync-export-code"><h2 id="sync-export-code">{{t .Lang "preferences.export_code"}}</h2><div class="code-block"><code class="code-content copy-value">{{.ExportCode}}</code><button class="copy-btn btn btn-secondary" type="button" data-copy="{{.ExportCode}}" data-copy-label="{{t .Lang "tokens.copy"}}" data-copied="{{t .Lang "tokens.copied"}}" data-copy-failed="{{t .Lang "tokens.copy_failed"}}" aria-label="{{t .Lang "tokens.copy"}}"><span class="copy-icon" aria-hidden="true">📋</span><span class="copy-text" aria-live="polite">{{t .Lang "tokens.copy"}}</span></button></div></section>
     <section class="section-card" aria-labelledby="sync-import"><h2 id="sync-import">{{t .Lang "preferences.import_button"}}</h2>
     <form method="post" action="{{path .URLPrefix "/server/preferences/sync"}}">
-      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      {{csrfField .CSRFToken}}
       <div class="form-group"><label class="form-group-label" for="preference-code">{{t .Lang "preferences.import_label"}}</label>
       <textarea class="input" id="preference-code" name="code" rows="4" maxlength="2048"></textarea></div>
       <div class="form-actions"><button class="btn btn-primary" type="submit">{{t .Lang "preferences.import_button"}}</button></div>

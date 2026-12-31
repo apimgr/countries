@@ -14,7 +14,6 @@ At every startup, the server migrates the legacy keys below in place in the file
 | `metrics.auth.tokens.{service}` | `metrics.{service}.token`, except `loki` becomes `metrics.loki.token.pull`. |
 | `server.pidfile` | `server.pid`. |
 | `server.cors` | `web.cors`. |
-| `server.csrf.*` | `web.csrf.*`. |
 | `server.email.smtp.{host,port,username,tls}` and `server.notifications.email.smtp.{host,port,username,tls}` | `notify.email.smtp_{host,port,username,tls}`; an existing canonical value wins. |
 | `server.email.smtp.password`, `server.notifications.email.smtp.password` | `notify.email.smtp_password`, then moved to `secrets.yml` at the same startup. |
 | `server.email.from_name`, `.from_email`, `server.notifications.email.from_name`, `.from_email` | `notify.email.from_name`, `notify.email.from_email`; an existing canonical value wins. |
@@ -28,7 +27,7 @@ At every startup, the server migrates the legacy keys below in place in the file
 | `server.security.hsts.*` | `web.hsts.*`. |
 | `server.security.nel.*` | `web.headers.nel_*`. |
 | `server.security.headers.clear_site_data.*` | `web.headers.clear_site_data_*`; other `server.security.headers.*` keys are removed. |
-| `server.security.csrf.*`, `web.csrf.*` | `web.csrf.*`. |
+| `server.security.csrf.*`, `server.csrf.*`, `web.csrf.*` | Removed. CSRF behavior is fixed by the server; it has no configuration switches. |
 | top-level `db.*` | `db.*`; `type` becomes `driver`, and keys under `primary` move up one level. |
 | `server.title`, `server.description` | `branding.title`, `branding.description`. |
 | `server.seo.default_title`, `.default_description` | `branding.title`, `branding.description`, only when the destination is unset or empty. |
@@ -90,13 +89,14 @@ Each `scheduler.{id}` task has only `enabled`, `schedule`, `retry_on_fail`, `ret
 | `update.auto_install` | `false` | Allows scheduled checks to stage a checksum-verified update when the server started elevated on Unix. The supervisor applies it on restart. User-mode and Windows services receive a manual update command instead. |
 | `update.defer_days` | `0` | Scheduled stable/beta update notices ignore releases newer than this many days; devel ignores the setting. Manual update commands are never deferred. |
 | `update.cli_min_version` | empty | Minimum companion CLI version. It must match the published artifact's version format (stable SemVer, beta timestamp or SemVer, or devel commit ID); invalid or mismatched values are omitted from autodiscovery and not enforced. A CLI below a valid minimum refuses further API requests and prints the update command. |
-| `proxy.additional` | `[]` | Additional trusted proxy IPs, CIDRs, or domain names. |
+| `proxy.trusted` | `[]` | Additional trusted proxy IP addresses or CIDRs; DNS names are rejected. |
 | `contact.dpo.name` | empty | Optional public name shown on `/server/dpo`. |
 | `contact.dpo.email` | empty | Optional DPO email shown on `/server/dpo`; falls back to `contact.general.email`. |
 | `contact.general.email` | empty | General public contact email used as the DPO fallback. |
-| `contact.abuse.email` | empty | Public recipient for abuse and DMCA reports; falls back to general, then admin. |
-| `contact.admin.email` | empty | Private fallback recipient for report delivery. It is never shown on the report chooser. |
-| `contact.security.email` | empty | Private recipient for deployment security reports. |
+| `contact.abuse.email` | `abuse@{fqdn}` | Public RFC 2142 role mailbox for abuse and DMCA reports; `""` opts out and falls back to general, then admin for delivery. |
+| `contact.admin.email` | `webmaster@{fqdn}` | Private fallback recipient for report delivery. It is never shown on public pages; `""` uses the default. |
+| `contact.security.email` | `security@{fqdn}` | Security report recipient; an explicit `""` falls back internally to admin and is omitted from public pages. |
+| `contact.postmaster.email` | `postmaster@{fqdn}` | Private RFC 2142/RFC 5321 mail-system recipient; `""` falls back to admin. |
 | `contact.{admin,security,abuse,general}.webhooks_{transport}` | empty | Role-specific HTTPS webhook destinations for operational events and report summaries. Supported transports are Telegram, Discord, Slack, Mattermost, Pushover, Gotify, and generic JSON. Configured destinations and their generated signing secrets are stored in `secrets.yml`. Empty role transports fall back through the same role chain as email. Webhook messages never contain report bodies or sender contact details. Failed deliveries retry at 1m, 5m, 15m, 1h, 6h, and 24h, then are dropped and rate-limited in logs. |
 | `notify.database_error.enabled` | `true` | Enable email alerts for sustained database probe failures; the connection check still runs when alerts are disabled. |
 | `notify.database_error.failures` | `3` | Consecutive failed probes before the first alert. |
@@ -169,19 +169,21 @@ Each `scheduler.{id}` task has only `enabled`, `schedule`, `retry_on_fail`, `ret
 | `cache.prefix` | `{project_name}:` | Prefix for cache keys. |
 | `cache.ttl` | `1h` | Default cache entry lifetime. |
 | `limit.max_body_size` | `10MB` | Maximum HTTP request body size. |
-| `limit.read_timeout` | `30s` | HTTP read timeout. |
-| `limit.write_timeout` | `30s` | HTTP write timeout. |
+| `limit.read_timeout` | `30s` | Read deadline for ordinary requests. |
+| `limit.write_timeout` | `30s` | Write deadline for ordinary responses. |
 | `limit.idle_timeout` | `120s` | HTTP idle-connection timeout. |
 | `compression.enabled` | `true` | Enable compressed responses. |
 | `compression.level` | `5` | Compression level, from 1 through 9. |
 | `compression.types` | HTML, CSS, JavaScript, JSON, XML | MIME types eligible for compression. |
-| `proxy.additional` | `[]` | Additional trusted proxy IPs, CIDRs, or DNS names. Private and loopback ranges are trusted by default. |
-| `proxy.client_ip_header` | `auto` | Select automatic or pinned client-IP header detection. |
+| `proxy.trusted` | `[]` | Additional trusted proxy IP addresses or CIDRs; DNS names are rejected. Private and loopback ranges are trusted by default. |
+| `proxy.ip_header` | `auto` | Header that carries the client IP, or one pinned header name. |
 | `healthz.root.enabled` | `false` | Add `/healthz` as an alias to `/server/healthz`. |
 | `i18n.default_language` | `en` | Language used where no request language applies. |
 | `i18n.available_languages` | All embedded locales (`en`, `es`, `fr`, `de`, `it`, `ar`, `zh`, `ja`) | Languages available for server-rendered pages and notifications; operators may narrow the list but cannot remove any of the six required minimum languages. |
 
 The `server.yml` node-specific keys include `debug.*` diagnostic settings, but the runtime debug flag itself has no configuration key. Debug diagnostics require `--debug`, a truthy `DEBUG` value, or `MODE=debug` with `DEBUG` unset; the nested settings only control which diagnostics run after that explicit opt-in.
+
+The server allows 10 seconds to receive request headers, 60 seconds between transfer bytes, and eight concurrent transfers per client; these are fixed project values. Ordinary requests use the configured read and write deadlines and `limit.max_body_size`; the CLI binary download endpoint uses the transfer stall limit instead of a total deadline and counts toward the per-client transfer limit. `limit.max_active_requests` bounds executing handlers; when full, a new request receives `503 Service Unavailable` with `Retry-After: 1`.
 
 ### Database connection strings and TLS
 
@@ -242,7 +244,7 @@ Tor data/configuration and I2P config/data directories are derived from the stan
 |---|---|
 | `server.yml` | Base configuration; any supported setting may be placed here. |
 | `server.d/branding.yml` | `branding`, `seo`, `web.ui.theme`, and `web.ui.accent`. |
-| `server.d/web.yml` | `web.*` except `web.ui`, plus `web.cors`, `web.csrf`, `url_detection`, `compression`, `healthz`, and `i18n`. |
+| `server.d/web.yml` | `web.*` except `web.ui`, plus `web.cors`, `url_detection`, `compression`, `healthz`, and `i18n`. |
 | `server.d/pages.yml` | `page`. |
 | `server.d/contact.yml` | `contact`. |
 | `server.d/privacy.yml` | `privacy`, `compliance`, and `tracking`. |
@@ -366,12 +368,6 @@ Branding content entries accept a `format` (`md` by default, `html`, or `txt`) a
 | YAML key | Default | Purpose |
 |---|---|---|
 | `web.cors` | `*` | `*`, `fqdn`, `remote`, a comma-separated origin list, or a mix; empty disables CORS. Credentials are enabled only for matched list origins; preflight max age is 86400 seconds. |
-| `web.csrf.enabled` | `true` | Enable frontend CSRF protection; only disable for deployments without browser forms. |
-| `web.csrf.token_length` | `32` | CSRF token length in bytes. |
-| `web.csrf.cookie_name` | `csrf_token` | CSRF cookie name. |
-| `web.csrf.header_name` | `X-CSRF-Token` | CSRF request header name. |
-| `web.csrf.secure` | `auto` | Set the cookie Secure flag based on HTTPS detection, or force true/false. |
-| `web.csrf.exempt_paths` | `[]` | Frontend-only paths exempt from CSRF validation; glob patterns are supported. |
 | `web.hsts.enabled` | `true` | Emit HSTS; disable only for HTTP-only deployments. |
 | `web.hsts.max_age_seconds` | `63072000` | HSTS max age in seconds. |
 | `web.hsts.include_subdomains` | `true` | Include subdomains in HSTS policy. |
@@ -409,7 +405,7 @@ Branding content entries accept a `format` (`md` by default, `html`, or `txt`) a
 
 CORS preflights advertise only the methods registered for the requested route, plus `OPTIONS`. A preflight to an unknown path returns `404` without CORS headers.
 
-`web.cors`, `web.csrf`, and the other top-level web controls belong in `server.d/web.yml`; `web.ui.*` belongs in `server.d/branding.yml`.
+`web.cors` and the other top-level web controls belong in `server.d/web.yml`; `web.ui.*` belongs in `server.d/branding.yml`.
 
 The server generates `security.encryption_key` into `secrets.yml` for researcher contact details and as the AES-256-GCM fallback for security report bodies when no valid OpenPGP public key exists at `config/security/pgp.pub.asc`. When that key exists, report bodies and maintainer notifications use OpenPGP. Secret values are not written to `server.yml` or returned by APIs.
 
@@ -724,6 +720,7 @@ These settings complete the PART 5 reference above. Their defaults and behavior 
 | `contact.abuse.webhooks_discord` | `""` | Discord webhook URL for abuse contact messages |
 | `contact.abuse.webhooks_slack` | `""` | Slack webhook URL for abuse contact messages |
 | `contact.abuse.webhooks_generic` | `""` | Generic webhook URL for abuse contact messages |
+| `contact.postmaster.email` | `"postmaster@{fqdn}"` | Private recipient for mail-system problems; never public |
 | `contact.general.webhooks_telegram` | `""` | Telegram webhook URL for general contact messages |
 | `contact.general.webhooks_discord` | `""` | Discord webhook URL for general contact messages |
 | `contact.general.webhooks_slack` | `""` | Slack webhook URL for general contact messages |

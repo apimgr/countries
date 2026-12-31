@@ -549,8 +549,8 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker build -t local/scan-target:ci -f docker/Dockerfile .
-                            docker build -t local/scan-target:devel -f docker/Dockerfile.dev .
+                            docker build --pull --no-cache -t local/scan-target:ci -f docker/Dockerfile .
+                            docker build --pull --no-cache -t local/scan-target:devel -f docker/Dockerfile.dev .
                             bash .github/scripts/verify-container-image.sh local/scan-target:ci
                             bash .github/scripts/verify-container-image.sh local/scan-target:devel
                             timeout -k 30 3600 docker run --rm --no-healthcheck --memory=8g --cpus=2 --cpu-shares=256 --tmpfs /tmp:rw,exec,nosuid,nodev,size=4g -v /var/run/docker.sock:/var/run/docker.sock --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" aquasec/trivy:latest@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \

@@ -1418,7 +1418,7 @@ func TestExplicitAPITextRoutesKeepTheirFormats(t *testing.T) {
 		want string
 	}{
 		{path: "/api/v1/count.txt", want: "249\n"},
-		{path: "/api/v1/stats.txt", want: "Total Countries: 249\n"},
+		{path: "/api/v1/stats.txt", want: "total_countries: 249\n"},
 		{path: "/api/v1/server/healthz.txt", want: "status: "},
 	}
 	for _, test := range cases {
@@ -2521,7 +2521,7 @@ func TestTier3OwnerTokenIssueAndOneTimeDisplay(t *testing.T) {
 	}
 	var csrfCookie *http.Cookie
 	for _, cookie := range pageResponse.Cookies() {
-		if cookie.Name == "csrf_token" {
+		if cookie.Name == "countries_csrf" {
 			csrfCookie = cookie
 			break
 		}

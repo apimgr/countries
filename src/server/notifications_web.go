@@ -19,7 +19,7 @@ type announcementView struct {
 	Dismissible              bool
 }
 
-var announcementTemplate = template.Must(template.New("announcements").Parse(`{{range .Announcements}}<div class="site-banner site-banner-{{.Type}}" role="{{.Role}}" data-announcement-id="{{.ID}}"><span class="site-banner-icon" aria-hidden="true">{{.Icon}}</span><span class="site-banner-text"><strong>{{.Title}}</strong> {{.Message}}</span>{{if .Dismissible}}<form method="post" action="{{$.Action}}" class="site-banner-dismiss"><input type="hidden" name="csrf_token" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="return_to" value="{{$.ReturnTo}}"><button type="submit" class="site-banner-close" aria-label="{{$.DismissLabel}}">×</button></form>{{end}}</div>{{end}}`))
+var announcementTemplate = template.Must(template.New("announcements").Funcs(template.FuncMap{"csrfField": csrfFormField}).Parse(`{{range .Announcements}}<div class="site-banner site-banner-{{.Type}}" role="{{.Role}}" data-announcement-id="{{.ID}}"><span class="site-banner-icon" aria-hidden="true">{{.Icon}}</span><span class="site-banner-text"><strong>{{.Title}}</strong> {{.Message}}</span>{{if .Dismissible}}<form method="post" action="{{$.Action}}" class="site-banner-dismiss">{{csrfField $.CSRF}}<input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="return_to" value="{{$.ReturnTo}}"><button type="submit" class="site-banner-close" aria-label="{{$.DismissLabel}}">×</button></form>{{end}}</div>{{end}}`))
 
 type announcementTemplateData struct {
 	Announcements []announcementView
@@ -65,6 +65,10 @@ func (s *Server) publicNotificationsMiddleware(next http.Handler) http.Handler {
 		if r.URL.Query().Get("saved") == "1" {
 			flash := `<p class="alert alert-success" role="status">` + template.HTMLEscapeString(i18n.Translate(lang, "preferences.saved")) + `</p>`
 			body = bytes.Replace(body, []byte(`<div class="container container-md">`), []byte(`<div class="container container-md">`+flash), 1)
+		}
+		if bytes.Contains(bytes.ToLower(body), []byte("<form")) {
+			buffer.header.Del("X-Offline-Cache")
+			buffer.header.Set("Cache-Control", "no-store")
 		}
 		buffer.body.Reset()
 		_, _ = buffer.body.Write(body)

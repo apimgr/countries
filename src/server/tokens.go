@@ -635,6 +635,7 @@ func (s *Server) revokePrimaryToken(w http.ResponseWriter, r *http.Request, isAP
 		return
 	}
 	s.clearOwnerTokenCookie(w, r)
+	s.rotateCSRFCookie(w, r)
 	w.Header().Set("Clear-Site-Data", `"storage"`)
 	s.tokenPageRedirect(w, r, "")
 }
@@ -837,6 +838,7 @@ func (s *Server) handleForgetOwnerToken(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.clearOwnerTokenCookie(w, r)
+	s.rotateCSRFCookie(w, r)
 	w.Header().Set("Clear-Site-Data", `"storage"`)
 	s.tokenPageRedirect(w, r, "")
 }

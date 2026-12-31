@@ -578,7 +578,6 @@ func applyLegacyConfigMigrationsWithDNSProviderPolicy(root *yaml.Node, providerP
 		{"server.security.hsts", "web.hsts"},
 		{"server.security.nel", "web.headers.nel"},
 		{"server.security.headers.clear_site_data", "web.headers.clear_site_data"},
-		{"server.security.csrf", "server.csrf"},
 		{"database", "server.database"},
 		{"server.title", "server.branding.title"},
 		{"server.description", "server.branding.description"},
@@ -598,9 +597,8 @@ func applyLegacyConfigMigrationsWithDNSProviderPolicy(root *yaml.Node, providerP
 	if value := takeYAMLConfigPath(root, "server.cors"); value != nil && mappingNodeValueAtPath(root, "web.cors") == nil {
 		setYAMLConfigPath(root, "web.cors", value)
 	}
-	if value := takeYAMLConfigPath(root, "server.csrf"); value != nil && mappingNodeValueAtPath(root, "web.csrf") == nil {
-		setYAMLConfigPath(root, "web.csrf", value)
-	}
+	_ = takeYAMLConfigPath(root, "server.csrf")
+	_ = takeYAMLConfigPath(root, "web.csrf")
 	flattenClearSiteDataHeaders(root)
 	move("server.logs.access_format", "server.logs.access.format")
 	database := mappingNodeValueAtPath(root, "server.database")
@@ -1086,6 +1084,20 @@ func migrateGeneralServerSections(root *yaml.Node) {
 		}
 		if section == "logs" {
 			section = "log"
+		}
+		if section == "proxy" && value.Kind == yaml.MappingNode {
+			if trusted := mappingNodeValue(value, "trusted"); trusted == nil {
+				if additional := mappingNodeValue(value, "additional"); additional != nil {
+					setYAMLConfigKey(value, "trusted", cloneYAMLConfigNode(additional))
+				}
+			}
+			if header := mappingNodeValue(value, "ip_header"); header == nil {
+				if legacyHeader := mappingNodeValue(value, "client_ip_header"); legacyHeader != nil {
+					setYAMLConfigKey(value, "ip_header", cloneYAMLConfigNode(legacyHeader))
+				}
+			}
+			removeYAMLConfigKey(value, "additional")
+			removeYAMLConfigKey(value, "client_ip_header")
 		}
 		if section == "log" {
 			migrateLogSection(value)

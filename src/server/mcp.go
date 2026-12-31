@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,7 +18,6 @@ import (
 	"github.com/apimgr/countries/src/common/i18n"
 	"github.com/apimgr/countries/src/config"
 	"github.com/apimgr/countries/src/database"
-	"github.com/apimgr/countries/src/swagger"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -135,6 +133,8 @@ type mcpTool struct {
 	Annotations map[string]bool        `json:"annotations"`
 	Path        string                 `json:"-"`
 	Method      string                 `json:"-"`
+	Auth        string                 `json:"-"`
+	Operation   map[string]interface{} `json:"-"`
 }
 
 type mcpRequest struct {
@@ -185,7 +185,7 @@ func (s *Server) handleMCPHelpAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) mcpToolSummaries() []MCPHelpTool {
-	tools := s.mcpTools()
+	tools := filterMCPTools(s.mcpTools(), false, "read-write")
 	result := make([]MCPHelpTool, 0, len(tools))
 	for _, tool := range tools {
 		result = append(result, MCPHelpTool{Name: tool.Name, Description: tool.Description})
@@ -194,41 +194,97 @@ func (s *Server) mcpToolSummaries() []MCPHelpTool {
 }
 
 func (s *Server) mcpTools() []mcpTool {
-	spec, err := swagger.Spec(s.version, s.router)
-	if err != nil {
-		log.Printf("MCP tool registry generation failed: %v", err)
-		return nil
-	}
-	paths, _ := spec["paths"].(map[string]interface{})
-	pathNames := make([]string, 0, len(paths))
-	for path := range paths {
-		pathNames = append(pathNames, path)
-	}
-	sort.Strings(pathNames)
 	var tools []mcpTool
-	for _, path := range pathNames {
-		if !strings.HasPrefix(path, api.APIBasePath()+"/") || strings.HasSuffix(path, ".txt") || strings.Contains(path, "/server/mcp") || strings.Contains(path, "/server/preferences/token") || strings.Contains(path, "/server/metrics") || strings.Contains(path, "/server/reports/") || strings.Contains(path, "/debug/") {
+	if s.routeRegistry == nil {
+		return tools
+	}
+	routes := s.routeRegistry.Routes()
+	for _, route := range routes {
+		if route.Kind != "api" || route.Internal || route.OperationID == "" || route.Auth == "service" || route.Auth == "signed" || route.Binary != "" || isMCPRoute(route.Path) || strings.Contains(route.Path, "/server/preferences") || !mcpRouteCompatible(route.Metadata) {
 			continue
 		}
-		item, _ := paths[path].(map[string]interface{})
-		for _, method := range []string{"get", "post", "put", "patch", "delete"} {
-			op, _ := item[method].(map[string]interface{})
-			if op == nil {
-				continue
+		method := strings.ToLower(route.Method)
+		if method != "get" && method != "post" && method != "put" && method != "patch" && method != "delete" {
+			continue
+		}
+		name := route.OperationID
+		if name == "" {
+			name = operationID(method, route.Path)
+		}
+		description := route.Summary
+		if text, ok := route.Metadata["description"].(string); ok && strings.TrimSpace(text) != "" {
+			description = text
+		}
+		tools = append(tools, mcpTool{Name: name, Description: description, InputSchema: toolInputSchema(route.Metadata), Annotations: toolAnnotations(method), Path: route.Path, Method: route.Method, Auth: route.Auth, Operation: route.Metadata})
+	}
+	sort.SliceStable(tools, func(left, right int) bool { return tools[left].Name < tools[right].Name })
+	return tools
+}
+
+func isMCPRoute(path string) bool {
+	return path == "/mcp" || path == "/api/mcp" || strings.HasSuffix(path, "/server/mcp")
+}
+
+func filterMCPTools(tools []mcpTool, operator bool, scope string) []mcpTool {
+	filtered := make([]mcpTool, 0, len(tools))
+	for _, tool := range tools {
+		if tool.Auth == "operator" && !operator {
+			continue
+		}
+		if !operator && scope == "read" && tool.Method != http.MethodGet {
+			continue
+		}
+		filtered = append(filtered, tool)
+	}
+	return filtered
+}
+
+func mcpRouteCompatible(operation map[string]interface{}) bool {
+	if operation == nil {
+		return false
+	}
+	responses, ok := operation["responses"].(map[string]interface{})
+	if !ok || len(responses) == 0 {
+		return false
+	}
+	compatibleResponse := false
+	for _, raw := range responses {
+		response, _ := raw.(map[string]interface{})
+		content, _ := response["content"].(map[string]interface{})
+		for mediaType := range content {
+			if mediaType == "application/json" || strings.HasSuffix(mediaType, "+json") || mediaType == "text/plain" {
+				compatibleResponse = true
 			}
-			name, _ := op["operationId"].(string)
-			if name == "" {
-				name = operationID(method, path)
-			}
-			description, _ := op["description"].(string)
-			if description == "" {
-				description, _ = op["summary"].(string)
-			}
-			schema := toolInputSchema(op)
-			tools = append(tools, mcpTool{Name: name, Description: description, InputSchema: schema, Annotations: toolAnnotations(method), Path: path, Method: strings.ToUpper(method)})
 		}
 	}
-	return tools
+	if !compatibleResponse {
+		return false
+	}
+	parameters, _ := operation["parameters"].([]interface{})
+	for _, raw := range parameters {
+		parameter, ok := raw.(map[string]interface{})
+		if !ok {
+			return false
+		}
+		if _, ok := parameter["schema"].(map[string]interface{}); !ok {
+			return false
+		}
+	}
+	if rawBody, exists := operation["requestBody"]; exists {
+		body, ok := rawBody.(map[string]interface{})
+		if !ok {
+			return false
+		}
+		content, _ := body["content"].(map[string]interface{})
+		jsonContent, ok := content["application/json"].(map[string]interface{})
+		if !ok {
+			return false
+		}
+		if _, ok := jsonContent["schema"].(map[string]interface{}); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func toolAnnotations(method string) map[string]bool {
@@ -305,7 +361,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		s.mcpError(w, nil, -32003, "Forbidden origin", http.StatusForbidden, nil)
 		return
 	}
-	_, valid := s.validMCPBearer(r)
+	operator, valid, scope := s.validMCPBearer(r)
 	if !valid {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		s.mcpError(w, nil, -32001, "Unauthorized", http.StatusUnauthorized, nil)
@@ -351,7 +407,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 			s.mcpError(w, request.ID, -32020, "HeaderMismatch", http.StatusBadRequest, nil)
 			return
 		}
-		for _, tool := range s.mcpTools() {
+		for _, tool := range filterMCPTools(s.mcpTools(), operator, scope) {
 			if tool.Name == call.Name {
 				s.dispatchMCPTool(w, r, request.ID, tool, call.Arguments)
 				return
@@ -374,7 +430,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if request.Method == "tools/list" {
-		tools := s.mcpTools()
+		tools := filterMCPTools(s.mcpTools(), operator, scope)
 		for _, tool := range tools {
 			delete(tool.InputSchema, "additionalProperties")
 		}
@@ -404,23 +460,23 @@ func (s *Server) mcpOriginAllowed(r *http.Request) bool {
 	return s.corsOriginAllowed(r)
 }
 
-func (s *Server) validMCPBearer(r *http.Request) (bool, bool) {
+func (s *Server) validMCPBearer(r *http.Request) (bool, bool, string) {
 	header := r.Header.Get("Authorization")
 	if !strings.HasPrefix(header, "Bearer ") {
-		return false, false
+		return false, false, ""
 	}
 	token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
 	if token == "" {
-		return false, false
+		return false, false, ""
 	}
 	if s.validOperatorToken(token) {
-		return true, true
+		return true, true, "global"
 	}
 	if s.db == nil {
-		return false, false
+		return false, false, ""
 	}
-	_, err := database.LookupOwnerToken(r.Context(), s.db, token, time.Now())
-	return false, err == nil
+	identity, err := database.LookupOwnerToken(r.Context(), s.db, token, time.Now())
+	return false, err == nil, identity.Scope
 }
 
 func (s *Server) auditMCPRequest(r *http.Request, method string) {
@@ -444,12 +500,7 @@ func (s *Server) dispatchMCPTool(w http.ResponseWriter, r *http.Request, id json
 		s.mcpError(w, id, -32602, "Missing required path parameter", http.StatusBadRequest, nil)
 		return
 	}
-	spec, err := swagger.Spec(s.version, s.router)
-	if err != nil {
-		s.mcpError(w, id, -32603, "API registry unavailable", http.StatusInternalServerError, nil)
-		return
-	}
-	operation := operationFor(spec, tool.Path, strings.ToLower(tool.Method))
+	operation := tool.Operation
 	query := make(url.Values)
 	parameters, _ := operation["parameters"].([]interface{})
 	for _, raw := range parameters {
@@ -500,13 +551,6 @@ func (s *Server) dispatchMCPTool(w http.ResponseWriter, r *http.Request, id json
 		return
 	}
 	s.mcpResult(w, id, map[string]interface{}{"content": []map[string]interface{}{{"type": "text", "text": stringifyMCPResult(result)}}})
-}
-
-func operationFor(spec map[string]interface{}, path, method string) map[string]interface{} {
-	paths, _ := spec["paths"].(map[string]interface{})
-	item, _ := paths[path].(map[string]interface{})
-	op, _ := item[method].(map[string]interface{})
-	return op
 }
 
 func stringifyMCPResult(value interface{}) string {

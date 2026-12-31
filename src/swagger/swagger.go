@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,9 +20,9 @@ import (
 //go:embed openapi.json
 var snapshotFS embed.FS
 
-// Spec builds paths from the registered router and uses operation annotations
-// only to describe routes that are present in that router.
-func Spec(version string, router chi.Routes) (map[string]interface{}, error) {
+var routePlaceholderPattern = regexp.MustCompile(`\{([^{}]+)\}`)
+
+func operationCatalog() (string, map[string]interface{}, map[string]interface{}) {
 	country := map[string]interface{}{
 		"type":     "object",
 		"required": []string{"name", "cca2", "cca3", "ccn3", "capital", "region", "subregion", "currencies", "languages", "area", "flag", "flag_svg_url", "latlng", "borders", "timezones", "tld"},
@@ -247,9 +248,7 @@ func Spec(version string, router chi.Routes) (map[string]interface{}, error) {
 		basePath + "/server/preferences/tokens/{id}/reveal": map[string]interface{}{"post": map[string]interface{}{"summary": "Reveal a linked token", "parameters": []interface{}{map[string]interface{}{"name": "id", "in": "path", "required": true, "schema": map[string]interface{}{"type": "string"}}}, "responses": map[string]interface{}{"200": jsonResponse("Linked token"), "401": jsonResponse("Primary owner bearer token required"), "404": jsonResponse("Token not found")}}},
 		basePath + "/server/preferences/tokens/{id}/rotate": map[string]interface{}{"post": map[string]interface{}{"summary": "Rotate a linked token", "parameters": []interface{}{map[string]interface{}{"name": "id", "in": "path", "required": true, "schema": map[string]interface{}{"type": "string"}}}, "responses": map[string]interface{}{"200": jsonResponse("Rotated linked token"), "401": jsonResponse("Primary owner bearer token required"), "404": jsonResponse("Token not found")}}},
 		basePath + "/server/swagger":                        simpleGet("Read the OpenAPI document"),
-		basePath + "/stats.txt":                             map[string]interface{}{"get": map[string]interface{}{"summary": "Read plain-text dataset statistics", "responses": map[string]interface{}{"200": map[string]interface{}{"description": "Dataset statistics", "content": map[string]interface{}{"text/plain": map[string]interface{}{"schema": map[string]interface{}{"type": "string"}}}}}}},
-		basePath + "/count":                                 map[string]interface{}{"get": map[string]interface{}{"summary": "Read the country count", "responses": map[string]interface{}{"200": jsonEnvelopeResponse("Country count", jsonRef("Count"), nil)}}},
-		basePath + "/count.txt":                             map[string]interface{}{"get": map[string]interface{}{"summary": "Read the plain-text country count", "responses": map[string]interface{}{"200": map[string]interface{}{"description": "Country count", "content": map[string]interface{}{"text/plain": map[string]interface{}{"schema": map[string]interface{}{"type": "string"}}}}}}},
+		basePath + "/count":                                 map[string]interface{}{"get": map[string]interface{}{"summary": "Read the country count", "x-primary": "count", "responses": map[string]interface{}{"200": jsonEnvelopeResponse("Country count", jsonRef("Count"), nil)}}},
 		basePath + "/server/reports/{name}":                 map[string]interface{}{"post": map[string]interface{}{"summary": "Submit a browser security report", "parameters": []interface{}{map[string]interface{}{"name": "name", "in": "path", "required": true, "schema": map[string]interface{}{"type": "string", "enum": []string{"default", "csp", "nel"}}}}, "requestBody": map[string]interface{}{"required": true, "content": map[string]interface{}{"application/csp-report": map[string]interface{}{"schema": map[string]interface{}{"type": "object"}}, "application/reports+json": map[string]interface{}{"schema": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "object"}}}}}, "responses": map[string]interface{}{"204": map[string]interface{}{"description": "Report accepted"}, "413": jsonResponse("Report body is too large"), "415": jsonResponse("Unsupported report media type")}}},
 		basePath + "/cli/binaries/{filename}":               map[string]interface{}{"get": map[string]interface{}{"summary": "Download a verified static CLI binary", "parameters": []interface{}{map[string]interface{}{"name": "filename", "in": "path", "required": true, "schema": map[string]interface{}{"type": "string"}}}, "responses": map[string]interface{}{"200": map[string]interface{}{"description": "Verified CLI executable", "content": map[string]interface{}{"application/octet-stream": map[string]interface{}{"schema": map[string]interface{}{"type": "string", "format": "binary"}}}}, "401": jsonResponse("Operator token required when downloads are private"), "404": jsonResponse("CLI binary not found")}}},
 		basePath + "/server/graphql":                        map[string]interface{}{"get": map[string]interface{}{"summary": "Execute a read-only GraphQL query", "parameters": []interface{}{map[string]interface{}{"name": "query", "in": "query", "required": true, "schema": map[string]interface{}{"type": "string"}}, map[string]interface{}{"name": "variables", "in": "query", "required": false, "schema": map[string]interface{}{"type": "string"}}, map[string]interface{}{"name": "operationName", "in": "query", "required": false, "schema": map[string]interface{}{"type": "string"}}}, "responses": map[string]interface{}{"200": jsonResponse("GraphQL result"), "400": jsonResponse("Invalid GraphQL request")}}, "post": map[string]interface{}{"summary": "Execute a read-only GraphQL query", "responses": map[string]interface{}{"200": jsonResponse("GraphQL result"), "400": jsonResponse("Invalid GraphQL request")}}},
@@ -261,30 +260,187 @@ func Spec(version string, router chi.Routes) (map[string]interface{}, error) {
 		"/mcp":                                              map[string]interface{}{"post": map[string]interface{}{"summary": "MCP root alias", "deprecated": true, "responses": map[string]interface{}{"200": jsonResponse("MCP response")}}},
 		"/api/autodiscover":                                 map[string]interface{}{"get": map[string]interface{}{"summary": "Discover API and CLI versions", "responses": map[string]interface{}{"200": jsonEnvelopeResponse("API and CLI discovery metadata", jsonRef("Discovery"), nil)}}},
 	}
-	paths, err := generatedPaths([]chi.Routes{router}, annotations)
+	return basePath, annotations, components
+}
+
+// Spec serializes route records into an OpenAPI document.
+func Spec(version string, router chi.Routes, registries ...[]RouteRecord) (map[string]interface{}, error) {
+	basePath, annotations, components := operationCatalog()
+	var routes []RouteRecord
+	if len(registries) > 0 {
+		routes = registries[0]
+	} else {
+		var err error
+		routes, err = routeDefinitionsFromCatalog(basePath, annotations)
+		if err != nil {
+			return nil, err
+		}
+		if router != nil {
+			routes = mountedRouteRecords(router, routes)
+		}
+	}
+	var paths map[string]interface{}
+	var err error
+	paths, err = generatedPathsFromRecords(routes)
 	if err != nil {
 		return nil, err
 	}
-	usedOperationIDs := make(map[string]bool)
+	return map[string]interface{}{
+		"openapi": "3.1.0",
+		"info":    map[string]interface{}{"title": "Countries API", "version": version, "description": "Country data REST API and server operations. JSON is the default; API GET routes also support plain text using Accept: text/plain or a .txt suffix."},
+		"servers": []interface{}{map[string]interface{}{"url": "/"}},
+		"paths":   paths,
+		"components": map[string]interface{}{
+			"securitySchemes": map[string]interface{}{"BearerAuth": map[string]interface{}{"type": "http", "scheme": "bearer", "description": "Use the owner bearer token or operator bearer token required by the operation."}},
+			"schemas":         components,
+		},
+	}, nil
+}
+
+// RouteRecord is the router-independent subset used to generate the OpenAPI
+// route list from the server's authoritative route registry.
+type RouteRecord struct {
+	Method      string
+	Path        string
+	PathParams  any
+	OperationID string
+	Summary     string
+	Auth        string
+	Listed      bool
+	Internal    bool
+	Request     any
+	Response    any
+	Primary     string
+	Message     string
+	Binary      string
+	Class       string
+	Metadata    map[string]interface{}
+}
+
+// RouteDefinitions returns the reusable operation metadata records consumed by
+// the server registry and by OpenAPI generation.
+func RouteDefinitions() ([]RouteRecord, error) {
+	basePath, annotations, _ := operationCatalog()
+	return routeDefinitionsFromCatalog(basePath, annotations)
+}
+
+func routeDefinitionsFromCatalog(basePath string, annotations map[string]interface{}) ([]RouteRecord, error) {
+	paths := normalizeCatalogOperations(basePath, annotations)
 	pathNames := make([]string, 0, len(paths))
 	for path := range paths {
 		pathNames = append(pathNames, path)
 	}
 	sort.Strings(pathNames)
+	records := make([]RouteRecord, 0)
 	for _, path := range pathNames {
-		rawItem := paths[path]
-		item, _ := rawItem.(map[string]interface{})
+		item, _ := paths[path].(map[string]interface{})
 		methods := make([]string, 0, len(item))
 		for method := range item {
-			methods = append(methods, method)
+			if isOpenAPIMethod(method) {
+				methods = append(methods, method)
+			}
 		}
 		sort.Strings(methods)
 		for _, method := range methods {
-			rawOperation := item[method]
-			operation, _ := rawOperation.(map[string]interface{})
+			operation, _ := item[method].(map[string]interface{})
 			if operation == nil {
 				continue
 			}
+			metadata := cloneOperationMap(operation)
+			record := RouteRecord{Method: strings.ToUpper(method), Path: path, Listed: operation["x-listed"] != false, Metadata: metadata}
+			record.Primary, _ = operation["x-primary"].(string)
+			delete(metadata, "x-primary")
+			record.OperationID, _ = operation["operationId"].(string)
+			record.Summary, _ = operation["summary"].(string)
+			body := operation["requestBody"]
+			record.Request = body
+			record.Response = operation["responses"]
+			record.Auth = catalogAuthentication(method, path)
+			if parameters, ok := operation["parameters"].([]interface{}); ok {
+				pathParams := make(map[string]interface{})
+				queryParams := make([]interface{}, 0, len(parameters))
+				for _, raw := range parameters {
+					parameter, _ := raw.(map[string]interface{})
+					if parameter["in"] == "query" {
+						queryParams = append(queryParams, parameter)
+						continue
+					}
+					if parameter["in"] != "path" {
+						continue
+					}
+					name, _ := parameter["name"].(string)
+					if name != "" {
+						if parameter["required"] != true {
+							return nil, fmt.Errorf("route %s %s path parameter %q is optional", record.Method, record.Path, name)
+						}
+						pathParams[name] = parameter
+					}
+				}
+				if len(pathParams) > 0 {
+					record.PathParams = pathParams
+				}
+				if len(queryParams) > 0 || body != nil {
+					record.Request = map[string]interface{}{"query": queryParams, "body": body}
+				}
+			}
+			placeholderNames := routePlaceholderPattern.FindAllStringSubmatch(path, -1)
+			pathParams, _ := record.PathParams.(map[string]interface{})
+			if len(placeholderNames) != len(pathParams) {
+				return nil, fmt.Errorf("route %s %s has %d path placeholders and %d PathParams", record.Method, path, len(placeholderNames), len(pathParams))
+			}
+			for _, placeholder := range placeholderNames {
+				if _, ok := pathParams[placeholder[1]]; !ok {
+					return nil, fmt.Errorf("route %s %s is missing PathParams field %q", record.Method, path, placeholder[1])
+				}
+			}
+			if responses, ok := operation["responses"].(map[string]interface{}); ok {
+				for _, raw := range responses {
+					response, _ := raw.(map[string]interface{})
+					content, _ := response["content"].(map[string]interface{})
+					if len(content) == 1 {
+						for mediaType := range content {
+							if !strings.Contains(mediaType, "json") && !strings.Contains(mediaType, "text/plain") {
+								record.Binary = mediaType
+							}
+						}
+					}
+				}
+			}
+			records = append(records, record)
+		}
+	}
+	return records, nil
+}
+
+func cloneOperationMap(source map[string]interface{}) map[string]interface{} {
+	clone := make(map[string]interface{}, len(source))
+	for key, value := range source {
+		clone[key] = value
+	}
+	return clone
+}
+
+func normalizeCatalogOperations(basePath string, annotations map[string]interface{}) map[string]interface{} {
+	paths := make(map[string]interface{}, len(annotations))
+	usedOperationIDs := make(map[string]bool)
+	pathNames := make([]string, 0, len(annotations))
+	for path := range annotations {
+		pathNames = append(pathNames, path)
+	}
+	sort.Strings(pathNames)
+	for _, path := range pathNames {
+		item, _ := annotations[path].(map[string]interface{})
+		copyItem := make(map[string]interface{}, len(item))
+		methods := make([]string, 0, len(item))
+		for method := range item {
+			if isOpenAPIMethod(method) {
+				methods = append(methods, method)
+			}
+		}
+		sort.Strings(methods)
+		for _, method := range methods {
+			operation, _ := item[method].(map[string]interface{})
+			operation = cloneOperationMap(operation)
 			if responses, ok := operation["responses"].(map[string]interface{}); ok {
 				for status, rawResponse := range responses {
 					code, err := strconv.Atoi(status)
@@ -313,24 +469,140 @@ func Spec(version string, router chi.Routes) (map[string]interface{}, error) {
 			}
 			usedOperationIDs[operationID] = true
 			operation["operationId"] = operationID
-			if requiresBearer(method, path) {
+			if catalogAuthentication(method, path) != "none" {
 				operation["security"] = []interface{}{map[string]interface{}{"BearerAuth": []string{}}}
 			}
-			if unlistedOpenAPIRoute(path) {
+			auth := catalogAuthentication(method, path)
+			if auth == "operator" || auth == "service" {
 				operation["x-listed"] = false
+			} else {
+				delete(operation, "x-listed")
+			}
+			copyItem[method] = operation
+		}
+		paths[path] = copyItem
+	}
+	return paths
+}
+
+func mountedRouteRecords(router chi.Routes, definitions []RouteRecord) []RouteRecord {
+	mounted := make(map[string]struct{})
+	_ = chi.Walk(router, func(method, path string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		if method != http.MethodHead {
+			mounted[strings.ToUpper(method)+" "+path] = struct{}{}
+		}
+		return nil
+	})
+	routes := make([]RouteRecord, 0, len(definitions))
+	for _, definition := range definitions {
+		if _, ok := mounted[definition.Method+" "+definition.Path]; ok {
+			routes = append(routes, definition)
+		}
+	}
+	return routes
+}
+
+func catalogAuthentication(method, path string) string {
+	path = strings.TrimSuffix(path, ".txt")
+	switch {
+	case strings.Contains(path, "/metrics"):
+		return "service"
+	case strings.HasPrefix(path, "/debug/") || strings.Contains(path, "/server/network/tor") || strings.Contains(path, "/server/network/i2p"):
+		return "operator"
+	case path == "/mcp" || path == "/api/mcp" || strings.HasSuffix(path, "/server/mcp"):
+		return "token"
+	case strings.Contains(path, "/server/preferences/"):
+		if strings.HasSuffix(path, "/server/preferences/tokens/primary") && method == "post" {
+			return "none"
+		}
+		return "owner"
+	case strings.HasSuffix(path, "/server/auth/check"):
+		return "owner"
+	case requiresBearer(method, path):
+		return "token"
+	default:
+		return "none"
+	}
+}
+
+func generatedPathsFromRecords(routes []RouteRecord) (map[string]interface{}, error) {
+	paths := make(map[string]interface{})
+	for _, route := range routes {
+		if route.Internal || !isDocumentedAPIPath(route.Path) || route.Path == api.APIBasePath()+"/" {
+			continue
+		}
+		path := strings.ReplaceAll(route.Path, "*", "{path}")
+		method := strings.ToLower(route.Method)
+		if method == "*" {
+			continue
+		}
+		if isOpenAPIMethod(method) {
+			if route.Metadata == nil {
+				return nil, fmt.Errorf("route %s %s has no attached operation metadata", route.Method, route.Path)
+			}
+			item, _ := paths[path].(map[string]interface{})
+			if item == nil {
+				item = make(map[string]interface{})
+				paths[path] = item
+			}
+			item[method] = cloneOperationMap(route.Metadata)
+			applyRouteRecord(paths, route, path, method)
+		}
+	}
+	for path, rawItem := range paths {
+		item, _ := rawItem.(map[string]interface{})
+		if operation, ok := item["get"]; ok && shouldGenerateTextVariant(path) {
+			textPath := path + ".txt"
+			if _, exists := paths[textPath]; !exists {
+				paths[textPath] = map[string]interface{}{"get": cloneOperation(operation, "Plain-text response")}
 			}
 		}
 	}
-	return map[string]interface{}{
-		"openapi": "3.1.0",
-		"info":    map[string]interface{}{"title": "Countries API", "version": version, "description": "Country data REST API and server operations. JSON is the default; API GET routes also support plain text using Accept: text/plain or a .txt suffix."},
-		"servers": []interface{}{map[string]interface{}{"url": "/"}},
-		"paths":   paths,
-		"components": map[string]interface{}{
-			"securitySchemes": map[string]interface{}{"BearerAuth": map[string]interface{}{"type": "http", "scheme": "bearer", "description": "Use the owner bearer token or operator bearer token required by the operation."}},
-			"schemas":         components,
-		},
-	}, nil
+	return paths, nil
+}
+
+func applyRouteRecord(paths map[string]interface{}, route RouteRecord, path, method string) {
+	item, _ := paths[path].(map[string]interface{})
+	operation, _ := item[method].(map[string]interface{})
+	if operation == nil {
+		return
+	}
+	if route.OperationID != "" {
+		operation["operationId"] = route.OperationID
+	}
+	if route.Summary != "" {
+		operation["summary"] = route.Summary
+	}
+	if route.Request != nil {
+		if request, ok := route.Request.(map[string]interface{}); ok {
+			if body, exists := request["body"]; exists {
+				if body == nil {
+					delete(operation, "requestBody")
+				} else {
+					operation["requestBody"] = body
+				}
+			} else if _, isCompositeRequest := request["query"]; isCompositeRequest {
+				delete(operation, "requestBody")
+			} else {
+				operation["requestBody"] = request
+			}
+		} else {
+			operation["requestBody"] = route.Request
+		}
+	}
+	if route.Response != nil {
+		operation["responses"] = route.Response
+	}
+	if route.Auth == "none" {
+		delete(operation, "security")
+	} else {
+		operation["security"] = []interface{}{map[string]interface{}{"BearerAuth": []string{}}}
+	}
+	if !route.Listed {
+		operation["x-listed"] = false
+	} else {
+		delete(operation, "x-listed")
+	}
 }
 
 // SupersetSpec returns every documented public API route for the build snapshot.
@@ -567,12 +839,15 @@ func addGeneratedOperation(paths, annotations map[string]interface{}, path, meth
 }
 
 func cloneOperation(operation interface{}, summary string) map[string]interface{} {
-	cloned := map[string]interface{}{"summary": summary, "responses": map[string]interface{}{"200": map[string]interface{}{"description": summary, "content": map[string]interface{}{"text/plain": map[string]interface{}{"schema": map[string]interface{}{"type": "string"}}}}}}
+	cloned := make(map[string]interface{})
 	if source, ok := operation.(map[string]interface{}); ok {
+		cloned = cloneOperationMap(source)
 		if operationID, exists := source["operationId"]; exists {
 			cloned["operationId"] = fmt.Sprint(operationID) + "Text"
 		}
 	}
+	cloned["summary"] = summary
+	cloned["responses"] = map[string]interface{}{"200": map[string]interface{}{"description": summary, "content": map[string]interface{}{"text/plain": map[string]interface{}{"schema": map[string]interface{}{"type": "string"}}}}}
 	return cloned
 }
 
@@ -596,10 +871,6 @@ func requiresBearer(method, path string) bool {
 	if strings.Contains(path, "/server/preferences/tokens/{id}") || strings.HasSuffix(path, "/server/preferences/tokens") || strings.Contains(path, "/server/mcp") || strings.HasSuffix(path, "/server/auth/check") || path == "/api/mcp" || path == "/mcp" {
 		return true
 	}
-	return strings.Contains(path, "/metrics") || strings.Contains(path, "/debug/")
-}
-
-func unlistedOpenAPIRoute(path string) bool {
 	return strings.Contains(path, "/metrics") || strings.Contains(path, "/debug/")
 }
 

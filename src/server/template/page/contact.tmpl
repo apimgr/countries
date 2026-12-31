@@ -18,7 +18,7 @@
     <div class="contact-review-backdrop"><section class="section-card contact-review-panel" aria-labelledby="review-heading">
       <h2 id="review-heading">{{t .Lang "contact.review_title"}}</h2>
     <form method="post" action="{{path .URLPrefix "/server/contact"}}">
-      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      {{csrfField .CSRFToken}}
       <input type="hidden" name="step" value="confirm">
       <input type="hidden" name="type" value="{{.Type}}">
       <input type="hidden" name="review_token" value="{{.Token}}">
@@ -28,13 +28,13 @@
       <label><input type="checkbox" name="confirmed" required> {{t .Lang "server.page.contact.confirm_statement"}}</label>
       <button class="btn btn-primary" type="submit">{{t .Lang "contact.confirm"}}</button>
     </form>
-    <form method="post" action="{{path .URLPrefix "/server/contact"}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="step" value="edit"><input type="hidden" name="type" value="{{.Type}}">{{range $key,$value := .Values}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}<button class="btn btn-secondary" type="submit">{{t .Lang "contact.edit"}}</button></form>
+    <form method="post" action="{{path .URLPrefix "/server/contact"}}">{{csrfField .CSRFToken}}<input type="hidden" name="step" value="edit"><input type="hidden" name="type" value="{{.Type}}">{{range $key,$value := .Values}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}<button class="btn btn-secondary" type="submit">{{t .Lang "contact.edit"}}</button></form>
     </section></div>
     {{else if .Type}}
     <section class="section-card" aria-labelledby="contact-form-heading">
       <h2 id="contact-form-heading">{{t .Lang "contact.form_title"}}</h2>
     <form method="post" action="{{path .URLPrefix "/server/contact"}}">
-      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      {{csrfField .CSRFToken}}
       <input type="hidden" name="type" value="{{.Type}}">
       <input type="hidden" name="form_token" value="{{.Token}}">
       <input type="hidden" name="captcha_id" value="{{index .Values "captcha_id"}}">

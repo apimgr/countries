@@ -26,7 +26,7 @@
 | Project identity | Names and organization resolved using the documented source order |
 
 ## QUICK REFERENCE
-Check root inventory, naming, ownership, and platform paths against the spec before adding files. This summary was rechecked against the current spec on 2026-12-29.
+Check root inventory, naming, ownership, and platform paths against the spec before adding files. This summary was rechecked against the current spec on 2026-12-30.
 
 ---
 For complete details, see AI.md PART 2, PART 3, and PART 4.

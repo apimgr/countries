@@ -43,7 +43,7 @@
 </section>
 <section>
   <h3>{{t $.Lang "debug.gallery.tags"}}</h3>
-  <ul class="tag-list"><li class="tag"><a class="tag-link" href="{{path $.URLPrefix "/search"}}?q=Japan">{{t $.Lang "debug.gallery.japan"}}</a><span class="tag-meta">{{t $.Lang "debug.gallery.small"}}</span></li><li class="tag tag--removable"><a class="tag-link" href="{{path $.URLPrefix "/search"}}?q=Japan">{{t $.Lang "debug.gallery.japan"}}</a><span class="tag-meta">{{t $.Lang "debug.gallery.small"}}</span><form class="tag-form" method="post" action="#"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button class="tag-remove" type="submit" aria-label="{{t $.Lang "debug.gallery.remove_tag"}}">×</button></form></li></ul>
+  <ul class="tag-list"><li class="tag"><a class="tag-link" href="{{path $.URLPrefix "/search"}}?q=Japan">{{t $.Lang "debug.gallery.japan"}}</a><span class="tag-meta">{{t $.Lang "debug.gallery.small"}}</span></li><li class="tag tag--removable"><a class="tag-link" href="{{path $.URLPrefix "/search"}}?q=Japan">{{t $.Lang "debug.gallery.japan"}}</a><span class="tag-meta">{{t $.Lang "debug.gallery.small"}}</span><form class="tag-form" method="post" action="#">{{csrfField $.CSRFToken}}<button class="tag-remove" type="submit" aria-label="{{t $.Lang "debug.gallery.remove_tag"}}">×</button></form></li></ul>
 </section>
 <section>
   <h3>{{t $.Lang "debug.gallery.progress"}}</h3>

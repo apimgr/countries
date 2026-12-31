@@ -26,6 +26,7 @@ import (
 
 const (
 	maxClientUpdateBytes     = 256 << 20
+	clientUpdateStallTimeout = 60 * time.Second
 	pendingClientUpdateEvent = "COUNTRIES_CLI_UPDATE_EVENT"
 )
 
@@ -197,7 +198,15 @@ func checkAndApplyClientUpdateWithPromptTimeout(serverURL, token, action string,
 		}
 		return nil
 	}
-	if err := installClientUpdate(ctx, client, serverURL, token, key, available, stderr, options, lang); err != nil {
+	transport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return clientUpdateWrap(lang, "download", errors.New("HTTP transport is unavailable"))
+	}
+	downloadTransport := transport.Clone()
+	downloadTransport.ResponseHeaderTimeout = timeout
+	downloadCtx, downloadCancel := context.WithCancel(context.Background())
+	defer downloadCancel()
+	if err := installClientUpdate(downloadCtx, &http.Client{Transport: downloadTransport}, serverURL, token, key, available, stderr, options, clientUpdateStallTimeout, lang); err != nil {
 		return err
 	}
 	event, err := json.Marshal(map[string]string{"old_version": Version, "new_version": available.Version, "os_arch": key})
@@ -246,7 +255,7 @@ func writePendingClientUpdateEvent(stderr io.Writer, manager *logging.Manager) e
 	return recordClientAudit(stderr, manager, "cli.update_completed", fields, clientProcessLanguage)
 }
 
-func installClientUpdate(ctx context.Context, client *http.Client, serverURL, token, osArch string, release clientVersion, stderr io.Writer, requestOptions clientRequestOptions, selectedLanguage ...string) error {
+func installClientUpdate(ctx context.Context, client *http.Client, serverURL, token, osArch string, release clientVersion, stderr io.Writer, requestOptions clientRequestOptions, stallTimeout time.Duration, selectedLanguage ...string) error {
 	lang := "en"
 	if len(selectedLanguage) > 0 && i18n.IsSupported(selectedLanguage[0]) {
 		lang = selectedLanguage[0]
@@ -265,7 +274,9 @@ func installClientUpdate(ctx context.Context, client *http.Client, serverURL, to
 		return clientUpdateError(lang, "https", nil)
 	}
 	url := parsed + clientAPIPath(requestOptions.APIVersion, "cli/binaries/"+projectName+"-cli-"+osArch)
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	downloadCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	request, err := http.NewRequestWithContext(downloadCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return clientUpdateWrap(lang, "create_binary_request", err)
 	}
@@ -275,11 +286,15 @@ func installClientUpdate(ctx context.Context, client *http.Client, serverURL, to
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
-	response, err := clientDoWithRetry(ctx, client, request, requestOptions.Retries, requestOptions.RetryDelay)
+	response, err := clientDoWithRetry(downloadCtx, client, request, requestOptions.Retries, requestOptions.RetryDelay)
 	if err != nil {
 		return clientUpdateWrap(lang, "download", err)
 	}
 	defer func() { _ = response.Body.Close() }()
+	if stallTimeout <= 0 {
+		stallTimeout = clientUpdateStallTimeout
+	}
+	response.Body = &clientStallTimeoutReader{ReadCloser: response.Body, cancel: cancel, timeout: stallTimeout}
 	if response.StatusCode != http.StatusOK {
 		return clientUpdateError(lang, "download_http", map[string]string{"status": strconv.Itoa(response.StatusCode)})
 	}
@@ -324,6 +339,22 @@ func installClientUpdate(ctx context.Context, client *http.Client, serverURL, to
 		return clientUpdateError(lang, "permission", map[string]string{"path": currentPath, "message": err.Error()})
 	}
 	return nil
+}
+
+type clientStallTimeoutReader struct {
+	io.ReadCloser
+	cancel  context.CancelFunc
+	timeout time.Duration
+}
+
+func (r *clientStallTimeoutReader) Read(buffer []byte) (int, error) {
+	if r.timeout <= 0 {
+		return r.ReadCloser.Read(buffer)
+	}
+	timer := time.AfterFunc(r.timeout, r.cancel)
+	read, err := r.ReadCloser.Read(buffer)
+	timer.Stop()
+	return read, err
 }
 
 func askClientUpdate(input io.Reader, output io.Writer, version string, selectedLanguage ...string) (bool, error) {

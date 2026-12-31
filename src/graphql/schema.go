@@ -4,6 +4,7 @@ package graphql
 import (
 	"fmt"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -20,8 +21,6 @@ type querySchema struct {
 	Nearby          struct{} `graphql:"nearby(lat: Float!, lon: Float!, radius: Float): [CountryDistance!]!"`
 	Stats           struct{} `graphql:"stats: Stats!"`
 	Count           struct{} `graphql:"count: Count!"`
-	CountText       struct{} `graphql:"countText: String!"`
-	StatsText       struct{} `graphql:"statsText: String!"`
 	Health          struct{} `graphql:"health: Health!"`
 	Get             struct{} `graphql:"get: Discovery!"`
 	Autodiscover    struct{} `graphql:"autodiscover: Discovery!"`
@@ -375,6 +374,18 @@ var schemaTypes = []schemaType{
 	{name: "Stats", typeOf: reflect.TypeOf(statsSchema{})},
 }
 
+// RouteMetadata supplies the registered API route information used to expose public reads.
+type RouteMetadata struct {
+	Method      string
+	Kind        string
+	Path        string
+	OperationID string
+	Auth        string
+	Listed      bool
+	Internal    bool
+	Binary      string
+}
+
 // SchemaSDL returns the English SDL generated from the graphql annotations.
 func SchemaSDL() string {
 	return SchemaSDLForLanguage("en")
@@ -382,6 +393,17 @@ func SchemaSDL() string {
 
 // SchemaSDLForLanguage returns the schema with localized type and field descriptions.
 func SchemaSDLForLanguage(lang string) string {
+	schema, _ := SchemaSDLForRoutes(lang, nil)
+	return schema
+}
+
+// SchemaSDLForRoutes derives the public Query fields from registered routes and
+// rejects route fields that lack a matching resolver declaration.
+func SchemaSDLForRoutes(lang string, routes []RouteMetadata) (string, error) {
+	var routeFields map[string]struct{}
+	if routes != nil {
+		routeFields = graphqlFieldsForRoutes(routes)
+	}
 	var output strings.Builder
 	for _, scalar := range schemaScalars {
 		fmt.Fprintf(&output, "scalar %s\n\n", scalar)
@@ -398,6 +420,12 @@ func SchemaSDLForLanguage(lang string) string {
 			}
 			fieldName := strings.SplitN(annotation, ":", 2)[0]
 			fieldName = strings.TrimSpace(strings.SplitN(fieldName, "(", 2)[0])
+			if schema.name == "Query" && routeFields != nil {
+				if _, included := routeFields[fieldName]; !included {
+					continue
+				}
+				delete(routeFields, fieldName)
+			}
 			fieldDescription := i18n.TranslateFormat(lang, "graphql.field_description", map[string]string{
 				"field": fieldName,
 				"type":  schema.name,
@@ -407,5 +435,45 @@ func SchemaSDLForLanguage(lang string) string {
 		}
 		output.WriteString("}\n\n")
 	}
-	return strings.TrimSpace(output.String()) + "\n"
+	if len(routeFields) > 0 {
+		missing := make([]string, 0, len(routeFields))
+		for field := range routeFields {
+			missing = append(missing, field)
+		}
+		sort.Strings(missing)
+		return "", fmt.Errorf("registered public API reads have no GraphQL resolver fields: %s", strings.Join(missing, ", "))
+	}
+	return strings.TrimSpace(output.String()) + "\n", nil
+}
+
+func graphqlFieldsForRoutes(routes []RouteMetadata) map[string]struct{} {
+	fields := make(map[string]struct{})
+	for _, route := range routes {
+		if route.Method != "GET" || route.Kind != "api" || !route.Listed || route.Internal || route.Binary != "" || route.Auth != "none" {
+			continue
+		}
+		if strings.Contains(route.Path, "/server/preferences") || strings.Contains(route.Path, "/server/privacy") ||
+			strings.Contains(route.Path, "/server/contact") ||
+			strings.Contains(route.Path, "/server/graphql") || strings.Contains(route.Path, "/server/swagger") ||
+			route.Path == "/api/swagger" || route.Path == "/api/graphql" {
+			continue
+		}
+		if route.Path == "/api/healthz" || strings.HasSuffix(route.Path, "/server/healthz") || strings.HasSuffix(route.Path, "/server/healthz.txt") {
+			fields["health"] = struct{}{}
+			continue
+		}
+		name := route.OperationID
+		for _, prefix := range []string{"get", "list", "read", "fetch"} {
+			if strings.HasPrefix(name, prefix) && len(name) > len(prefix) {
+				name = name[len(prefix):]
+				break
+			}
+		}
+		if name == "" {
+			continue
+		}
+		name = strings.ToLower(name[:1]) + name[1:]
+		fields[name] = struct{}{}
+	}
+	return fields
 }

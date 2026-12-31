@@ -423,6 +423,8 @@
   "error.title": "Errore della richiesta",
   "error.not_found": "La pagina richiesta non è stata trovata.",
   "error.generic": "Impossibile completare la richiesta. Riprova o torna alla pagina iniziale.",
+  "error.csrf_retry": "Ricarica la pagina e invia di nuovo il modulo.",
+  "error.back_to_form": "Torna al modulo",
   "error.home": "Torna alla pagina iniziale",
   "contact.captcha.solve": "Risolvi questa operazione:",
   "help.title": "Aiuto",

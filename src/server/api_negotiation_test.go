@@ -123,22 +123,30 @@ func TestAPIContentNegotiationLeavesNonJSONTextResponseAlone(t *testing.T) {
 
 func TestExplicitTextAPIRoutesPreserveTheirRegisteredPath(t *testing.T) {
 	base := api.APIBasePath()
-	for _, path := range []string{base + "/stats.txt", base + "/count.txt", base + "/server/healthz.txt"} {
-		if !isExplicitTextAPIRoute(path) {
-			t.Errorf("%s was not recognized as an explicit text route", path)
+	for _, test := range []struct {
+		path              string
+		handlerPath       string
+		explicitTextRoute bool
+	}{
+		{path: base + "/stats.txt", handlerPath: base + "/stats"},
+		{path: base + "/count.txt", handlerPath: base + "/count"},
+		{path: base + "/server/healthz.txt", handlerPath: base + "/server/healthz.txt", explicitTextRoute: true},
+	} {
+		if got := isExplicitTextAPIRoute(test.path); got != test.explicitTextRoute {
+			t.Errorf("isExplicitTextAPIRoute(%q) = %t, want %t", test.path, got, test.explicitTextRoute)
 		}
 		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != path {
-				t.Errorf("registered handler path = %q, want %q", r.URL.Path, path)
+			if r.URL.Path != test.handlerPath {
+				t.Errorf("handler path = %q, want %q", r.URL.Path, test.handlerPath)
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			_, _ = w.Write([]byte("result\n"))
 		})
-		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request := httptest.NewRequest(http.MethodGet, test.path, nil)
 		response := httptest.NewRecorder()
 		apiContentNegotiation(next).ServeHTTP(response, request)
 		if response.Code != http.StatusOK || response.Body.String() != "result\n" {
-			t.Errorf("GET %s returned status=%d body=%q", path, response.Code, response.Body.String())
+			t.Errorf("GET %s returned status=%d body=%q", test.path, response.Code, response.Body.String())
 		}
 	}
 }

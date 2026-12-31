@@ -136,8 +136,12 @@ func TestPGPIdentityStateAndPrivateInstallationSecret(t *testing.T) {
 		t.Fatalf("fallback PGP email = %q", got)
 	}
 	cfg.Server.Contact.Admin.Email = "admin@example.test"
+	if got := pgpSecurityEmail(cfg); got != "security@countries.example" {
+		t.Fatalf("default security PGP email = %q", got)
+	}
+	cfg.Server.Contact.Security.Email = ""
 	if got := pgpSecurityEmail(cfg); got != "admin@example.test" {
-		t.Fatalf("admin PGP email = %q", got)
+		t.Fatalf("admin fallback PGP email = %q", got)
 	}
 	cfg.Server.Contact.Security.Email = " security@example.test "
 	if got := pgpSecurityEmail(cfg); got != "security@example.test" {

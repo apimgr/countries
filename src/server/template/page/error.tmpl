@@ -11,6 +11,7 @@
       <h2 id="error-details">{{t .Lang "error.generic"}}</h2>
       <p class="badge">{{.StatusCode}}</p>
       <p role="alert">{{.ErrorMessage}}</p>
+      {{if .CSRFError}}<p>{{t .Lang "error.csrf_retry"}}</p><p><a class="btn btn-secondary" href="{{.Request.URL.RequestURI}}">{{t .Lang "error.back_to_form"}}</a></p>{{end}}
       <p><a class="btn btn-secondary" href="{{path .URLPrefix "/"}}">{{t .Lang "error.home"}}</a></p>
     </section>
   </div></main>

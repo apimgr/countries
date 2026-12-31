@@ -1,6 +1,6 @@
 {{define "theme-preference"}}
 {{if ne .Path "/server/preferences"}}<form class="theme-toggle-form" method="post" action="{{path .URLPrefix "/server/preferences"}}">
-  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  {{csrfField .CSRFToken}}
   <input type="hidden" name="theme" value="{{nextTheme .Theme}}">
   <button class="btn btn-secondary theme-button" type="submit" aria-label="{{t .Lang "theme.switch"}}" title="{{t .Lang "theme.switch"}}">{{themeName .Lang (nextTheme .Theme)}}</button>
 </form>{{end}}

@@ -270,8 +270,8 @@ jobs:
         # Only when the project ships a Docker image
         if: hashFiles('docker/Dockerfile') != ''
         run: |
-          docker build -t local/scan-target:ci -f docker/Dockerfile .
-          docker build -t local/scan-target:devel -f docker/Dockerfile.dev .
+          docker build --pull --no-cache -t local/scan-target:ci -f docker/Dockerfile .
+          docker build --pull --no-cache -t local/scan-target:devel -f docker/Dockerfile.dev .
       - name: Verify runtime image and Tor health
         if: hashFiles('docker/Dockerfile') != ''
         run: |

@@ -94,6 +94,8 @@ Configuration is stored in `server.yml` with sensitive values kept in `secrets.y
 
 Country data is available under `/api/v1/`. The service also provides a read-only GraphQL endpoint with the local GraphiQL explorer at `/server/docs/graphql`, the OpenAPI explorer at `/server/docs/swagger`, MCP access for bearer-token holders, and server-rendered pages.
 
+GET API routes support text output through `Accept: text/plain` or a `.txt` suffix, including `/api/v1/stats.txt` and `/api/v1/count.txt`.
+
 | Endpoint | Description |
 |---|---|
 | `GET /api/v1` | Read the API and CLI discovery document (`/api/v1/` redirects here) |

@@ -3,6 +3,7 @@ package swagger
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -88,6 +89,134 @@ func TestSupersetSpecOmitsInternalRoutesAndListsAuthenticatedRoutes(t *testing.T
 		if !ok || len(security) == 0 {
 			t.Errorf("authenticated route %s %s has no bearer security requirement", method, path)
 		}
+	}
+}
+
+func TestRouteDefinitionsExposeReusableOperationMetadata(t *testing.T) {
+	definitions, err := RouteDefinitions()
+	if err != nil {
+		t.Fatalf("RouteDefinitions: %v", err)
+	}
+	byKey := make(map[string]RouteRecord, len(definitions))
+	for _, definition := range definitions {
+		key := definition.Method + " " + definition.Path
+		if _, exists := byKey[key]; exists {
+			t.Fatalf("duplicate route definition %s", key)
+		}
+		byKey[key] = definition
+	}
+	for _, key := range []string{"GET /api/v1/countries", "GET /api/v1/countries/{code}", "POST /api/v1/coordinates", "GET /api/v1/server/healthz"} {
+		definition, exists := byKey[key]
+		if !exists {
+			t.Errorf("route definition %s is missing", key)
+			continue
+		}
+		if definition.OperationID == "" || definition.Summary == "" || definition.Response == nil || definition.Metadata == nil {
+			t.Errorf("route definition %s is missing OpenAPI metadata: %#v", key, definition)
+		}
+	}
+	count, exists := byKey["GET /api/v1/count"]
+	if !exists || count.Primary != "count" {
+		t.Fatalf("count route definition = %#v, want explicit primary field count", count)
+	}
+	for _, key := range []string{"GET /api/v1/stats.txt", "GET /api/v1/count.txt"} {
+		if _, exists := byKey[key]; exists {
+			t.Errorf("representation suffix %s was registered as a separate route", key)
+		}
+	}
+	if _, exists := byKey["GET /api/v1/server/metrics"]; exists {
+		t.Fatal("internal metrics route leaked into public route definitions")
+	}
+}
+
+func TestSpecSerializesRouteDefinitionCatalog(t *testing.T) {
+	definitions, err := RouteDefinitions()
+	if err != nil {
+		t.Fatalf("RouteDefinitions: %v", err)
+	}
+	fromRecords, err := Spec("generated", nil, definitions)
+	if err != nil {
+		t.Fatalf("Spec from route definitions: %v", err)
+	}
+	fromCatalog, err := SupersetSpec("generated")
+	if err != nil {
+		t.Fatalf("SupersetSpec: %v", err)
+	}
+	if !reflect.DeepEqual(fromRecords["paths"], fromCatalog["paths"]) {
+		t.Fatal("OpenAPI paths differ when serialized from the explicit RouteDefinition catalog")
+	}
+	paths := fromRecords["paths"].(map[string]interface{})
+	operatorPath, _ := paths["/api/v1/server/metrics/prometheus"].(map[string]interface{})
+	if operatorPath != nil {
+		t.Fatal("internal metrics appeared in the catalog OpenAPI paths")
+	}
+	operatorPath, _ = paths["/api/v1/cli/binaries/{filename}"].(map[string]interface{})
+	if operatorPath == nil {
+		t.Fatal("binary route missing from the route-definition OpenAPI superset")
+	}
+}
+
+func TestSupersetPathsMatchEmbeddedOpenAPISnapshot(t *testing.T) {
+	snapshot, err := snapshotFS.ReadFile("openapi.json")
+	if err != nil {
+		t.Fatalf("read embedded OpenAPI snapshot: %v", err)
+	}
+	var embedded map[string]interface{}
+	if err := json.Unmarshal(snapshot, &embedded); err != nil {
+		t.Fatalf("decode embedded OpenAPI snapshot: %v", err)
+	}
+	specification, err := SupersetSpec("generated")
+	if err != nil {
+		t.Fatalf("SupersetSpec: %v", err)
+	}
+	generatedJSON, err := json.Marshal(specification["paths"])
+	if err != nil {
+		t.Fatalf("marshal generated OpenAPI paths: %v", err)
+	}
+	var generatedPaths interface{}
+	if err := json.Unmarshal(generatedJSON, &generatedPaths); err != nil {
+		t.Fatalf("normalize generated OpenAPI paths: %v", err)
+	}
+	if !reflect.DeepEqual(generatedPaths, embedded["paths"]) {
+		t.Fatal("generated RouteDefinition paths differ from the embedded OpenAPI snapshot")
+	}
+}
+
+func TestGeneratedPathsUseRouteVisibilityAuthAndMetadata(t *testing.T) {
+	paths, err := generatedPathsFromRecords([]RouteRecord{
+		{
+			Method: http.MethodGet, Path: "/api/v1/operator/read", OperationID: "operatorRead",
+			Summary: "Operator read", Auth: "operator", Listed: true,
+			Response: map[string]interface{}{"200": map[string]interface{}{"description": "ok"}},
+			Metadata: map[string]interface{}{"responses": map[string]interface{}{"200": map[string]interface{}{"description": "ok"}}},
+		},
+		{Method: http.MethodGet, Path: "/api/v1/unlisted", OperationID: "hidden", Auth: "operator", Listed: false, Metadata: map[string]interface{}{"responses": map[string]interface{}{"200": map[string]interface{}{"description": "ok"}}}},
+		{Method: http.MethodGet, Path: "/api/v1/internal", OperationID: "internal", Auth: "service", Listed: false, Internal: true, Metadata: map[string]interface{}{"responses": map[string]interface{}{"200": map[string]interface{}{"description": "ok"}}}},
+	})
+	if err != nil {
+		t.Fatalf("generatedPathsFromRecords: %v", err)
+	}
+	if len(paths) != 4 {
+		t.Fatalf("generated paths = %#v, want two API records and their text representations", paths)
+	}
+	item, _ := paths["/api/v1/operator/read"].(map[string]interface{})
+	operation, _ := item["get"].(map[string]interface{})
+	if operation["operationId"] != "operatorRead" || operation["summary"] != "Operator read" {
+		t.Fatalf("operation metadata = %#v, want route record fields", operation)
+	}
+	if security, ok := operation["security"].([]interface{}); !ok || len(security) != 1 {
+		t.Fatalf("operation security = %#v, want Route.Auth bearer security", operation["security"])
+	}
+	textItem, _ := paths["/api/v1/operator/read.txt"].(map[string]interface{})
+	textOperation, _ := textItem["get"].(map[string]interface{})
+	if textOperation["security"] == nil {
+		t.Fatalf("text representation security = %#v, want source route security", textOperation)
+	}
+	if hidden, _ := paths["/api/v1/unlisted"].(map[string]interface{}); hidden == nil || hidden["get"].(map[string]interface{})["x-listed"] != false {
+		t.Fatalf("unlisted route = %#v, want it retained with x-listed false", hidden)
+	}
+	if hiddenText, _ := paths["/api/v1/unlisted.txt"].(map[string]interface{}); hiddenText == nil || hiddenText["get"].(map[string]interface{})["x-listed"] != false {
+		t.Fatalf("unlisted text representation = %#v, want source visibility", hiddenText)
 	}
 }
 
@@ -263,7 +392,20 @@ func TestSpecDocumentsPrimaryTokenRevocation(t *testing.T) {
 	router := chi.NewRouter()
 	router.Post("/api/v1/server/preferences/tokens/primary", http.NotFound)
 	router.Delete("/api/v1/server/preferences/tokens/primary", http.NotFound)
-	spec, err := Spec("1.0.0", router)
+	definitions, err := RouteDefinitions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records []RouteRecord
+	for _, definition := range definitions {
+		if definition.Method == http.MethodDelete && definition.Path == "/api/v1/server/preferences/tokens/primary" {
+			records = append(records, definition)
+		}
+	}
+	if len(records) != 1 {
+		t.Fatalf("primary token revocation route definitions = %d, want 1", len(records))
+	}
+	spec, err := Spec("1.0.0", router, records)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,9 +462,7 @@ func TestSpecTokenManagementScopeAndRequestContract(t *testing.T) {
 
 func TestSpecPathsComeFromRegisteredRoutes(t *testing.T) {
 	router := chi.NewRouter()
-	router.Route("/api/v1", func(router chi.Router) {
-		router.Get("/", http.NotFound)
-	})
+	router.Get("/api/v1", http.NotFound)
 	router.Get("/api/v1/countries", http.NotFound)
 	router.Post("/api/v1/coordinates", http.NotFound)
 	router.Get("/api/healthz", http.NotFound)
@@ -337,7 +477,7 @@ func TestSpecPathsComeFromRegisteredRoutes(t *testing.T) {
 	if !ok {
 		t.Fatalf("paths has type %T", spec["paths"])
 	}
-	for _, route := range []string{"/api/v1", "/api/v1/countries", "/api/v1/countries.txt", "/api/v1/coordinates", "/api/healthz", "/mcp", "/api/v1/server/metrics/prometheus", "/api/metrics/prometheus"} {
+	for _, route := range []string{"/api/v1", "/api/v1/countries", "/api/v1/countries.txt", "/api/v1/coordinates", "/api/healthz", "/mcp"} {
 		if _, exists := paths[route]; !exists {
 			t.Errorf("registered route %q is missing from generated OpenAPI", route)
 		}
@@ -357,10 +497,8 @@ func TestSpecPathsComeFromRegisteredRoutes(t *testing.T) {
 		t.Fatal("unregistered POST operation was generated")
 	}
 	for _, route := range []string{"/api/v1/server/metrics/prometheus", "/api/metrics/prometheus"} {
-		item := paths[route].(map[string]interface{})
-		operation := item["get"].(map[string]interface{})
-		if len(operation["security"].([]interface{})) == 0 {
-			t.Errorf("%s does not declare bearer authentication", route)
+		if _, exists := paths[route]; exists {
+			t.Errorf("internal metrics route %s must not appear in OpenAPI", route)
 		}
 	}
 }

@@ -102,6 +102,8 @@
   "error.title": "Erreur de requête",
   "error.not_found": "La page demandée est introuvable.",
   "error.generic": "La requête n’a pas pu aboutir. Réessayez ou revenez à l’accueil.",
+  "error.csrf_retry": "Rechargez la page et envoyez à nouveau le formulaire.",
+  "error.back_to_form": "Retour au formulaire",
   "error.home": "Retour à l’accueil",
   "contact.captcha.solve": "Résolvez ce calcul :",
   "about.description_heading": "À propos de ce service",

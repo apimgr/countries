@@ -35,6 +35,39 @@ func testHandler(t *testing.T) *Handler {
 	return handler
 }
 
+func TestSchemaSDLForRoutesUsesRegistryPublicReads(t *testing.T) {
+	routes := []RouteMetadata{
+		{Method: http.MethodGet, Kind: "api", Path: "/api/v1/countries", OperationID: "getCountries", Auth: "none", Listed: true},
+		{Method: http.MethodGet, Kind: "api", Path: "/api/v1/server/healthz", OperationID: "getHealthzAtapiv1serverhealthz", Auth: "none", Listed: true},
+		{Method: http.MethodGet, Kind: "api", Path: "/api/v1/count", OperationID: "getCount", Auth: "none", Listed: true},
+		{Method: http.MethodGet, Kind: "api", Path: "/api/v1/server/preferences", OperationID: "getPreferences", Auth: "owner", Listed: true},
+		{Method: http.MethodGet, Kind: "internal", Path: "/api/v1/server/metrics", OperationID: "getMetrics", Auth: "service", Internal: true},
+	}
+	schema, err := SchemaSDLForRoutes("en", routes)
+	if err != nil {
+		t.Fatalf("SchemaSDLForRoutes: %v", err)
+	}
+	queryStart := strings.Index(schema, "type Query {")
+	if queryStart < 0 {
+		t.Fatal("route-derived schema has no Query type")
+	}
+	queryEnd := strings.Index(schema[queryStart:], "\n}")
+	if queryEnd < 0 {
+		t.Fatal("route-derived Query type is not closed")
+	}
+	query := schema[queryStart : queryStart+queryEnd]
+	for _, expected := range []string{"countries(", "health: Health!", "count: Count!"} {
+		if !strings.Contains(query, expected) {
+			t.Errorf("route-derived schema is missing %q", expected)
+		}
+	}
+	for _, excluded := range []string{"preferences:", "metrics:"} {
+		if strings.Contains(query, excluded) {
+			t.Errorf("route-derived schema unexpectedly includes %q", excluded)
+		}
+	}
+}
+
 func TestHandlerExecutesReadQueries(t *testing.T) {
 	handler := testHandler(t)
 	query := `{ countries { name { common official } cca2 capital timezones latlng } countriesCode(code: "TL") { name { common } } countriesSearch(q: "Test") { cca2 } coordinates(lat: 10, lon: 20) { distance name { common } cca2 } nearby(lat: 10, lon: 20, radius: 100) { distance cca2 } count { count } stats { totalCountries version dataSource } }`
@@ -225,7 +258,7 @@ func TestGraphQLHealthResolverUsesOnlyPublicRequestContext(t *testing.T) {
 }
 
 func TestGraphQLSchemaHasTypedPublicFieldsAndNoGenericRead(t *testing.T) {
-	for _, field := range []string{"countries(", "countriesCode(", "countriesSearch(", "coordinates(", "nearby(", "stats:", "statsText:", "count:", "countText:", "health:", "get:", "autodiscover:", "homepage(", "about:", "help:", "helpMcp:", "terms:", "security:", "securityPolicy:", "securityThanks:", "dpo:"} {
+	for _, field := range []string{"countries(", "countriesCode(", "countriesSearch(", "coordinates(", "nearby(", "stats:", "count:", "health:", "get:", "autodiscover:", "homepage(", "about:", "help:", "helpMcp:", "terms:", "security:", "securityPolicy:", "securityThanks:", "dpo:"} {
 		if !strings.Contains(schemaDefinition, field) {
 			t.Errorf("GraphQL schema lacks typed field %q", field)
 		}
@@ -621,12 +654,12 @@ func TestGraphQLDiscoveryHomepageAndInfoResolvers(t *testing.T) {
 			return nil, errors.New("unexpected API path")
 		}
 	})
-	query := `{ get { name api { currentVersion } cliVersions { key value { version sha256 } } cliMinVersion } autodiscover { name } homepage(lang: "en") { title actions { id } sections { commands { command } } } about { title sections { id text } } securityPolicy { policy } statsText countText }`
+	query := `{ get { name api { currentVersion } cliVersions { key value { version sha256 } } cliMinVersion } autodiscover { name } homepage(lang: "en") { title actions { id } sections { commands { command } } } about { title sections { id text } } securityPolicy { policy } stats { totalCountries version dataSource } count { count } }`
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader(`{"query":`+quoteJSONString(query)+`}`))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"currentVersion": "v1"`) || !strings.Contains(response.Body.String(), `"key": "linux"`) || !strings.Contains(response.Body.String(), `"command": "countries list"`) || !strings.Contains(response.Body.String(), `"policy": "Report privately"`) || !strings.Contains(response.Body.String(), `"countText": "2"`) || response.Header().Get("Cache-Control") != "private, no-store" {
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"currentVersion": "v1"`) || !strings.Contains(response.Body.String(), `"key": "linux"`) || !strings.Contains(response.Body.String(), `"command": "countries list"`) || !strings.Contains(response.Body.String(), `"policy": "Report privately"`) || !strings.Contains(response.Body.String(), `"count": 2`) || response.Header().Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("typed public read response status=%d body=%s", response.Code, response.Body.String())
 	}
 }

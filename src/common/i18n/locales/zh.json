@@ -102,6 +102,8 @@
   "error.title": "请求错误",
   "error.not_found": "未找到请求的页面。",
   "error.generic": "无法完成请求。请重试或返回首页。",
+  "error.csrf_retry": "重新加载页面并再次提交表单。",
+  "error.back_to_form": "返回表单",
   "error.home": "返回首页",
   "contact.captcha.solve": "请计算：",
   "about.description_heading": "关于本服务",

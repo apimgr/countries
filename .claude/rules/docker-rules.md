@@ -10,6 +10,7 @@
 ## CRITICAL - ALWAYS DO
 - Keep Docker files under `docker/` and build-time overlay files under `docker/rootfs/`.
 - Use a multi-stage build and the required `entrypoint.sh` for container startup.
+- Upgrade Alpine packages in every runtime stage before package installation, and pass a fresh `BUILD_EPOCH` so the upgrade layer cannot reuse stale cache.
 - Use required project-prefixed names, resource bounds, health behavior, startup defaults, and cleanup. Runtime data must remain in declared mounts, not the image or checkout.
 
 ## KEY DECISIONS
@@ -24,7 +25,7 @@
 | Build-time overlay | Files under `docker/rootfs/` copied into the image during its build |
 
 ## QUICK REFERENCE
-Keep the shipped image, local integration image, runtime filesystem, and health checks aligned with PART 26. This summary was rechecked against the current spec on 2026-12-29.
+Keep the shipped image, local integration image, runtime filesystem, and health checks aligned with PART 26. Upgrade Alpine packages before installation with a fresh build epoch. This summary was rechecked against the current spec on 2026-12-30.
 
 ---
 For complete details, see AI.md PART 26.

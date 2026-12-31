@@ -102,6 +102,8 @@
   "error.title": "Request error",
   "error.not_found": "The requested page was not found.",
   "error.generic": "The request could not be completed. Try again or return to the home page.",
+  "error.csrf_retry": "Reload the page and submit the form again.",
+  "error.back_to_form": "Return to the form",
   "error.home": "Return home",
   "contact.captcha.solve": "Solve this arithmetic question:",
   "about.description_heading": "About this service",

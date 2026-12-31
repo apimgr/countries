@@ -10,7 +10,7 @@
       {{if .PrivacySignal}}<p class="notice" role="status">{{if eq .PrivacySignal "dnt"}}{{t .Lang "preferences.privacy_signal_dnt"}}{{else}}{{t .Lang "preferences.privacy_signal"}}{{end}}</p>{{end}}
     </header>
     <form method="post" action="{{path .URLPrefix "/server/preferences"}}">
-      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      {{csrfField .CSRFToken}}
       <input type="hidden" name="redirect" value="/server/preferences">
       <section class="section-card" aria-labelledby="preferences-appearance"><h2 id="preferences-appearance">{{t .Lang "preferences.appearance"}}</h2>
       <fieldset>

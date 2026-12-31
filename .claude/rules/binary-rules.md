@@ -25,7 +25,7 @@
 | Companion client | The required CLI that accesses the server's documented functionality |
 
 ## QUICK REFERENCE
-Use the project CLI conventions and test renamed-binary behavior where the spec requires it. This summary was rechecked against the current spec on 2026-12-29.
+Use the project CLI conventions and test renamed-binary behavior where the spec requires it. This summary was rechecked against the current spec on 2026-12-30.
 
 ---
 For complete details, see AI.md PART 7, PART 8, and PART 32.

@@ -20,7 +20,18 @@ mkdir -p "${RUN_ROOT}"
 RUN_ID_DIR="$(mktemp -d "${RUN_ROOT}/${INTERNAL_NAME}-XXXXXX")"
 GENERATED_DIR="${RUN_ID_DIR}/generated-api"
 mkdir -p "${GENERATED_DIR}"
-trap 'rm -r -- "${RUN_ID_DIR}"' EXIT
+PRESERVE_CANDIDATES=0
+cleanup() {
+	if [[ "${PRESERVE_CANDIDATES}" -eq 0 ]]; then
+		rm -r -- "${RUN_ID_DIR}"
+		return
+	fi
+	printf 'Generated API candidates retained for review:\n' >&2
+	for snapshot in openapi.json schema.graphql schema_generated.go; do
+		printf '  %s\n' "${GENERATED_DIR}/${snapshot}" >&2
+	done
+}
+trap cleanup EXIT
 
 CGO_ENABLED=0 go run ./src/swagger/cmd/spec-gen --output "${GENERATED_DIR}/openapi.json"
 CGO_ENABLED=0 go run ./src/graphql/cmd/schema-gen \
@@ -39,6 +50,7 @@ for snapshot in openapi.json schema.graphql schema_generated.go; do
 	if ! cmp -s -- "${GENERATED_DIR}/${snapshot}" "${committed}"; then
 		echo "ERROR: generated API snapshot drift: ${snapshot}" >&2
 		echo "Regenerate the committed snapshot from its source annotations." >&2
+		PRESERVE_CANDIDATES=1
 		exit 1
 	fi
 done

@@ -506,7 +506,7 @@ func (m *Manager) startTor(ctx context.Context) {
 	if torHandler == nil {
 		torHandler = m.opts.Handler
 	}
-	server := &http.Server{Handler: torHandler, ReadHeaderTimeout: 15 * time.Second}
+	server := &http.Server{Handler: torHandler, ReadHeaderTimeout: 10 * time.Second}
 	m.mu.Lock()
 	m.backend, m.server = backend, server
 	m.mu.Unlock()

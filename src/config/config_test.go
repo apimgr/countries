@@ -182,6 +182,29 @@ func TestDefaultConfig(t *testing.T) {
 	}
 }
 
+func TestContactMailboxDefaultsFollowFQDNAndHonorOptOut(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.FQDN = "countries.example"
+	applyContactMailboxDefaults(cfg)
+	if cfg.Server.Contact.Admin.Email != "webmaster@countries.example" || cfg.Server.Contact.Security.Email != "security@countries.example" || cfg.Server.Contact.Abuse.Email != "abuse@countries.example" || cfg.Server.Contact.Postmaster.Email != "postmaster@countries.example" {
+		t.Fatalf("contact mailbox defaults = %+v, want role mailboxes at countries.example", cfg.Server.Contact)
+	}
+	if got := cfg.Server.Contact.PostmasterRecipient(); got != "postmaster@countries.example" {
+		t.Fatalf("postmaster recipient = %q, want postmaster@countries.example", got)
+	}
+	cfg.Server.Contact.Admin.Email = ""
+	cfg.Server.Contact.Security.Email = ""
+	cfg.Server.Contact.Abuse.Email = ""
+	cfg.Server.Contact.Postmaster.Email = ""
+	applyContactMailboxDefaults(cfg)
+	if cfg.Server.Contact.Admin.Email != "webmaster@countries.example" || cfg.Server.Contact.Security.Email != "" || cfg.Server.Contact.Abuse.Email != "" || cfg.Server.Contact.Postmaster.Email != "" {
+		t.Fatalf("explicit empty mailbox handling = %+v, want admin default and opt-outs preserved", cfg.Server.Contact)
+	}
+	if got := cfg.Server.Contact.PostmasterRecipient(); got != "webmaster@countries.example" {
+		t.Fatalf("empty postmaster recipient = %q, want admin fallback", got)
+	}
+}
+
 func TestValidateOverlayConfigAllowsUnsetSAMAddress(t *testing.T) {
 	cfg := DefaultConfig()
 	var warnings bytes.Buffer
@@ -656,7 +679,7 @@ func TestCORSUsesCanonicalScalarPolicyAndMigratesLegacyMapping(t *testing.T) {
 	}
 }
 
-func TestCSRFMigrationKeepsCanonicalDiskPathAndMapsRuntimeConfig(t *testing.T) {
+func TestCSRFSettingsAreRemovedBecauseTheyAreNotConfigurable(t *testing.T) {
 	tests := []struct {
 		name  string
 		input string
@@ -672,25 +695,10 @@ func TestCSRFMigrationKeepsCanonicalDiskPathAndMapsRuntimeConfig(t *testing.T) {
 			}
 			root := document.Content[0]
 			applyLegacyConfigMigrations(root)
-			canonical := mappingNodeValueAtPath(root, "web.csrf.enabled")
-			if canonical == nil || canonical.Value != "false" {
-				t.Fatalf("migrated web.csrf.enabled = %#v, want false", canonical)
-			}
-			if legacy := mappingNodeValueAtPath(root, "server.csrf"); legacy != nil {
-				t.Fatalf("legacy server.csrf remains on disk: %#v", legacy)
-			}
-
-			runtimeNode := normalizeYAMLConfigSource(root)
-			encoded, err := yaml.Marshal(runtimeNode)
-			if err != nil {
-				t.Fatalf("encode runtime config: %v", err)
-			}
-			var cfg Config
-			if err := yaml.Unmarshal(encoded, &cfg); err != nil {
-				t.Fatalf("decode runtime config: %v", err)
-			}
-			if cfg.Server.CSRF.Enabled {
-				t.Fatal("web.csrf.enabled=false was not mapped into runtime config")
+			for _, path := range []string{"web.csrf", "server.csrf", "server.security.csrf"} {
+				if value := mappingNodeValueAtPath(root, path); value != nil {
+					t.Fatalf("removed CSRF setting %s remains: %#v", path, value)
+				}
 			}
 		})
 	}
@@ -2819,5 +2827,18 @@ func TestConfigSanitizedRedactsSecretsWithoutMutatingConfig(t *testing.T) {
 	}
 	if cfg.Server.Database.URL != "libsql://db.example.test?authToken=database-secret" || cfg.Server.Contact.Admin.Webhooks["discord"] != "https://user:webhook-secret@example.test/hook" {
 		t.Fatal("Sanitized mutated the active configuration")
+	}
+}
+
+func TestTrustedProxyConfigRejectsDNSAndInvalidHeaderNames(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.TrustedProxies.Trusted = []string{"192.0.2.10", "198.51.100.0/24", "proxy.example.test", "198.51.100.9/24"}
+	cfg.Server.TrustedProxies.IPHeader = "Bad Header"
+	validateTrustedProxiesConfig(cfg)
+	if got := cfg.Server.TrustedProxies.Trusted; !reflect.DeepEqual(got, []string{"192.0.2.10", "198.51.100.0/24"}) {
+		t.Fatalf("trusted proxy entries = %#v, want only valid IP and CIDR entries", got)
+	}
+	if cfg.Server.TrustedProxies.IPHeader != "auto" {
+		t.Fatalf("invalid client IP header = %q, want auto", cfg.Server.TrustedProxies.IPHeader)
 	}
 }

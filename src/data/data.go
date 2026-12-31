@@ -3,7 +3,7 @@ package data
 
 import "embed"
 
-//go:embed *.json
+//go:embed all:*
 var EmbeddedData embed.FS
 
 // ReadFile reads an embedded data file

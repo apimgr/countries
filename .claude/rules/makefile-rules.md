@@ -26,7 +26,7 @@
 | Local target | A Makefile command for developer use, not invoked from CI/CD |
 
 ## QUICK REFERENCE
-Preserve target names, container limits, project-scoped temporary output paths, and cleanup behavior. This summary was rechecked against the current spec on 2026-12-29.
+Preserve target names, container limits, project-scoped temporary output paths, and cleanup behavior. This summary was rechecked against the current spec on 2026-12-30.
 
 ---
 For complete details, see AI.md PART 25.

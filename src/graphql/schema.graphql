@@ -16,10 +16,6 @@ type Query {
   stats: Stats!
   """The count field of Query."""
   count: Count!
-  """The countText field of Query."""
-  countText: String!
-  """The statsText field of Query."""
-  statsText: String!
   """The health field of Query."""
   health: Health!
   """The get field of Query."""

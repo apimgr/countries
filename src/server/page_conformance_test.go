@@ -345,8 +345,11 @@ func assertPageHTMLConformance(t *testing.T, server *Server, pagePath string, do
 		}
 	}
 	for _, form := range findHTMLNodes(document, "form") {
-		if strings.EqualFold(htmlAttribute(form, "method"), "post") && !formHasNamedControl(form, "csrf_token") {
-			t.Error("POST form does not carry csrf_token")
+		if strings.EqualFold(htmlAttribute(form, "method"), "post") {
+			inputs := findHTMLNodes(form, "input")
+			if len(inputs) == 0 || htmlAttribute(inputs[0], "name") != "csrf_token" || !formHasNamedControl(form, "csrf_token") {
+				t.Error("POST form does not start with the csrf_token field")
+			}
 		}
 	}
 	for _, table := range tables {
