@@ -482,18 +482,17 @@ mkdir -p "${DOCKER_TEST_CONFIG_DIR}" "${DOCKER_TEST_DATA_DIR}" "${DOCKER_TEST_LO
 chmod 700 "${DOCKER_TEST_CONFIG_DIR}" "${DOCKER_TEST_DATA_DIR}" "${DOCKER_TEST_LOG_DIR}"
 mkdir -m 700 "${DOCKER_TEST_CONFIG_DIR}/server.d"
 cat >"${DOCKER_TEST_CONFIG_DIR}/server.d/security.yml" <<'EOF'
-server:
-  rate_limit:
-    read:
-      requests: 1000
-      window: 60
-    write:
-      requests: 1000
-      window: 60
-    health:
-      requests: 1000
-      window: 60
-    global_burst: 1000
+limit:
+  read:
+    requests: 1000
+    window: 60
+  write:
+    requests: 1000
+    window: 60
+  health:
+    requests: 1000
+    window: 60
+  global_burst: 1000
 EOF
 chmod 600 "${DOCKER_TEST_CONFIG_DIR}/server.d/security.yml"
 

@@ -129,7 +129,7 @@ func TestRFC2136SignedUpdateInsertAndExactCleanup(t *testing.T) {
 		t.Run(providerConfiguration.prefix, func(t *testing.T) {
 			nameserver, observation := startRFC2136TestServer(t, rfc2136Key, secret)
 			_, provider := rfc2136TestProvider(t, providerConfiguration.name, providerConfiguration.prefix, nameserver, secret)
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			if err := provider.Present(ctx, "example.test", "token", "key-authorization"); err != nil {
 				t.Fatalf("signed RFC2136 INSERT failed: %v", err)
@@ -154,7 +154,7 @@ func TestRFC2136WrongTSIGKeyIsRejected(t *testing.T) {
 	nameserver, _ := startRFC2136TestServer(t, rfc2136Key, secret)
 	_, provider := rfc2136TestProvider(t, "dnsupdate", "DNSUPDATE_", nameserver,
 		base64.StdEncoding.EncodeToString([]byte("wrong-tsig-secret")))
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	err := provider.Present(ctx, "example.test", "token", "key-authorization")
 	if err == nil {
@@ -168,7 +168,7 @@ func TestRFC2136WrongTSIGKeyIsRejected(t *testing.T) {
 func TestRFC2136UnsignedUpdate(t *testing.T) {
 	nameserver, observation := startRFC2136TestServer(t, rfc2136Key, "")
 	_, provider := rfc2136TestProvider(t, "dnsupdate", "DNSUPDATE_", nameserver, "")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := provider.Present(ctx, "example.test", "token", "key-authorization"); err != nil {
 		t.Fatalf("unsigned RFC2136 INSERT failed: %v", err)

@@ -271,8 +271,12 @@ func isAppOwnedResetPath(path string) bool {
 	if err != nil {
 		return false
 	}
+	tempRoots := projectTempRoots()
 	for current := absolute; ; current = filepath.Dir(current) {
 		if filepath.Base(current) == projectName && filepath.Base(filepath.Dir(current)) == "apimgr" {
+			if _, temporary := tempRoots[current]; temporary {
+				return false
+			}
 			return true
 		}
 		if current == filepath.Join("/config", projectName) || current == filepath.Join("/data", projectName) {
@@ -283,6 +287,38 @@ func isAppOwnedResetPath(path string) bool {
 			return false
 		}
 	}
+}
+
+func projectTempRoots() map[string]struct{} {
+	roots := make(map[string]struct{})
+	addRoot := func(path string) {
+		if absolute, err := filepath.Abs(filepath.Clean(path)); err == nil {
+			roots[absolute] = struct{}{}
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		addRoot(filepath.Join(home, ".local", "tmp", "apimgr", projectName))
+	}
+	for _, base := range []string{os.Getenv("TMPDIR"), os.TempDir()} {
+		if strings.TrimSpace(base) == "" {
+			continue
+		}
+		addRoot(filepath.Join(base, "apimgr", projectName))
+		absolute, err := filepath.Abs(filepath.Clean(base))
+		if err != nil {
+			continue
+		}
+		for current := absolute; ; current = filepath.Dir(current) {
+			if filepath.Base(current) == projectName && filepath.Base(filepath.Dir(current)) == "apimgr" {
+				addRoot(current)
+			}
+			parent := filepath.Dir(current)
+			if parent == current {
+				break
+			}
+		}
+	}
+	return roots
 }
 
 func firstResetPath(values ...string) string {
