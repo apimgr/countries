@@ -21,7 +21,7 @@ func SaveSchedulerTaskEnabled(serverConfigPath, taskID string, enabled bool) err
 	if enabled {
 		value = "true"
 	}
-	return saveEffectiveConfigSetting(serverConfigPath, "scheduler."+taskID+".enabled", "server.scheduler.tasks."+taskID+".enabled", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: value}, func(node *yaml.Node) bool {
+	return saveEffectiveConfigSetting(serverConfigPath, "scheduler."+taskID+".enabled", "server.scheduler."+taskID+".enabled", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: value}, func(node *yaml.Node) bool {
 		_, err := parseYAMLBool(node, false)
 		return err == nil
 	})

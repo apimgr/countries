@@ -192,7 +192,6 @@
   "health.status.degraded": "パフォーマンスが低下しています",
   "health.degraded_reasons_title": "設定の問題",
   "health.degraded_reasons.config_conflict": "以前の設定値が競合しています",
-  "health.degraded_reasons.config_migration_failed": "以前の設定値を移行できませんでした",
   "health.status.restart_required": "再起動が必要です",
   "health.status.unhealthy": "システムに異常があります",
   "health.status.maintenance": "メンテナンス中",

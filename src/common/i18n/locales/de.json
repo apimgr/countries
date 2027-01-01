@@ -192,7 +192,6 @@
   "health.status.degraded": "Beeinträchtigte Leistung",
   "health.degraded_reasons_title": "Konfigurationsprobleme",
   "health.degraded_reasons.config_conflict": "Widersprüchliche ältere Konfigurationswerte",
-  "health.degraded_reasons.config_migration_failed": "Ein älterer Konfigurationswert konnte nicht migriert werden",
   "health.status.restart_required": "Neustart erforderlich",
   "health.status.unhealthy": "Systeme gestört",
   "health.status.maintenance": "Wartung läuft",

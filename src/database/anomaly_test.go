@@ -65,7 +65,7 @@ func TestCheckIntegritySQLiteAndSchema(t *testing.T) {
 	}
 }
 
-func TestCheckIntegrityLatchesMissingPostMigrationColumn(t *testing.T) {
+func TestCheckIntegrityLatchesMissingSchemaColumn(t *testing.T) {
 	db, err := Open(filepath.Join(t.TempDir(), "server.db"))
 	if err != nil {
 		t.Fatal(err)

@@ -89,15 +89,6 @@ func TestAppSecretLifecycle(t *testing.T) {
 	if storedUpdate != "2026-11-22T20:30:00Z" {
 		t.Errorf("stored timestamp = %q, want UTC RFC3339 value", storedUpdate)
 	}
-	if inserted, err := InsertAppSecretIfAbsent(ctx, db, "dns_validated_at", "replacement", updatedAt); err != nil || inserted {
-		t.Fatalf("InsertAppSecretIfAbsent(existing) = (%t, %v), want no replacement", inserted, err)
-	}
-	if inserted, err := InsertAppSecretIfAbsent(ctx, db, "legacy_secret", "imported", updatedAt); err != nil || !inserted {
-		t.Fatalf("InsertAppSecretIfAbsent(missing) = (%t, %v), want import", inserted, err)
-	}
-	if value, found, err := GetAppSecret(ctx, db, "legacy_secret"); err != nil || !found || value != "imported" {
-		t.Fatalf("GetAppSecret(legacy_secret) = (%q, %t, %v), want imported value", value, found, err)
-	}
 	if err := SetAppSecret(ctx, db, "dns_validated_at", "2026-11-23T00:00:00Z", updatedAt.Add(time.Hour)); err != nil {
 		t.Fatalf("update AppSecret() error = %v", err)
 	}

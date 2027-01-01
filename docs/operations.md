@@ -4,11 +4,11 @@ This guide covers the background services and operational workflows that are not
 
 ## Scheduler
 
-The built-in scheduler runs in the server process. It uses `server.scheduler.timezone` for cron schedules and `server.scheduler.catch_up_window` to bound missed work after a restart. Each configured task has an `enabled` flag, a schedule, and optional retry behavior. Do not run a second external scheduler for these tasks.
+The built-in scheduler runs in the server process and uses `scheduler.timezone` for scheduled task times. Only the task switches and schedules listed in the [configuration reference](configuration.md#scheduler-settings) can be changed. Other tasks use their built-in schedules, retry behavior, deadlines, and lock leases. Do not run a second external scheduler for these tasks.
 
 The default task set includes certificate renewal, weekly GeoIP data refresh, daily blocklist and vulnerability-data refresh, security and token cleanup, update checks, log rotation, daily backups, disk, database, and health checks, and Tor/I2P health checks. The database check runs every minute by default and reports sustained connection failures after the configured consecutive-failure threshold; it clears the alert after a successful probe. Hourly incremental backups are disabled by default. Task status and scheduler health are visible through the health endpoints; failed scheduled tasks are written to the application logs and configured notifications.
 
-Configure task schedules and retry behavior at `scheduler.*` in `server.yml` or a `server.d/` drop-in. Server commands update the source file that currently supplies each setting and never create a drop-in. The server validates schedules and timezone values at startup. See the [configuration reference](configuration.md#external-security-data) for data refresh behavior and [backup and restore settings](configuration.md#backup-and-restore).
+Configure supported task switches, schedules, and the timezone at `scheduler.*` in `server.yml` or a `server.d/` drop-in. Server commands update the source file that currently supplies each setting and never create a drop-in. The server validates schedules and timezone values at startup. See the [configuration reference](configuration.md#external-security-data) for data refresh behavior and [backup and restore settings](configuration.md#backup-and-restore).
 
 ## Maintenance mode and recovery
 
@@ -63,7 +63,7 @@ Metrics are internal operational endpoints. Keep them off public reverse-proxy r
 | `/server/metrics/loki` | Bounded recent log entries in Loki-compatible stream format. |
 | `/server/metrics` | Prometheus-compatible alias. |
 
-Versioned and unversioned API aliases are also available. Root `/metrics` aliases are controlled by `server.metrics.root.enabled`. A failed authorization is not a reason to expose these endpoints publicly; configure the appropriate service token and restrict network access. Health endpoints are separate and provide deployment health rather than detailed monitoring data.
+Versioned and unversioned API aliases are also available. Root `/metrics` is controlled by `metric.root_alias`. A failed authorization is not a reason to expose these endpoints publicly; configure the appropriate service token and restrict network access. Health endpoints are separate and provide deployment health rather than detailed monitoring data.
 
 ## Tor and I2P
 

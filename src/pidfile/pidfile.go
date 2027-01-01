@@ -51,6 +51,25 @@ func Remove(path string) error {
 	return nil
 }
 
+// CheckRunning reports whether this executable already owns the PID file.
+func CheckRunning(path string) error {
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read PID file: %w", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err == nil && pid > 0 && processIsThisExecutable(pid) {
+		return fmt.Errorf("already running (pid %d)", pid)
+	}
+	return nil
+}
+
 func removeStale(path string) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {

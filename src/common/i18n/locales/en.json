@@ -192,7 +192,6 @@
   "health.status.degraded": "Degraded Performance",
   "health.degraded_reasons_title": "Configuration issues",
   "health.degraded_reasons.config_conflict": "Conflicting legacy configuration values",
-  "health.degraded_reasons.config_migration_failed": "A legacy configuration value could not be migrated",
   "health.status.restart_required": "Restart Required",
   "health.status.unhealthy": "Systems Unhealthy",
   "health.status.maintenance": "Maintenance in Progress",

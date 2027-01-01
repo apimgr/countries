@@ -661,99 +661,10 @@ redis.call('PEXPIRE', KEYS[1], 172800000)
 return {count, previous, start, window}
 `
 
-const redisMigrateEventSetScript = `
-local key, now, window = KEYS[1], tonumber(ARGV[1]), tonumber(ARGV[2])
-if redis.call('TYPE', key).ok ~= 'zset' then return 0 end
-local start = now - (now % window)
-local scores = redis.call('ZRANGEBYSCORE', key, (start - window) * 1000, (start + window) * 1000 - 1, 'WITHSCORES')
-local current, previous = 0, 0
-for index = 2, #scores, 2 do
-  local event = math.floor(tonumber(scores[index]) / 1000)
-  if event >= start then current = current + 1
-  elseif event >= start - window then previous = previous + 1 end
-end
-local archive = key .. ':legacy:' .. start
-if redis.call('EXISTS', archive) == 1 then archive = archive .. ':' .. now end
-redis.call('RENAME', key, archive)
-redis.call('PEXPIRE', archive, 172800000)
-redis.call('HSET', key, 'count', current, 'prev_count', previous, 'window_start', start, 'window_seconds', window)
-redis.call('PEXPIRE', key, 172800000)
-return 1
-`
-
-const redisMergeLegacyEventSetScript = `
-local source, target = KEYS[1], KEYS[2]
-local now, window = tonumber(ARGV[1]), tonumber(ARGV[2])
-if redis.call('TYPE', source).ok ~= 'zset' then return 0 end
-local start = now - (now % window)
-local function countEvents(key)
-  local scores = redis.call('ZRANGEBYSCORE', key, (start - window) * 1000, (start + window) * 1000 - 1, 'WITHSCORES')
-  local current, previous = 0, 0
-  for index = 2, #scores, 2 do
-    local event = math.floor(tonumber(scores[index]) / 1000)
-    if event >= start then current = current + 1
-    elseif event >= start - window then previous = previous + 1 end
-  end
-  return current, previous
-end
-local old_current, old_previous = countEvents(source)
-local kind = redis.call('TYPE', target).ok
-local count, previous, old_start = 0, 0, start
-if kind == 'zset' then
-  count, previous = countEvents(target)
-  local archive = target .. ':legacy:' .. start
-  if redis.call('EXISTS', archive) == 1 then archive = archive .. ':' .. now end
-  redis.call('RENAME', target, archive)
-  redis.call('PEXPIRE', archive, 172800000)
-elseif kind == 'hash' then
-  count = tonumber(redis.call('HGET', target, 'count') or '0')
-  previous = tonumber(redis.call('HGET', target, 'prev_count') or '0')
-  old_start = tonumber(redis.call('HGET', target, 'window_start') or start)
-  local old_window = tonumber(redis.call('HGET', target, 'window_seconds') or '0')
-  if old_window ~= window then
-    count = 0
-    previous = 0
-    old_start = start
-  elseif old_start ~= start then
-    if old_start + window == start then previous = count else previous = 0 end
-    count = 0
-  end
-end
-count = count + old_current
-previous = previous + old_previous
-local archive = source .. ':legacy:' .. start
-if redis.call('EXISTS', archive) == 1 then archive = archive .. ':' .. now end
-redis.call('RENAME', source, archive)
-redis.call('PEXPIRE', archive, 172800000)
-redis.call('HSET', target, 'count', count, 'prev_count', previous, 'window_start', start, 'window_seconds', window)
-redis.call('PEXPIRE', target, 172800000)
-return 1
-`
-
-func (l *rateLimiter) migrateRedisEventSet(ctx context.Context, key string, now time.Time, window time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	_, err := l.cache.Eval(ctx, redisMigrateEventSetScript, []string{key}, now.Unix(), int64(window/time.Second)).Result()
-	return err
-}
-
-func (l *rateLimiter) mergeLegacyRedisEventSet(ctx context.Context, source, target string, now time.Time, window time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	_, err := l.cache.Eval(ctx, redisMergeLegacyEventSetScript, []string{source, target}, now.Unix(), int64(window/time.Second)).Result()
-	return err
-}
-
 func (l *rateLimiter) redisAllow(ctx context.Context, client, class string, now time.Time, classLimit int, classWindow time.Duration, globalLimit int) (bool, string, error) {
 	classWindowSeconds := int64(classWindow / time.Second)
 	globalWindowSeconds := int64(time.Minute / time.Second)
 	classKey, globalKey := l.cacheKey(client, class), l.cacheKey(client, "global")
-	if err := l.migrateRedisEventSet(ctx, classKey, now, classWindow); err != nil {
-		return false, "", err
-	}
-	if err := l.migrateRedisEventSet(ctx, globalKey, now, time.Minute); err != nil {
-		return false, "", err
-	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	result, err := l.cache.Eval(ctx, redisSlidingWindowScript, []string{
@@ -779,14 +690,6 @@ func (l *rateLimiter) redisAllow(ctx context.Context, client, class string, now 
 func (l *rateLimiter) redisRecord(ctx context.Context, client, class string, now time.Time, limit int, window time.Duration) (bool, string, error) {
 	windowSeconds := int64(window / time.Second)
 	key := l.cacheKey(client, class)
-	if class == "reports_minute" {
-		if err := l.mergeLegacyRedisEventSet(ctx, l.cacheKey(client, "reports"), key, now, window); err != nil {
-			return false, "", err
-		}
-	}
-	if err := l.migrateRedisEventSet(ctx, key, now, window); err != nil {
-		return false, "", err
-	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	result, err := l.cache.Eval(ctx, redisClassWindowScript, []string{key}, now.Unix(), windowSeconds, limit).Result()
@@ -815,9 +718,6 @@ func (l *rateLimiter) redisCount(ctx context.Context, client, class string, cuto
 		return 0, time.Time{}, nil
 	}
 	key := l.cacheKey(client, class)
-	if err := l.migrateRedisEventSet(ctx, key, now, window); err != nil {
-		return 0, time.Time{}, err
-	}
 	values, err := l.cache.Eval(ctx, redisReadCounterScript, []string{key}, now.Unix(), windowSeconds).Result()
 	if err != nil {
 		return 0, time.Time{}, err
@@ -974,10 +874,6 @@ func (l *rateLimiter) seedMemoryFromDatabase(client, class string, now time.Time
 		state := rateLimitWindow{}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		digestKey := "hmac:" + key.client
-		legacyDigests := []string{key.client}
-		if key.class == "reports_minute" {
-			legacyDigests = append(legacyDigests, l.identityClassKey(client, "reports"))
-		}
 		err := database.Write(ctx, l.db, func(tx *sql.Tx) error {
 			var storedStart, storedWindow int64
 			err := tx.QueryRowContext(ctx, `SELECT count, prev_count, window_start FROM rate_limits WHERE key = ?`, digestKey).Scan(&state.count, &state.previous, &storedStart)
@@ -1004,42 +900,7 @@ func (l *rateLimiter) seedMemoryFromDatabase(client, class string, now time.Time
 				state.previous = 0
 				state.windowStart = start
 			}
-			var oldKeys []string
-			for _, digest := range legacyDigests {
-				prefix := "hmac:" + digest + ":"
-				upperBound := strings.TrimSuffix(prefix, ":") + ";"
-				rows, err := tx.QueryContext(ctx, `SELECT key, count, window_start FROM rate_limits WHERE key >= ? AND key < ? ORDER BY window_start`, prefix, upperBound)
-				if err != nil {
-					return err
-				}
-				for rows.Next() {
-					var oldKey string
-					var count, timestamp int64
-					if err := rows.Scan(&oldKey, &count, &timestamp); err != nil {
-						_ = rows.Close()
-						return err
-					}
-					oldKeys = append(oldKeys, oldKey)
-					if timestamp >= start {
-						state.count += count
-					} else if timestamp >= start-state.windowSecond {
-						state.previous += count
-					}
-				}
-				if err := rows.Err(); err != nil {
-					_ = rows.Close()
-					return err
-				}
-				if err := rows.Close(); err != nil {
-					return err
-				}
-			}
 			state.windowStart = start
-			for _, oldKey := range oldKeys {
-				if _, err := tx.ExecContext(ctx, `UPDATE rate_limits SET key = ? WHERE key = ?`, "legacy:"+oldKey, oldKey); err != nil {
-					return err
-				}
-			}
 			return nil
 		})
 		cancel()

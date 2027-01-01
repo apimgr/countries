@@ -68,29 +68,6 @@ func SetAppSecret(ctx context.Context, db *sql.DB, name, value string, updatedAt
 	return nil
 }
 
-// InsertAppSecretIfAbsent imports a legacy secret without replacing a live value.
-func InsertAppSecretIfAbsent(ctx context.Context, db *sql.DB, name, value string, updatedAt time.Time) (bool, error) {
-	if strings.TrimSpace(name) == "" {
-		return false, fmt.Errorf("application secret name is required")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	var result sql.Result
-	err := Write(ctx, db, func(tx *sql.Tx) error {
-		var err error
-		result, err = tx.ExecContext(ctx, `INSERT INTO app_secrets (name, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(name) DO NOTHING`, name, value, updatedAt.UTC().Format(time.RFC3339Nano))
-		return err
-	})
-	if err != nil {
-		return false, fmt.Errorf("import application secret: %w", err)
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("check imported application secret: %w", err)
-	}
-	return rows == 1, nil
-}
-
 // DeleteAppSecret removes a server-generated value from app_secrets.
 func DeleteAppSecret(ctx context.Context, db *sql.DB, name string) error {
 	if strings.TrimSpace(name) == "" {

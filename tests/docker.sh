@@ -229,9 +229,9 @@ __assert_content_type() {
 
 __test_operator_routes() {
   local route expected query_separator query_url
-  DOCKER_TEST_OPERATOR_TOKEN="$(timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" awk -F ': *' '$1 ~ /^[[:space:]]*token$/ { print $2; exit }' /config/secrets.yml)"
+  DOCKER_TEST_OPERATOR_TOKEN="$(timeout 15s docker exec "${DOCKER_TEST_CONTAINER_NAME}" awk -F ': *' '$1 ~ /^[[:space:]]*operator_token$/ { print $2; exit }' /config/secrets.yml)"
   if [[ -z "${DOCKER_TEST_OPERATOR_TOKEN}" ]]; then
-    __fail "server.token was not present in the generated secrets.yml."
+    __fail "server.operator_token was not present in the generated secrets.yml."
   fi
   local routes=(
     /debug/config /debug/routes /debug/cache /debug/db /debug/scheduler
@@ -508,7 +508,7 @@ DOCKER_TEST_COMMIT_ID="$(git -C "${DOCKER_TEST_PROJECT_DIR}" rev-parse --short=7
 DOCKER_TEST_BUILD_EPOCH="$(date -u +%s)"
 DOCKER_TEST_OFFICIAL_SITE=""
 if [[ -s "${DOCKER_TEST_PROJECT_DIR}/site.txt" ]]; then
-  DOCKER_TEST_OFFICIAL_SITE="$(cat "${DOCKER_TEST_PROJECT_DIR}/site.txt")"
+  DOCKER_TEST_OFFICIAL_SITE="$(<"${DOCKER_TEST_PROJECT_DIR}/site.txt")"
 fi
 DOCKER_TEST_BUILD_LDFLAGS="-X 'main.Version=${DOCKER_TEST_VERSION}'"
 DOCKER_TEST_BUILD_LDFLAGS+=" -X 'main.CommitID=${DOCKER_TEST_COMMIT_ID}'"

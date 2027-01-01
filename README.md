@@ -9,6 +9,10 @@
 
 Countries provides read-only information about 249 ISO 3166-1 country records through a REST API, GraphQL, a server-rendered web interface, and the `countries-cli` client. The country dataset is embedded in the server binary and is not fetched at runtime.
 
+## Configuration changes and data reset
+
+Settings use the current names in `server.yml`, `server.d/*.yml`, and `secrets.yml`; older setting names are not converted, so reconfigure changed settings before restarting. This release enables the installation reset. An install below the reset cutoff loses every application database table and all contents of its config, data, database, cache, log, and backup directories. Configured data, database, cache, log, and backup paths outside the app-owned directory tree are left untouched and named in one warning. The reset keeps only database connection settings in `server.yml` and `secrets.yml`, `{config_dir}/ssl/`, the config and data `tor/` and `i2p/` directories, and audit logs. It deletes backups and does not ask for confirmation; deleted data cannot be restored from those backups. The operator must configure the remaining installation again.
+
 ## Features
 
 - Search country records by name, code, region, currency, or language, and find countries by coordinates.

@@ -192,7 +192,6 @@
   "health.status.degraded": "Performances dégradées",
   "health.degraded_reasons_title": "Problèmes de configuration",
   "health.degraded_reasons.config_conflict": "Des valeurs de configuration héritées sont en conflit",
-  "health.degraded_reasons.config_migration_failed": "Une ancienne valeur de configuration n’a pas pu être migrée",
   "health.status.restart_required": "Redémarrage requis",
   "health.status.unhealthy": "Systèmes en panne",
   "health.status.maintenance": "Maintenance en cours",

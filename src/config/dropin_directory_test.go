@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestResolveConfigDropInDirectoryMigratesLegacy(t *testing.T) {
+func TestResolveConfigDropInDirectoryIgnoresLegacyDirectory(t *testing.T) {
 	configDirectory := t.TempDir()
 	legacyDirectory := filepath.Join(configDirectory, "yaml.d")
 	if err := os.Mkdir(legacyDirectory, 0o700); err != nil {
@@ -19,17 +19,17 @@ func TestResolveConfigDropInDirectoryMigratesLegacy(t *testing.T) {
 
 	var issues []yamlConfigIssue
 	directory, exists := resolveConfigDropInDirectory(configDirectory, &issues)
-	if !exists || directory != filepath.Join(configDirectory, "server.d") {
-		t.Fatalf("resolveConfigDropInDirectory() = (%q, %t), want server.d present", directory, exists)
+	if exists || directory != filepath.Join(configDirectory, "server.d") {
+		t.Fatalf("resolveConfigDropInDirectory() = (%q, %t), want absent server.d", directory, exists)
 	}
 	if len(issues) != 0 {
 		t.Fatalf("resolveConfigDropInDirectory() issues = %v, want none", issues)
 	}
-	if _, err := os.Stat(filepath.Join(directory, "custom.yml")); err != nil {
-		t.Fatalf("migrated drop-in is unavailable: %v", err)
+	if _, err := os.Stat(filepath.Join(legacyDirectory, "custom.yml")); err != nil {
+		t.Fatalf("legacy drop-in unexpectedly changed: %v", err)
 	}
-	if _, err := os.Lstat(legacyDirectory); !os.IsNotExist(err) {
-		t.Fatalf("legacy directory still exists: %v", err)
+	if _, err := os.Lstat(directory); !os.IsNotExist(err) {
+		t.Fatalf("server.d was unexpectedly created: %v", err)
 	}
 }
 

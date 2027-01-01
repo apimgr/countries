@@ -103,8 +103,6 @@ var replicaTables = []string{
 	"security_reports", "security_thanks", "server_state", "update_check_state",
 }
 
-var replicaExcludedTables = []string{"rate_limits"}
-
 var replicaPrimaryKeys = map[string][]string{
 	"owners": {"id"}, "api_tokens": {"id"},
 	"backups": {"id"}, "captcha_challenges": {"id"},
@@ -143,7 +141,7 @@ func OpenReadReplica(path string, options ReplicaOptions) (*ReadReplica, error) 
 	var schemaErr error
 	if err := EnsureSchema(context.Background(), store.writeDB); err != nil {
 		schemaErr = fmt.Errorf("initialize SQLite database mirror schema: %w", err)
-		log.Printf("ERROR: database mirror schema migration failed; starting in maintenance mode: %v", schemaErr)
+		log.Printf("ERROR: database mirror schema initialization failed; starting in maintenance mode: %v", schemaErr)
 	}
 	replica := &ReadReplica{store: store, interval: interval, maxAge: maxAge, offline: options.OfflineMode, secretKey: append([]byte(nil), options.EncryptionKey...), dirty: make(map[string]bool), updated: make(map[string]time.Time), watermark: make(map[string]string), stop: make(chan struct{}), done: make(chan struct{}), onDegraded: options.OnDegraded, onRecovered: options.OnRecovered}
 	if schemaErr != nil {
@@ -156,89 +154,6 @@ func OpenReadReplica(path string, options ReplicaOptions) (*ReadReplica, error) 
 		}
 		if _, err := tx.Exec("CREATE TABLE IF NOT EXISTS mirror_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT NOT NULL, row_key TEXT NOT NULL, op TEXT NOT NULL CHECK(op IN ('insert','update','delete')), row_data TEXT, base_updated_at TEXT, base_row TEXT, written_at TEXT NOT NULL)"); err != nil {
 			return err
-		}
-		var legacyState int
-		if err := tx.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='replica_state'").Scan(&legacyState); err != nil {
-			return err
-		}
-		if legacyState != 0 {
-			if _, err := tx.Exec("INSERT OR IGNORE INTO cache_meta(table_name,synced_at,watermark,dirty) SELECT table_name,strftime('%Y-%m-%dT%H:%M:%fZ',updated_at,'unixepoch'),'',dirty FROM replica_state"); err != nil {
-				return err
-			}
-			for _, table := range replicaTables {
-				var exists int
-				if err := tx.QueryRow("SELECT COUNT(*) FROM cache_meta WHERE table_name = ?", table).Scan(&exists); err != nil {
-					return err
-				}
-				if exists == 0 {
-					continue
-				}
-				watermark, err := replicaTableWatermark(tx, table)
-				if err != nil {
-					return err
-				}
-				if _, err := tx.Exec("UPDATE cache_meta SET watermark = ? WHERE table_name = ?", watermark, table); err != nil {
-					return err
-				}
-			}
-			if _, err := tx.Exec("DROP TABLE replica_state"); err != nil {
-				return err
-			}
-		}
-		for _, table := range replicaExcludedTables {
-			if _, err := tx.Exec("DELETE FROM cache_meta WHERE table_name = ?", table); err != nil {
-				return err
-			}
-			if _, err := tx.Exec("DELETE FROM \"" + table + "\""); err != nil {
-				return err
-			}
-		}
-		allowedTables := make(map[string]struct{}, len(replicaTables)+len(replicaExcludedTables))
-		for _, table := range replicaTables {
-			allowedTables[table] = struct{}{}
-		}
-		for _, table := range replicaExcludedTables {
-			allowedTables[table] = struct{}{}
-		}
-		metadataRows, err := tx.Query("SELECT table_name FROM cache_meta")
-		if err != nil {
-			return err
-		}
-		var staleTables []string
-		for metadataRows.Next() {
-			var table string
-			if err := metadataRows.Scan(&table); err != nil {
-				_ = metadataRows.Close()
-				return err
-			}
-			if _, ok := allowedTables[table]; !ok {
-				staleTables = append(staleTables, table)
-			}
-		}
-		if err := metadataRows.Err(); err != nil {
-			_ = metadataRows.Close()
-			return err
-		}
-		if err := metadataRows.Close(); err != nil {
-			return err
-		}
-		for _, table := range staleTables {
-			if _, err := tx.Exec("DELETE FROM cache_meta WHERE table_name = ?", table); err != nil {
-				return err
-			}
-		}
-		result, err := tx.Exec("DELETE FROM app_secrets WHERE value NOT LIKE 'mirror:v1:%'")
-		if err != nil {
-			return err
-		}
-		removedSecrets, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if removedSecrets > 0 {
-			if _, err := tx.Exec("DELETE FROM cache_meta WHERE table_name = 'app_secrets'"); err != nil {
-				return err
-			}
 		}
 		return nil
 	}); err != nil {
@@ -350,7 +265,7 @@ func (replica *ReadReplica) Close() error {
 	if started {
 		<-replica.done
 	}
-	schemaMigrationFailures.Delete(replica.store.writeDB)
+	schemaFailures.Delete(replica.store.writeDB)
 	var result error
 	if ownsRemote && remote != nil {
 		databaseDialects.Delete(remote)
@@ -1037,11 +952,11 @@ func IsSyncing(db *sql.DB) bool {
 
 func IsDegraded(db *sql.DB) bool {
 	if db != nil {
-		if _, ok := schemaMigrationFailures.Load(db); ok {
+		if _, ok := schemaFailures.Load(db); ok {
 			return true
 		}
 		if store, ok := sqliteStores.Load(db); ok {
-			if _, degraded := schemaMigrationFailures.Load(store.(*SQLiteStore).writeDB); degraded {
+			if _, degraded := schemaFailures.Load(store.(*SQLiteStore).writeDB); degraded {
 				return true
 			}
 		}
@@ -1600,47 +1515,6 @@ func replicaSnapshotWatermark(snapshot replicaSnapshot) string {
 		}
 	}
 	return watermark
-}
-
-func replicaTableWatermark(tx *sql.Tx, table string) (string, error) {
-	rows, err := tx.Query("PRAGMA table_info(" + quoteReplicaIdentifier(table) + ")")
-	if err != nil {
-		return "", err
-	}
-	hasUpdatedAt := false
-	for rows.Next() {
-		var cid int
-		var name, columnType string
-		var notNull, primaryKey int
-		var defaultValue any
-		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			_ = rows.Close()
-			return "", err
-		}
-		if strings.EqualFold(name, "updated_at") {
-			hasUpdatedAt = true
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", errors.Join(err, rows.Close())
-	}
-	if err := rows.Close(); err != nil {
-		return "", err
-	}
-	if !hasUpdatedAt {
-		return "", nil
-	}
-	var value any
-	if err := tx.QueryRow("SELECT MAX(updated_at) FROM " + quoteReplicaIdentifier(table)).Scan(&value); err != nil {
-		return "", err
-	}
-	if value == nil {
-		return "", nil
-	}
-	if bytes, ok := value.([]byte); ok {
-		return string(bytes), nil
-	}
-	return fmt.Sprint(value), nil
 }
 
 func reconcileReplicaTable(ctx context.Context, tx *sql.Tx, table string, remote replicaSnapshot) error {

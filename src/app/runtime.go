@@ -917,6 +917,11 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 		case <-timer.C:
 		}
 	}
+	if err := database.SetSpecVersion(context.Background(), db, config.EffectiveSpecVersion()); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to record server spec version: %v\n", err)
+		_ = database.Close(db)
+		os.Exit(70)
+	}
 	if databaseFailureLogged || previousMaintenance.Active {
 		log.Print("Issue resolved, exiting database initialization recovery")
 		if cfg.Server.Maintenance.Notify.OnExit {
@@ -938,19 +943,6 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 		_ = database.Close(db)
 		os.Exit(70)
 	}
-	if err := config.MigrateConfigLayout(configPath); err != nil {
-		log.Printf("WARN: configuration layout migration skipped: %v", err)
-	}
-	for legacyName, value := range config.ConsumeLegacyApplicationSecrets() {
-		name := strings.TrimPrefix(legacyName, "server.security.")
-		if strings.HasSuffix(legacyName, "_expires") {
-			name = strings.TrimSuffix(name, "_expires") + "_until"
-		}
-		if _, secretErr := database.InsertAppSecretIfAbsent(context.Background(), db, name, value, time.Now().UTC()); secretErr != nil {
-			fmt.Fprintf(os.Stderr, "Failed to import migrated application secret %s\n", name)
-			os.Exit(70)
-		}
-	}
 	if err := database.EnsureGeneratedSecrets(context.Background(), db); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to initialize generated server secrets: %v\n", err)
 		os.Exit(70)
@@ -967,7 +959,7 @@ func runWithContext(serviceContext context.Context, startupConfig config.Config)
 	for _, key := range cfg.GeneratedSecrets {
 		recordConfigSecretAudit(logsDir, key)
 	}
-	if err := RecoverPendingSecretRotations(context.Background(), db, cfg, configDir, logsDir, time.Now().UTC()); err != nil {
+	if err := RecoverInterruptedSecretRotations(context.Background(), db, cfg, configDir, logsDir, time.Now().UTC()); err != nil {
 		fmt.Fprintln(os.Stderr, "Failed to finish pending secret rotation; server startup stopped.")
 		os.Exit(70)
 	}
@@ -2333,7 +2325,7 @@ func safeDatabaseStartupFailure(err error) string {
 		return "database check failed"
 	}
 	message := strings.ToLower(err.Error())
-	if strings.Contains(message, "schema") || strings.Contains(message, "migrat") {
+	if strings.Contains(message, "schema") {
 		return err.Error()
 	}
 	return "database connection or health check failed"

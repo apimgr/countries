@@ -12,7 +12,7 @@ var serverDatabaseIdentifiers = map[string]struct{}{
 	"health_request_stats": {}, "ip_blocks": {}, "owners": {}, "pgp_keys": {}, "rate_limits": {}, "token_view_nonces": {},
 	"scheduler_history": {}, "scheduler_tasks": {}, "security_reports": {}, "security_thanks": {}, "server_state": {}, "update_check_state": {},
 	"idx_api_tokens_active": {}, "idx_api_tokens_hash": {}, "idx_api_tokens_owner": {},
-	"idx_api_tokens_prefix": {}, "idx_api_tokens_primary": {}, "idx_api_tokens_public_id": {}, "idx_api_tokens_token_hash": {},
+	"idx_api_tokens_prefix": {}, "idx_api_tokens_primary": {}, "idx_api_tokens_token_hash": {},
 	"idx_audit_actor_ip": {}, "idx_audit_category": {}, "idx_audit_target": {},
 	"idx_audit_timestamp": {}, "idx_backups_created": {}, "idx_captcha_challenges_expires": {},
 	"idx_health_request_hours": {}, "idx_ip_blocks_expiry": {}, "idx_owners_last_seen": {},

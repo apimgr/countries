@@ -215,6 +215,7 @@ func cloneConfig(cfg *Config) *Config {
 		copy := *cfg
 		return &copy
 	}
+	node = normalizeYAMLConfigSource(node)
 	data, err := yaml.Marshal(node)
 	if err != nil {
 		copy := *cfg

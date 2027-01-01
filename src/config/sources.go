@@ -76,33 +76,29 @@ func readYAMLConfigSources(serverConfigPath string) ([]yamlConfigSource, []yamlC
 
 func resolveConfigDropInDirectory(configDirectory string, issues *[]yamlConfigIssue) (string, bool) {
 	current := filepath.Join(configDirectory, "server.d")
-	legacy := filepath.Join(configDirectory, "yaml.d")
 	_, currentErr := os.Lstat(current)
-	_, legacyErr := os.Lstat(legacy)
 	if currentErr == nil {
-		if legacyErr == nil {
-			*issues = append(*issues, yamlConfigIssue{Path: legacy, Reason: "ignored because server.d exists"})
-		}
 		return current, true
 	}
 	if !os.IsNotExist(currentErr) {
 		*issues = append(*issues, yamlConfigIssue{Path: current, Reason: currentErr.Error()})
 		return current, false
 	}
-	if legacyErr == nil {
-		if err := os.Rename(legacy, current); err == nil {
-			return current, true
-		}
-		*issues = append(*issues, yamlConfigIssue{Path: legacy, Reason: "using legacy drop-ins because server.d could not be created"})
-		return legacy, true
-	}
-	if !os.IsNotExist(legacyErr) {
-		*issues = append(*issues, yamlConfigIssue{Path: legacy, Reason: legacyErr.Error()})
-	}
 	return current, false
 }
 
 func appendYAMLConfigSource(sources *[]yamlConfigSource, sourcePath, filePath string, readOnly bool) {
+	linkInfo, linkErr := os.Lstat(filePath)
+	if linkErr != nil {
+		if os.IsNotExist(linkErr) {
+			return
+		}
+		*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: linkErr, ReadOnly: readOnly})
+		return
+	}
+	if linkInfo.Mode()&os.ModeSymlink != 0 {
+		readOnly = true
+	}
 	info, err := os.Stat(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -116,13 +112,15 @@ func appendYAMLConfigSource(sources *[]yamlConfigSource, sourcePath, filePath st
 		return
 	}
 	if info.Mode().Perm() != 0o600 {
-		if readOnly {
+		if readOnly && sourcePath != filePath {
 			*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: fmt.Errorf("symlinked drop-in target must already have mode 0600"), ReadOnly: readOnly})
 			return
 		}
-		if err := os.Chmod(filePath, 0o600); err != nil {
-			*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: fmt.Errorf("secure configuration source: %w", err), ReadOnly: readOnly})
-			return
+		if !readOnly {
+			if err := os.Chmod(filePath, 0o600); err != nil {
+				*sources = append(*sources, yamlConfigSource{Path: sourcePath, Err: fmt.Errorf("secure configuration source: %w", err), ReadOnly: readOnly})
+				return
+			}
 		}
 	}
 	data, err := os.ReadFile(filePath)

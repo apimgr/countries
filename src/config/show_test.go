@@ -12,7 +12,7 @@ import (
 func TestConfigWithSourcesIncludesOutputEnvironmentSource(t *testing.T) {
 	t.Setenv("COUNTRIES_OUTPUT_EMOJI", "")
 	configPath := filepath.Join(testutil.TempDir(t), "server.yml")
-	if err := os.WriteFile(configPath, []byte("output:\n  color: false\n"), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte("terminal:\n  color: false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("COUNTRIES_OUTPUT_COLOR", "yes")
@@ -20,7 +20,7 @@ func TestConfigWithSourcesIncludesOutputEnvironmentSource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConfigWithSources() error = %v", err)
 	}
-	for _, expected := range []string{"output:", "color: true", `"output.color": "COUNTRIES_OUTPUT_COLOR"`, "COUNTRIES_OUTPUT_COLOR:", "value: \"true\"", "source: \"environment\""} {
+	for _, expected := range []string{"terminal:", "color: true", `"terminal.color": "COUNTRIES_OUTPUT_COLOR"`, "COUNTRIES_OUTPUT_COLOR:", "value: \"true\"", "source: \"environment\""} {
 		if !strings.Contains(output, expected) {
 			t.Errorf("ConfigWithSources() output does not contain %q:\n%s", expected, output)
 		}
@@ -57,7 +57,7 @@ func TestConfigWithSourcesFlagPrecedenceAndPathEnvironment(t *testing.T) {
 	t.Setenv("DATA_DIR", "/environment/data")
 	t.Setenv("DATABASE_DIR", "/environment/sqlite")
 	configPath := filepath.Join(testutil.TempDir(t), "server.yml")
-	if err := os.WriteFile(configPath, []byte("output:\n  color: false\n  emoji: true\nserver:\n  port: \"8000\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte("terminal:\n  color: false\n  emoji: true\nserver:\n  port: \"8000\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	command := CommandOptions{Port: "9000", Color: "yes", ColorSet: true}
@@ -65,7 +65,7 @@ func TestConfigWithSourcesFlagPrecedenceAndPathEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConfigWithSources() error = %v", err)
 	}
-	for _, expected := range []string{"9000", `"server.port": "--port"`, "color: true", `"output.color": "--color"`, "DATABASE_DIR:", `value: "/environment/sqlite"`, `source: "environment"`, "DATA_DIR:", `value: "/environment/data"`} {
+	for _, expected := range []string{"9000", `"server.port": "--port"`, "color: true", `"terminal.color": "--color"`, "DATABASE_DIR:", `value: "/environment/sqlite"`, `source: "environment"`, "DATA_DIR:", `value: "/environment/data"`} {
 		if !strings.Contains(output, expected) {
 			t.Errorf("ConfigWithSources() output does not contain %q:\n%s", expected, output)
 		}
@@ -91,11 +91,11 @@ func TestConfigWithSourcesOutputSafetyOverrides(t *testing.T) {
 		wantEmoji       string
 		wantColorSource string
 	}{
-		{name: "no color", noColor: "1", term: "xterm", command: CommandOptions{Color: "yes", ColorSet: true}, wantColor: "color: false", wantEmoji: "emoji: false", wantColorSource: `"output.color": "NO_COLOR"`},
-		{name: "dumb terminal", term: "dumb", wantColor: "color: false", wantEmoji: "emoji: false", wantColorSource: `"output.color": "TERM"`},
-		{name: "flag overrides dumb terminal", term: "dumb", command: CommandOptions{Color: "on", ColorSet: true}, wantColor: "color: true", wantEmoji: "emoji: false", wantColorSource: `"output.color": "--color"`},
-		{name: "automatic output", term: "xterm", config: "output:\n  color: auto\n", wantColor: "color: auto", wantEmoji: "emoji: auto", wantColorSource: `"output.color": "server.yml"`},
-		{name: "automatic color environment", term: "xterm", colorEnv: "auto", wantColor: "color: auto", wantEmoji: "emoji: true", wantColorSource: `"output.color": "COUNTRIES_OUTPUT_COLOR"`},
+		{name: "no color", noColor: "1", term: "xterm", command: CommandOptions{Color: "yes", ColorSet: true}, wantColor: "color: false", wantEmoji: "emoji: false", wantColorSource: `"terminal.color": "NO_COLOR"`},
+		{name: "dumb terminal", term: "dumb", wantColor: "color: false", wantEmoji: "emoji: false", wantColorSource: `"terminal.color": "TERM"`},
+		{name: "flag overrides dumb terminal", term: "dumb", command: CommandOptions{Color: "on", ColorSet: true}, wantColor: "color: true", wantEmoji: "emoji: false", wantColorSource: `"terminal.color": "--color"`},
+		{name: "automatic output", term: "xterm", config: "terminal:\n  color: auto\n", wantColor: "color: auto", wantEmoji: "emoji: auto", wantColorSource: `"terminal.color": "server.yml"`},
+		{name: "automatic color environment", term: "xterm", colorEnv: "auto", wantColor: "color: auto", wantEmoji: "emoji: true", wantColorSource: `"terminal.color": "COUNTRIES_OUTPUT_COLOR"`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("NO_COLOR", test.noColor)
@@ -105,7 +105,7 @@ func TestConfigWithSourcesOutputSafetyOverrides(t *testing.T) {
 			configPath := filepath.Join(testutil.TempDir(t), "server.yml")
 			contents := test.config
 			if contents == "" {
-				contents = "output:\n  color: true\n  emoji: true\n"
+				contents = "terminal:\n  color: true\n  emoji: true\n"
 			}
 			if err := os.WriteFile(configPath, []byte(contents), 0o600); err != nil {
 				t.Fatal(err)

@@ -27,6 +27,10 @@ func OpenSQLiteStore(path string, readers int) (*SQLiteStore, error) {
 
 // OpenSQLiteStoreWithPool applies the configured reader pool while keeping the writer fixed at one connection.
 func OpenSQLiteStoreWithPool(path string, pool PoolOptions) (*SQLiteStore, error) {
+	return openSQLiteStoreWithPool(path, pool, true)
+}
+
+func openSQLiteStoreWithPool(path string, pool PoolOptions, ensureSchema bool) (*SQLiteStore, error) {
 	pool = normalizePoolOptions(pool)
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("database path is required")
@@ -73,8 +77,10 @@ func OpenSQLiteStoreWithPool(path string, pool PoolOptions) (*SQLiteStore, error
 		_ = writer.Close()
 		return nil, fmt.Errorf("SQLite database %q did not enable WAL mode", absPath)
 	}
-	if err := EnsureSchema(ctx, writer); err != nil {
-		log.Printf("ERROR: database schema migration failed; starting in maintenance mode: %v", err)
+	if ensureSchema {
+		if err := EnsureSchema(ctx, writer); err != nil {
+			log.Printf("ERROR: database schema initialization failed; starting in maintenance mode: %v", err)
+		}
 	}
 	if err := os.Chmod(absPath, 0o600); err != nil {
 		_ = reader.Close()
@@ -136,6 +142,6 @@ func (store *SQLiteStore) Close() error {
 	_, checkpointErr := store.writeDB.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
 	readErr := store.readDB.Close()
 	writeErr := store.writeDB.Close()
-	schemaMigrationFailures.Delete(store.writeDB)
+	schemaFailures.Delete(store.writeDB)
 	return errors.Join(checkpointErr, readErr, writeErr)
 }

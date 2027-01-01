@@ -3,6 +3,7 @@ package pidfile
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -48,5 +49,24 @@ func TestAcquireRemovesCorruptAndStalePIDs(t *testing.T) {
 				t.Fatalf("Remove() error = %v", err)
 			}
 		})
+	}
+}
+
+func TestCheckRunningIsReadOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.pid")
+	if err := os.WriteFile(path, []byte("not-a-pid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckRunning(path); err != nil {
+		t.Fatalf("CheckRunning() error = %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("CheckRunning() removed or changed the stale PID file: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckRunning(path); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("CheckRunning() error = %v, want already running", err)
 	}
 }

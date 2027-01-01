@@ -192,7 +192,6 @@
   "health.status.degraded": "الأداء متدهور",
   "health.degraded_reasons_title": "مشكلات التكوين",
   "health.degraded_reasons.config_conflict": "توجد قيم تكوين قديمة متعارضة",
-  "health.degraded_reasons.config_migration_failed": "تعذرت ترحيل قيمة تكوين قديمة",
   "health.status.restart_required": "إعادة التشغيل مطلوبة",
   "health.status.unhealthy": "الأنظمة متوقفة",
   "health.status.maintenance": "الصيانة جارية",

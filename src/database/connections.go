@@ -86,6 +86,9 @@ func OpenConfigured(options DatabaseOptions) (*sql.DB, error) {
 			return nil, err
 		}
 		pool := normalizePoolOptions(options.Pool)
+		if options.SkipSchema {
+			return OpenSQLiteDatabaseWithoutSchemaWithPool(databasePath, pool)
+		}
 		return OpenSQLiteDatabaseWithPool(databasePath, pool)
 	}
 	if driverName != "libsql" {
@@ -149,7 +152,7 @@ func OpenConfigured(options DatabaseOptions) (*sql.DB, error) {
 		}
 		if !options.SkipSchema {
 			if err := EnsureSchema(context.Background(), db); err != nil {
-				log.Printf("ERROR: database schema migration failed; starting in maintenance mode: %v", err)
+				log.Printf("ERROR: database schema initialization failed; starting in maintenance mode: %v", err)
 			}
 		}
 		if replica != nil {
@@ -229,7 +232,7 @@ func OpenConfigured(options DatabaseOptions) (*sql.DB, error) {
 	}
 	if !options.SkipSchema {
 		if err := EnsureSchema(context.Background(), db); err != nil {
-			log.Printf("ERROR: database schema migration failed; starting in maintenance mode: %v", err)
+			log.Printf("ERROR: database schema initialization failed; starting in maintenance mode: %v", err)
 		}
 	}
 	if replica != nil {

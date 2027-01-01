@@ -219,7 +219,7 @@ func TestValidTokenIDRequiresUUIDv7(t *testing.T) {
 	}
 }
 
-func TestOwnerTokenExpiryAndSchemaMigration(t *testing.T) {
+func TestOwnerTokenExpiry(t *testing.T) {
 	db, err := Open(filepath.Join(testutil.TempDir(t), "server.db"))
 	if err != nil {
 		t.Fatalf("Open(): %v", err)
@@ -242,22 +242,6 @@ func TestOwnerTokenExpiryAndSchemaMigration(t *testing.T) {
 	}
 	if _, err := LookupOwnerToken(ctx, db, raw, expiry); !errors.Is(err, ErrTokenNotFound) {
 		t.Fatalf("expired token lookup error = %v, want ErrTokenNotFound", err)
-	}
-	if _, err := db.ExecContext(ctx, `ALTER TABLE api_tokens DROP COLUMN token_last4`); err != nil {
-		t.Fatalf("remove token_last4 to simulate existing database: %v", err)
-	}
-	if err := ensureTokenLast4(ctx, db); err != nil {
-		t.Fatalf("token_last4 migration: %v", err)
-	}
-	if err := ensureTokenLast4(ctx, db); err != nil {
-		t.Fatalf("repeated token_last4 migration: %v", err)
-	}
-	var rows int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('api_tokens') WHERE name = 'token_last4'`).Scan(&rows); err != nil {
-		t.Fatalf("inspect token_last4 migration: %v", err)
-	}
-	if rows != 1 {
-		t.Fatalf("token_last4 column count = %d, want 1", rows)
 	}
 }
 

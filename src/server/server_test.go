@@ -2159,7 +2159,7 @@ func TestSelfHealingMaintenanceTransitionsPersistInAuditLog(t *testing.T) {
 	}
 }
 
-func TestServerStartsInMaintenanceAfterSchemaMigrationFailure(t *testing.T) {
+func TestServerStartsInMaintenanceAfterSchemaInitializationFailure(t *testing.T) {
 	path := filepath.Join(testutil.TempDir(t), "failed-schema.db")
 	seed, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -2182,13 +2182,13 @@ func TestServerStartsInMaintenanceAfterSchemaMigrationFailure(t *testing.T) {
 	}
 	s := New(countryService, config.DefaultConfig(), "", "", "test", "", "", db)
 	if !s.IsMaintenanceMode() {
-		t.Fatal("server did not enter maintenance mode after a schema migration failure")
+		t.Fatal("server did not enter maintenance mode after schema initialization failed")
 	}
 	if !s.startupMaintenance.Load() {
-		t.Fatal("startup maintenance middleware was not enabled after a schema migration failure")
+		t.Fatal("startup maintenance middleware was not enabled after schema initialization failed")
 	}
-	if !strings.Contains(strings.Join(s.degradedReasons, ","), "database_schema_migration_failed") {
-		t.Fatalf("degraded reasons = %v, missing schema migration failure", s.degradedReasons)
+	if !strings.Contains(strings.Join(s.degradedReasons, ","), "database_schema_failed") {
+		t.Fatalf("degraded reasons = %v, missing schema initialization failure", s.degradedReasons)
 	}
 }
 

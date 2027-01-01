@@ -192,7 +192,6 @@
   "health.status.degraded": "Rendimiento degradado",
   "health.degraded_reasons_title": "Problemas de configuración",
   "health.degraded_reasons.config_conflict": "Hay valores de configuración heredados en conflicto",
-  "health.degraded_reasons.config_migration_failed": "No se pudo migrar un valor de configuración heredado",
   "health.status.restart_required": "Se requiere reiniciar",
   "health.status.unhealthy": "Sistemas no saludables",
   "health.status.maintenance": "Mantenimiento en curso",

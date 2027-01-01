@@ -50,9 +50,6 @@ type TokenIdentity struct {
 
 // CreateOwnerToken creates an anonymous owner and its primary token atomically.
 func CreateOwnerToken(ctx context.Context, db *sql.DB, encryptionKey string) (TokenRecord, string, error) {
-	if err := ensureTokenLast4(ctx, db); err != nil {
-		return TokenRecord{}, "", err
-	}
 	raw, err := newOwnerToken()
 	if err != nil {
 		return TokenRecord{}, "", err
@@ -88,12 +85,8 @@ func LookupOwnerToken(ctx context.Context, db *sql.DB, raw string, now time.Time
 	}
 	var identity TokenIdentity
 	err := Write(ctx, db, func(tx *sql.Tx) error {
-		idColumn, err := tokenPublicIDColumn(ctx, tx)
-		if err != nil {
-			return err
-		}
 		var expires, revoked sql.NullInt64
-		query := fmt.Sprintf(`SELECT token_hash, %s, owner_id, kind, scope, token_prefix, expires_at, revoked_at FROM api_tokens WHERE token_prefix = ?`, idColumn)
+		query := `SELECT token_hash, id, owner_id, kind, scope, token_prefix, expires_at, revoked_at FROM api_tokens WHERE token_prefix = ?`
 		rows, err := tx.QueryContext(ctx, query, raw[:12])
 		if err != nil {
 			return err
@@ -130,12 +123,12 @@ func LookupOwnerToken(ctx context.Context, db *sql.DB, raw string, now time.Time
 			identity.ExpiresAt = &expiresAt
 		}
 		identity.Active = true
-		query = fmt.Sprintf(`UPDATE api_tokens SET last_used_at = ? WHERE %s = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND (last_used_at IS NULL OR last_used_at <= ?)`, idColumn)
+		query = `UPDATE api_tokens SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND (last_used_at IS NULL OR last_used_at <= ?)`
 		if _, err := tx.ExecContext(ctx, query, now.Unix(), identity.TokenID, now.Unix(), now.Unix()-60); err != nil {
 			return err
 		}
 		var active int
-		query = fmt.Sprintf(`SELECT 1 FROM api_tokens WHERE %s = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`, idColumn)
+		query = `SELECT 1 FROM api_tokens WHERE id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`
 		if err := tx.QueryRowContext(ctx, query, identity.TokenID, now.Unix()).Scan(&active); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrTokenNotFound
@@ -282,15 +275,7 @@ func ClaimTokenViewNonce(ctx context.Context, db *sql.DB, nonce string, expiresA
 
 // ListOwnerTokens returns metadata only; encrypted token values are never selected.
 func ListOwnerTokens(ctx context.Context, db *sql.DB, ownerID string) (items []TokenRecord, resultErr error) {
-	if err := ensureTokenLast4(ctx, db); err != nil {
-		return nil, err
-	}
-	idColumn, err := tokenPublicIDColumn(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-	query := fmt.Sprintf(`SELECT %s, owner_id, kind, COALESCE(name,''), scope, token_prefix, token_last4, created_at, rotated_at, expires_at, last_used_at, revoked_at FROM api_tokens WHERE owner_id = ? ORDER BY CASE kind WHEN 'primary' THEN 0 ELSE 1 END, created_at, %s`, idColumn, idColumn)
-	rows, err := db.QueryContext(ctx, query, ownerID)
+	rows, err := db.QueryContext(ctx, `SELECT id, owner_id, kind, COALESCE(name,''), scope, token_prefix, token_last4, created_at, rotated_at, expires_at, last_used_at, revoked_at FROM api_tokens WHERE owner_id = ? ORDER BY CASE kind WHEN 'primary' THEN 0 ELSE 1 END, created_at, id`, ownerID)
 	if err != nil {
 		return nil, err
 	}
@@ -323,15 +308,7 @@ func RevealOwnerToken(ctx context.Context, db *sql.DB, ownerID, tokenID, encrypt
 	if !ValidTokenID(tokenID) {
 		return "", item, ErrTokenNotFound
 	}
-	if err := ensureTokenLast4(ctx, db); err != nil {
-		return "", item, err
-	}
-	idColumn, err := tokenPublicIDColumn(ctx, db)
-	if err != nil {
-		return "", item, err
-	}
-	query := fmt.Sprintf(`SELECT %s, owner_id, kind, COALESCE(name,''), scope, token_prefix, token_last4, created_at, rotated_at, expires_at, last_used_at, revoked_at, token_enc FROM api_tokens WHERE owner_id = ? AND %s = ?`, idColumn, idColumn)
-	row := db.QueryRowContext(ctx, query, ownerID, tokenID)
+	row := db.QueryRowContext(ctx, `SELECT id, owner_id, kind, COALESCE(name,''), scope, token_prefix, token_last4, created_at, rotated_at, expires_at, last_used_at, revoked_at, token_enc FROM api_tokens WHERE owner_id = ? AND id = ?`, ownerID, tokenID)
 	var created int64
 	var rotated, expires, lastUsed, revoked sql.NullInt64
 	if err := row.Scan(&item.ID, &item.OwnerID, &item.Kind, &item.Name, &item.Scope, &item.Prefix, &item.Last4, &created, &rotated, &expires, &lastUsed, &revoked, &encrypted); err != nil {
@@ -352,12 +329,7 @@ func RevealOwnerToken(ctx context.Context, db *sql.DB, ownerID, tokenID, encrypt
 // RotateOwnerToken replaces one token in place, preserving its owner and linked-token relationships.
 func RotateOwnerToken(ctx context.Context, db *sql.DB, ownerID, tokenID, encryptionKey string, now time.Time) (TokenRecord, string, error) {
 	return mutateToken(ctx, db, ownerID, tokenID, encryptionKey, now, func(tx *sql.Tx, item TokenRecord, raw string, sealed string) (TokenRecord, string, error) {
-		idColumn, err := tokenPublicIDColumn(ctx, tx)
-		if err != nil {
-			return TokenRecord{}, "", err
-		}
-		query := fmt.Sprintf(`UPDATE api_tokens SET token_hash = ?, token_prefix = ?, token_last4 = ?, token_enc = ?, rotated_at = ? WHERE owner_id = ? AND %s = ? AND revoked_at IS NULL`, idColumn)
-		result, err := tx.ExecContext(ctx, query, tokenHash(raw), raw[:12], raw[len(raw)-4:], sealed, now.Unix(), ownerID, tokenID)
+		result, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_hash = ?, token_prefix = ?, token_last4 = ?, token_enc = ?, rotated_at = ? WHERE owner_id = ? AND id = ? AND revoked_at IS NULL`, tokenHash(raw), raw[:12], raw[len(raw)-4:], sealed, now.Unix(), ownerID, tokenID)
 		if err != nil {
 			return TokenRecord{}, "", err
 		}
@@ -384,9 +356,6 @@ func CreateLinkedOwnerToken(ctx context.Context, db *sql.DB, ownerID, name, scop
 	}
 	if maxActive < 1 {
 		maxActive = 25
-	}
-	if err := ensureTokenLast4(ctx, db); err != nil {
-		return TokenRecord{}, "", err
 	}
 	raw, err := newOwnerToken()
 	if err != nil {
@@ -433,16 +402,9 @@ func UpdateLinkedOwnerToken(ctx context.Context, db *sql.DB, ownerID, tokenID, n
 	if len([]rune(name)) < 1 || len([]rune(name)) > 64 {
 		return fmt.Errorf("linked token name must be 1–64 characters")
 	}
-	if err := ensureTokenLast4(ctx, db); err != nil {
-		return err
-	}
 	return Write(ctx, db, func(tx *sql.Tx) error {
-		idColumn, err := tokenPublicIDColumn(ctx, tx)
-		if err != nil {
-			return err
-		}
 		var duplicate int
-		query := fmt.Sprintf(`SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND %s <> ? AND lower(name) = lower(?)`, idColumn)
+		query := `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND id <> ? AND lower(name) = lower(?)`
 		if err := tx.QueryRowContext(ctx, query, ownerID, tokenID, name).Scan(&duplicate); err != nil {
 			return err
 		}
@@ -453,7 +415,7 @@ func UpdateLinkedOwnerToken(ctx context.Context, db *sql.DB, ownerID, tokenID, n
 		if expiresAt != nil {
 			expiry = expiresAt.Unix()
 		}
-		query = fmt.Sprintf(`UPDATE api_tokens SET name = ?, expires_at = ? WHERE owner_id = ? AND %s = ? AND kind = 'linked' AND revoked_at IS NULL`, idColumn)
+		query = `UPDATE api_tokens SET name = ?, expires_at = ? WHERE owner_id = ? AND id = ? AND kind = 'linked' AND revoked_at IS NULL`
 		result, err := tx.ExecContext(ctx, query, name, expiry, ownerID, tokenID)
 		if err != nil {
 			return err
@@ -472,12 +434,8 @@ func RevokeLinkedOwnerToken(ctx context.Context, db *sql.DB, ownerID, tokenID st
 	}
 	var result sql.Result
 	err := Write(ctx, db, func(tx *sql.Tx) error {
-		idColumn, err := tokenPublicIDColumn(ctx, tx)
-		if err != nil {
-			return err
-		}
-		query := fmt.Sprintf(`UPDATE api_tokens SET revoked_at = ?, revoked_reason = 'owner_revoked' WHERE owner_id = ? AND %s = ? AND kind = 'linked' AND revoked_at IS NULL`, idColumn)
-		result, err = tx.ExecContext(ctx, query, now.Unix(), ownerID, tokenID)
+		var err error
+		result, err = tx.ExecContext(ctx, `UPDATE api_tokens SET revoked_at = ?, revoked_reason = 'owner_revoked' WHERE owner_id = ? AND id = ? AND kind = 'linked' AND revoked_at IS NULL`, now.Unix(), ownerID, tokenID)
 		return err
 	})
 	if err != nil {
@@ -493,9 +451,6 @@ func mutateToken(ctx context.Context, db *sql.DB, ownerID, tokenID, encryptionKe
 	if !ValidTokenID(tokenID) {
 		return TokenRecord{}, "", ErrTokenNotFound
 	}
-	if err := ensureTokenLast4(ctx, db); err != nil {
-		return TokenRecord{}, "", err
-	}
 	raw, err := newOwnerToken()
 	if err != nil {
 		return TokenRecord{}, "", err
@@ -507,12 +462,7 @@ func mutateToken(ctx context.Context, db *sql.DB, ownerID, tokenID, encryptionKe
 	var resultItem TokenRecord
 	var resultRaw string
 	err = Write(ctx, db, func(tx *sql.Tx) error {
-		idColumn, err := tokenPublicIDColumn(ctx, tx)
-		if err != nil {
-			return err
-		}
-		query := fmt.Sprintf(`SELECT %s, owner_id, kind, COALESCE(name,''), scope, token_prefix, token_last4, created_at, rotated_at, expires_at, last_used_at, revoked_at FROM api_tokens WHERE owner_id = ? AND %s = ?`, idColumn, idColumn)
-		row := tx.QueryRowContext(ctx, query, ownerID, tokenID)
+		row := tx.QueryRowContext(ctx, `SELECT id, owner_id, kind, COALESCE(name,''), scope, token_prefix, token_last4, created_at, rotated_at, expires_at, last_used_at, revoked_at FROM api_tokens WHERE owner_id = ? AND id = ?`, ownerID, tokenID)
 		item, err := scanTokenRecord(row)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -535,99 +485,17 @@ func mutateToken(ctx context.Context, db *sql.DB, ownerID, tokenID, encryptionKe
 
 type rowScanner interface{ Scan(...any) error }
 
-type tokenSchemaQuerier interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}
-
-func tokenPublicIDColumn(ctx context.Context, querier tokenSchemaQuerier) (string, error) {
-	rows, err := querier.QueryContext(ctx, `PRAGMA table_info(api_tokens)`)
-	if err == nil {
-		idType, hasPublicID := "", false
-		for rows.Next() {
-			var index, notNull, primaryKey int
-			var name, dataType string
-			var defaultValue any
-			if scanErr := rows.Scan(&index, &name, &dataType, &notNull, &defaultValue, &primaryKey); scanErr != nil {
-				_ = rows.Close()
-				return "", scanErr
-			}
-			if name == "id" {
-				idType = dataType
-			}
-			if name == "public_id" {
-				hasPublicID = true
-			}
-		}
-		rowsErr := rows.Err()
-		closeErr := rows.Close()
-		if rowsErr != nil {
-			return "", rowsErr
-		}
-		if closeErr != nil {
-			return "", closeErr
-		}
-		upperType := strings.ToUpper(idType)
-		if strings.Contains(upperType, "INT") && hasPublicID {
-			return "public_id", nil
-		}
-		if strings.Contains(upperType, "TEXT") || strings.Contains(upperType, "CHAR") || strings.Contains(upperType, "CLOB") {
-			return "id", nil
-		}
-	}
-	rows, err = querier.QueryContext(ctx, `SELECT id FROM api_tokens LIMIT 0`)
-	if err != nil {
-		return "", err
-	}
-	columns, columnsErr := rows.ColumnTypes()
-	closeErr := rows.Close()
-	if columnsErr != nil {
-		return "", columnsErr
-	}
-	if closeErr != nil {
-		return "", closeErr
-	}
-	if len(columns) == 1 {
-		upperType := strings.ToUpper(columns[0].DatabaseTypeName())
-		if strings.Contains(upperType, "INT") {
-			publicRows, queryErr := querier.QueryContext(ctx, `SELECT public_id FROM api_tokens LIMIT 0`)
-			if queryErr != nil {
-				return "", errors.New("legacy api_tokens integer id has no public_id column")
-			}
-			publicColumns, columnsErr := publicRows.ColumnTypes()
-			closeErr := publicRows.Close()
-			if columnsErr != nil {
-				return "", columnsErr
-			}
-			if closeErr != nil {
-				return "", closeErr
-			}
-			if len(publicColumns) == 1 {
-				return "public_id", nil
-			}
-		}
-		if strings.Contains(upperType, "TEXT") || strings.Contains(upperType, "CHAR") || strings.Contains(upperType, "CLOB") {
-			return "id", nil
-		}
-	}
-	return "", errors.New("api_tokens has no supported opaque public identifier schema")
-}
-
-// PublicTokenIDColumn reports the schema-selected token key used by public interfaces.
-func PublicTokenIDColumn(ctx context.Context, db *sql.DB) (string, error) {
-	return tokenPublicIDColumn(ctx, db)
+// PublicTokenIDColumn returns the canonical API token identifier column.
+func PublicTokenIDColumn(_ context.Context, _ *sql.DB) (string, error) {
+	return "id", nil
 }
 
 func insertTokenRow(ctx context.Context, tx *sql.Tx, publicID, ownerID, kind, name, scope, hash, prefix, last4, encrypted string, expiresAt *time.Time) error {
-	idColumn, err := tokenPublicIDColumn(ctx, tx)
-	if err != nil {
-		return err
-	}
 	var expiry any
 	if expiresAt != nil {
 		expiry = expiresAt.UTC().Unix()
 	}
-	query := fmt.Sprintf(`INSERT INTO api_tokens (%s, owner_id, kind, name, scope, token_hash, token_prefix, token_last4, token_enc, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, idColumn)
-	_, err = tx.ExecContext(ctx, query, publicID, ownerID, kind, name, scope, hash, prefix, last4, encrypted, expiry)
+	_, err := tx.ExecContext(ctx, `INSERT INTO api_tokens (id, owner_id, kind, name, scope, token_hash, token_prefix, token_last4, token_enc, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, publicID, ownerID, kind, name, scope, hash, prefix, last4, encrypted, expiry)
 	return err
 }
 
@@ -786,102 +654,4 @@ func decryptOwnerToken(encodedKey, encoded string) (string, error) {
 		return "", err
 	}
 	return string(plain), nil
-}
-
-func ensureTokenScope(ctx context.Context, db *sql.DB) error {
-	if err := ensureTokenScopeColumn(ctx, db); err != nil {
-		return err
-	}
-	return migratePrimaryTokenScopes(ctx, db)
-}
-
-func ensureTokenScopeColumn(ctx context.Context, db *sql.DB) error {
-	present, err := hasColumn(ctx, db, "api_tokens", "scope")
-	if err != nil {
-		return err
-	}
-	statement := `ALTER TABLE api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'read-write' CHECK (scope IN ('read', 'read-write', 'global'))`
-	if !present {
-		if err := Write(ctx, db, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, statement)
-			return err
-		}); err != nil {
-			return fmt.Errorf("migrate API token scopes with statement %q: %w", statement, err)
-		}
-	}
-	return nil
-}
-
-func migratePrimaryTokenScopes(ctx context.Context, db *sql.DB) error {
-	statement := `UPDATE api_tokens SET scope = 'global' WHERE kind = 'primary'`
-	if err := Write(ctx, db, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, statement)
-		return err
-	}); err != nil {
-		return fmt.Errorf("migrate primary API token scopes with statement %q: %w", statement, err)
-	}
-	return nil
-}
-
-func ensureTokenLast4(ctx context.Context, db *sql.DB) (resultErr error) {
-	rows, err := db.QueryContext(ctx, `PRAGMA table_info(api_tokens)`)
-	if err != nil {
-		return err
-	}
-	present := false
-	for rows.Next() {
-		var cid int
-		var name, typ string
-		var notNull, primary int
-		var defaultValue any
-		if err := rows.Scan(&cid, &name, &typ, &notNull, &defaultValue, &primary); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		if name == "token_last4" {
-			present = true
-		}
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if present {
-		return nil
-	}
-	err = Write(ctx, db, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `ALTER TABLE api_tokens ADD COLUMN token_last4 TEXT NOT NULL DEFAULT ''`)
-		return err
-	})
-	if err == nil {
-		return nil
-	}
-	rows, checkErr := db.QueryContext(ctx, `PRAGMA table_info(api_tokens)`)
-	if checkErr != nil {
-		return err
-	}
-	defer func() {
-		if closeErr := rows.Close(); closeErr != nil {
-			resultErr = errors.Join(resultErr, closeErr)
-		}
-	}()
-	for rows.Next() {
-		var cid int
-		var name, typ string
-		var notNull, primary int
-		var defaultValue any
-		if scanErr := rows.Scan(&cid, &name, &typ, &notNull, &defaultValue, &primary); scanErr != nil {
-			return scanErr
-		}
-		if name == "token_last4" {
-			return nil
-		}
-	}
-	if rowsErr := rows.Err(); rowsErr != nil {
-		return rowsErr
-	}
-	return err
 }

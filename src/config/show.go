@@ -66,7 +66,14 @@ func ConfigWithSources(path string, command CommandOptions) (string, error) {
 			cfg.Output.Emoji, cfg.Output.EmojiSet, cfg.Output.EmojiSource = false, true, "TERM"
 		}
 	}
-	data, err := yaml.Marshal(cfg.Sanitized())
+	sanitized := cfg.Sanitized()
+	configNode, err := configYAMLNode(sanitized)
+	if err != nil {
+		return "", fmt.Errorf("encode sanitized configuration: %w", err)
+	}
+	setConfigShowValue(configNode, sanitized.Server.Backup.Password, "!!str", "backup", "encryption", "password")
+	setConfigShowValue(configNode, sanitized.Server.Database.URL, "!!str", "db", "url")
+	data, err := yaml.Marshal(configNode)
 	if err != nil {
 		return "", fmt.Errorf("marshal sanitized configuration: %w", err)
 	}
@@ -86,8 +93,8 @@ func ConfigWithSources(path string, command CommandOptions) (string, error) {
 	if !cfg.Output.EmojiSet {
 		emojiValue, emojiTag = "auto", "!!str"
 	}
-	setConfigShowValue(document.Content[0], colorValue, colorTag, "output", "color")
-	setConfigShowValue(document.Content[0], emojiValue, emojiTag, "output", "emoji")
+	setConfigShowValue(document.Content[0], colorValue, colorTag, "terminal", "color")
+	setConfigShowValue(document.Content[0], emojiValue, emojiTag, "terminal", "emoji")
 	collectYAMLLeafSources(document.Content[0], "default", "", sources)
 	collectConfigSources(path, sources)
 	if command.Port != "" {
@@ -109,19 +116,19 @@ func ConfigWithSources(path string, command CommandOptions) (string, error) {
 		sources["server.fqdn"] = "DOMAIN"
 	}
 	if command.BaseURL != "" {
-		sources["server.baseurl"] = "--baseurl"
+		sources["server.base_path"] = "--baseurl"
 	}
 	if command.Lang != "" {
 		sources["lang"] = "--lang"
 	}
 	if cfg.Output.ColorSource != "" && cfg.Output.ColorSource != "file" {
-		sources["output.color"] = cfg.Output.ColorSource
+		sources["terminal.color"] = cfg.Output.ColorSource
 	}
 	if cfg.Output.EmojiSource != "" && cfg.Output.EmojiSource != "file" {
-		sources["output.emoji"] = cfg.Output.EmojiSource
+		sources["terminal.emoji"] = cfg.Output.EmojiSource
 	}
 	if command.ColorSet && strings.EqualFold(strings.TrimSpace(command.Color), "auto") {
-		sources["output.color"] = "--color"
+		sources["terminal.color"] = "--color"
 	}
 	var output bytes.Buffer
 	if err := yaml.NewEncoder(&output).Encode(document.Content[0]); err != nil {
@@ -254,7 +261,7 @@ func collectConfigSources(path string, sources map[string]string) {
 		if input.Node == nil || input.Err != nil {
 			continue
 		}
-		collectYAMLLeafSources(normalizeYAMLConfigSource(input.Node), input.Path, "", sources)
+		collectYAMLLeafSources(input.Node, input.Path, "", sources)
 	}
 }
 

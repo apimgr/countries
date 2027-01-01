@@ -1,9 +1,11 @@
 package server
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/apimgr/countries/src/config"
 )
@@ -70,7 +72,7 @@ func TestOperatorHTMLUsesDefaultLanguageAndSubstitutesVariables(t *testing.T) {
 	server := &Server{config: cfg, version: "2.4.0", buildDate: "unknown"}
 	request := httptest.NewRequest("GET", "/server/terms?lang=de-CH", nil)
 	got := string(server.operatorHTML(request, "terms"))
-	if !strings.Contains(got, "Countries API 2.4.0") || !strings.Contains(got, "2026") {
+	if !strings.Contains(got, "Countries API 2.4.0") || !strings.Contains(got, fmt.Sprint(time.Now().Year())) {
 		t.Fatalf("default language/variable substitution result = %s", got)
 	}
 }

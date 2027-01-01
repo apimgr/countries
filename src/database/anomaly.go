@@ -130,7 +130,7 @@ func recordReplicaWriteAnomaly(db *sql.DB, err error) {
 
 // CheckIntegrity runs the driver's scheduled integrity checks. PostgreSQL
 // intentionally has no scheduled integrity check; its typed engine codes and
-// post-migration schema validation remain active.
+// current schema validation remain active.
 func CheckIntegrity(ctx context.Context, db *sql.DB) error {
 	if db == nil {
 		return errors.New("database handle is unavailable")

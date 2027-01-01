@@ -74,11 +74,6 @@ func TestRateLimiterPersistsAndRestoresHMACCounterSnapshots(t *testing.T) {
 	windowStart := now.Unix() - now.Unix()%10
 	first := newRateLimiter(cfg, db)
 	first.now = func() time.Time { return now }
-	legacyTimestamp := windowStart - 5
-	legacyKey := "hmac:" + first.identityClassKey("192.0.2.44", "read") + ":" + strconv.FormatInt(legacyTimestamp, 10) + "-1"
-	if _, err := db.Exec(`INSERT INTO rate_limits(key,count,prev_count,window_start,updated_at) VALUES(?,1,0,?,?)`, legacyKey, legacyTimestamp, legacyTimestamp); err != nil {
-		t.Fatalf("insert legacy event row: %v", err)
-	}
 	if allowed, _, err := first.allow(context.Background(), "192.0.2.44", "read", cfg.Read); err != nil || !allowed {
 		t.Fatalf("first request = (%v, %v), want allowed", allowed, err)
 	}
@@ -90,12 +85,8 @@ func TestRateLimiterPersistsAndRestoresHMACCounterSnapshots(t *testing.T) {
 	if err := db.QueryRow(`SELECT count, prev_count, window_start FROM rate_limits WHERE key=?`, key).Scan(&count, &previous, &start); err != nil {
 		t.Fatalf("read persisted counter: %v", err)
 	}
-	if count != 1 || previous != 1 || start != windowStart || strings.Contains(key, "192.0.2.44") {
+	if count != 1 || previous != 0 || start != windowStart || strings.Contains(key, "192.0.2.44") {
 		t.Fatalf("persisted snapshot=(%d,%d,%d), key=%q", count, previous, start, key)
-	}
-	var retainedLegacy int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM rate_limits WHERE key=?`, "legacy:"+legacyKey).Scan(&retainedLegacy); err != nil || retainedLegacy != 1 {
-		t.Fatalf("legacy event retention = (%d, %v), want one retained row", retainedLegacy, err)
 	}
 	second := newRateLimiter(cfg, db)
 	second.now = func() time.Time { return now }
@@ -103,7 +94,7 @@ func TestRateLimiterPersistsAndRestoresHMACCounterSnapshots(t *testing.T) {
 		t.Fatalf("seed restored counter: %v", err)
 	}
 	state := second.windows[rateLimitKey{client: second.identityClassKey("192.0.2.44", "read"), class: "read"}]
-	if state.count != 1 || state.previous != 1 || state.windowStart != windowStart {
+	if state.count != 1 || state.previous != 0 || state.windowStart != windowStart {
 		t.Fatalf("restored counter = %+v, want current=1 previous=1 start=%d", state, windowStart)
 	}
 	if err := second.Close(); err != nil {

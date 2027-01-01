@@ -91,7 +91,6 @@
   "health.status.degraded": "Prestazioni ridotte",
   "health.degraded_reasons_title": "Problemi di configurazione",
   "health.degraded_reasons.config_conflict": "Valori di configurazione precedenti in conflitto",
-  "health.degraded_reasons.config_migration_failed": "Impossibile migrare un valore di configurazione precedente",
   "health.status.restart_required": "Riavvio richiesto",
   "health.status.unhealthy": "Sistemi non funzionanti",
   "health.status.maintenance": "Manutenzione in corso",

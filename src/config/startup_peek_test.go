@@ -43,25 +43,13 @@ func TestPeekStartupSettingsPIDFileDefaultsAndOverrides(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "server.yml")
 	if got := PeekStartupSettings(path); !got.PIDFile {
-		t.Fatal("missing server.pidfile should use the enabled default")
+		t.Fatal("missing server.pid_file should use the enabled default")
 	}
-	if err := os.WriteFile(path, []byte("server:\n  pidfile: false\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("server:\n  pid_file: false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got := PeekStartupSettings(path); got.PIDFile {
-		t.Fatal("server.pidfile: false should disable PID file handling")
-	}
-}
-
-func TestPeekStartupSettingsReadsLegacyYAMLFile(t *testing.T) {
-	directory := t.TempDir()
-	legacyPath := filepath.Join(directory, "server.yaml")
-	if err := os.WriteFile(legacyPath, []byte("server:\n  port: '8124'\n  address: 127.0.0.1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	settings := PeekStartupSettings(filepath.Join(directory, "server.yml"))
-	if settings.Port != "8124" || settings.Address != "127.0.0.1" {
-		t.Fatalf("legacy startup settings = %+v, want port 8124 and address 127.0.0.1", settings)
+		t.Fatal("server.pid_file: false should disable PID file handling")
 	}
 }
 
@@ -69,7 +57,7 @@ func TestPeekStartupSettingsDoesNotCreateOrChangeFiles(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "missing")
 	configPath := filepath.Join(directory, "server.yml")
 	if got := PeekStartupSettings(configPath); !got.PIDFile {
-		t.Fatal("missing server.pidfile should use the enabled default")
+		t.Fatal("missing server.pid_file should use the enabled default")
 	}
 	if _, err := os.Stat(directory); !os.IsNotExist(err) {
 		t.Fatalf("PeekStartupSettings created the config directory: stat error = %v", err)
@@ -105,6 +93,20 @@ func TestPrepareStartupConfigEnforcesModeOnAppSymlinkTarget(t *testing.T) {
 	}
 	if got := fileMode(t, target); got != 0o600 {
 		t.Fatalf("PrepareStartupConfig target mode = %04o, want 0600", got)
+	}
+}
+
+func TestPrepareStartupConfigSecuresSecretsFileBeforeResetRead(t *testing.T) {
+	directory := t.TempDir()
+	secretPath := filepath.Join(directory, "secrets.yml")
+	if err := os.WriteFile(secretPath, []byte("db:\n  password: test\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareStartupConfig(filepath.Join(directory, "server.yml")); err != nil {
+		t.Fatalf("PrepareStartupConfig() error = %v", err)
+	}
+	if got := fileMode(t, secretPath); got != 0o600 {
+		t.Fatalf("secrets.yml mode = %04o, want 0600", got)
 	}
 }
 

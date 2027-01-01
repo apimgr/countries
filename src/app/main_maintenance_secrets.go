@@ -286,8 +286,8 @@ func recoverPendingSecretRotations(ctx context.Context, db *sql.DB, cfg *config.
 	return nil
 }
 
-// RecoverPendingSecretRotations completes interrupted secret migrations before services start.
-func RecoverPendingSecretRotations(ctx context.Context, db *sql.DB, cfg *config.Config, configDir, logsDir string, now time.Time) error {
+// RecoverInterruptedSecretRotations completes in-progress secret rotations before services start.
+func RecoverInterruptedSecretRotations(ctx context.Context, db *sql.DB, cfg *config.Config, configDir, logsDir string, now time.Time) error {
 	return recoverPendingSecretRotations(ctx, db, cfg, configDir, logsDir, now)
 }
 

@@ -520,7 +520,7 @@ func (m *Manager) validateChallengeConfiguration() error {
 	challengeType := ParseChallenge(challengeValue)
 	if challengeType == "dns-01" {
 		if strings.TrimSpace(m.config.LetsEncrypt.DNSProviderType) == "" {
-			return fmt.Errorf("server.ssl.letsencrypt.dns_provider is required for dns-01")
+			return fmt.Errorf("server.ssl.letsencrypt.dns.provider is required for dns-01")
 		}
 		_, err := m.newDNSChallengeProvider()
 		return err

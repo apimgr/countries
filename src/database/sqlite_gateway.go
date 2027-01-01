@@ -24,8 +24,22 @@ func OpenSQLiteDatabase(path string, readers int) (*sql.DB, error) {
 
 // OpenSQLiteDatabaseWithPool exposes a compatibility handle over the separate SQLite pools.
 func OpenSQLiteDatabaseWithPool(path string, pool PoolOptions) (*sql.DB, error) {
+	return openSQLiteDatabaseWithPool(path, pool, true)
+}
+
+func OpenSQLiteDatabaseWithoutSchemaWithPool(path string, pool PoolOptions) (*sql.DB, error) {
+	return openSQLiteDatabaseWithPool(path, pool, false)
+}
+
+func openSQLiteDatabaseWithPool(path string, pool PoolOptions, ensureSchema bool) (*sql.DB, error) {
 	pool = normalizePoolOptions(pool)
-	store, err := OpenSQLiteStoreWithPool(path, pool)
+	var store *SQLiteStore
+	var err error
+	if ensureSchema {
+		store, err = OpenSQLiteStoreWithPool(path, pool)
+	} else {
+		store, err = openSQLiteStoreWithPool(path, pool, false)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +60,7 @@ func Close(db *sql.DB) error {
 	var err error
 	storeValue, hasStore := sqliteStores.LoadAndDelete(db)
 	if hasStore {
-		schemaMigrationFailures.Delete(storeValue.(*SQLiteStore).writeDB)
+		schemaFailures.Delete(storeValue.(*SQLiteStore).writeDB)
 	}
 	if value, ok := replicaRegistry.LoadAndDelete(db); ok {
 		if closeErr := value.(*ReadReplica).Close(); err == nil {
@@ -62,7 +76,7 @@ func Close(db *sql.DB) error {
 		}
 	}
 	databaseDialects.Delete(db)
-	schemaMigrationFailures.Delete(db)
+	schemaFailures.Delete(db)
 	databaseAnomalies.Delete(db)
 	databaseAnomalyHandlers.Delete(db)
 	return err

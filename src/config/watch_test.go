@@ -26,8 +26,15 @@ func TestConfigWatcherAppliesDropInAndReportsRestartSettings(t *testing.T) {
 		restartSettings = restart
 	})
 	dropInPath := filepath.Join(dropInDir, "branding.yml")
-	if err := os.WriteFile(dropInPath, []byte("server:\n  branding:\n    title: Reloaded title\n  port: \"64002\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(dropInPath, []byte("branding:\n  title: Reloaded title\nserver:\n  port: \"64002\"\n"), 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
+	}
+	loaded, err := LoadConfigFromFile(configPath)
+	if err != nil {
+		t.Fatalf("direct configuration load: %v", err)
+	}
+	if loaded.Server.Branding.Title != "Reloaded title" {
+		t.Fatalf("direct configuration load title = %q, want Reloaded title", loaded.Server.Branding.Title)
 	}
 	watcher.Check()
 	if applied == nil {

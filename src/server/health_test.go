@@ -1,7 +1,6 @@
 package server
 
 import (
-	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -66,7 +65,7 @@ func TestHealthTextFormatsKeepMachineAndFrontendLayoutsSeparate(t *testing.T) {
 		Features:        HealthFeatures{Tor: HealthOverlayInfo{Status: "disabled"}, I2P: HealthI2PInfo{Status: "disabled", State: "disabled", Provider: "none"}},
 		Checks:          HealthChecks{Database: "ok", Cache: "ok", Disk: "ok", Scheduler: "ok"},
 		Stats:           HealthStats{RequestsTotal: 1234, Requests24h: 10, ActiveConns: 1},
-		DegradedReasons: []string{"config_conflict"},
+		DegradedReasons: []string{"server_token_invalid"},
 	}
 	apiText := response.apiText()
 	apiFields := []string{"project.name:", "status:", "version:", "go_version:", "build.commit:", "build.date:", "uptime:", "mode:", "timestamp:", "features.tor:", "features.i2p:", "features.geoip:", "checks.database:", "checks.cache:", "checks.disk:", "checks.scheduler:", "stats.requests_total:", "stats.requests_24h:", "stats.active_connections:", "db_type:", "db_locality:"}
@@ -82,7 +81,7 @@ func TestHealthTextFormatsKeepMachineAndFrontendLayoutsSeparate(t *testing.T) {
 	if strings.Contains(frontendText, "project.name:") || strings.Contains(frontendText, "uptime: 1d 1h") || !strings.Contains(frontendText, "1 day 1 hour") {
 		t.Fatalf("frontend text is not the localized human layout: %q", frontendText)
 	}
-	if !strings.Contains(apiText, "degraded_reasons: config_conflict") || !strings.Contains(frontendText, "Configuration issues") {
+	if !strings.Contains(apiText, "degraded_reasons: server_token_invalid") || !strings.Contains(frontendText, "Configuration issues") {
 		t.Fatalf("health text omitted degraded reasons: api=%q frontend=%q", apiText, frontendText)
 	}
 }
@@ -126,20 +125,6 @@ func TestCacheFallbackIsReportedWithoutDegradingCoreHealth(t *testing.T) {
 	}
 	if response.Status == "degraded" {
 		t.Fatal("cache fallback degraded core health")
-	}
-}
-
-func TestMigrationFailureDegradesHealthWithReason(t *testing.T) {
-	s := newTestServer(t)
-	s.degradedReasons = []string{"config_migration_failed"}
-	s.healthStore = nil
-	s.db = &sql.DB{}
-	response := s.buildHealthResponse()
-	if response.Status != "degraded" {
-		t.Fatalf("health status = %q, want degraded", response.Status)
-	}
-	if len(response.DegradedReasons) != 1 || response.DegradedReasons[0] != "config_migration_failed" {
-		t.Fatalf("degraded reasons = %#v", response.DegradedReasons)
 	}
 }
 

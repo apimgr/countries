@@ -192,7 +192,6 @@
   "health.status.degraded": "性能下降",
   "health.degraded_reasons_title": "配置问题",
   "health.degraded_reasons.config_conflict": "旧配置值存在冲突",
-  "health.degraded_reasons.config_migration_failed": "无法迁移旧配置值",
   "health.status.restart_required": "需要重启",
   "health.status.unhealthy": "系统异常",
   "health.status.maintenance": "正在维护",

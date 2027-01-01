@@ -20,7 +20,7 @@ func TestReadYAMLConfigSourcesOrderFilterAndPermissions(t *testing.T) {
 	}
 	files := map[string]string{
 		"server.yml":      "server:\n  port: 64001\n",
-		"10-web.yaml":     "web:\n  title: first\n",
+		"10-web.yml":      "web:\n  title: first\n",
 		"20-pages.yml":    "server:\n  pages:\n    enabled: true\n",
 		".hidden.yml":     "web:\n  title: hidden\n",
 		"30-backup.yml~":  "web:\n  title: backup\n",
@@ -48,7 +48,7 @@ func TestReadYAMLConfigSourcesOrderFilterAndPermissions(t *testing.T) {
 	}
 	want := []string{
 		configPath,
-		filepath.Join(dropInDirectory, "10-web.yaml"),
+		filepath.Join(dropInDirectory, "10-web.yml"),
 		filepath.Join(dropInDirectory, "20-pages.yml"),
 		filepath.Join(directory, "secrets.yml"),
 	}
@@ -102,7 +102,7 @@ func TestReadYAMLConfigSourcesReadsSymlinksWithoutChangingTargets(t *testing.T) 
 	if err := os.Symlink(insideTarget, filepath.Join(dropInDirectory, "10-inside.yml")); err != nil {
 		t.Skipf("symlinks are unavailable: %v", err)
 	}
-	if err := os.Symlink(outsideTarget, filepath.Join(dropInDirectory, "20-outside.yaml")); err != nil {
+	if err := os.Symlink(outsideTarget, filepath.Join(dropInDirectory, "20-outside.yml")); err != nil {
 		t.Skipf("symlinks are unavailable: %v", err)
 	}
 	if err := os.Symlink(unsafeTarget, filepath.Join(dropInDirectory, "30-unsafe.yml")); err != nil {
@@ -111,7 +111,7 @@ func TestReadYAMLConfigSourcesReadsSymlinksWithoutChangingTargets(t *testing.T) 
 
 	sources, issues := readYAMLConfigSources(configPath)
 	insideLink := filepath.Join(dropInDirectory, "10-inside.yml")
-	outsideLink := filepath.Join(dropInDirectory, "20-outside.yaml")
+	outsideLink := filepath.Join(dropInDirectory, "20-outside.yml")
 	unsafeLink := filepath.Join(dropInDirectory, "30-unsafe.yml")
 	if len(sources) != 3 || sources[0].Path != insideLink || sources[1].Path != outsideLink || sources[2].Path != unsafeLink || sources[2].Err == nil {
 		t.Fatalf("drop-in sources = %+v, want readable symlinks %s and %s plus a rejected unsafe target %s", sources, insideLink, outsideLink, unsafeLink)
@@ -154,32 +154,10 @@ func TestMergeYAMLConfigNodes(t *testing.T) {
 }
 
 func TestNormalizeCanonicalConfigSections(t *testing.T) {
-	canonical := parseYAMLConfigTestNode(t, "server:\n  port: 64510\ndb:\n  driver: postgres\nnotify:\n  email:\n    smtp_host: mail.example.test\n    smtp_port: 587\n    from_email: sender@example.test\nlog:\n  access:\n    type: json\n")
+	canonical := parseYAMLConfigTestNode(t, "server:\n  port: 64510\ndb:\n  driver: postgres\nnotify:\n  email:\n    smtp:\n      host: mail.example.test\n      port: 587\n    from:\n      address: sender@example.test\nlogging:\n  access_log:\n    format: json\n")
 	normalized := normalizeYAMLConfigSource(canonical)
-	if mappingNodeValueAtPath(normalized, "server.port").Value != "64510" || mappingNodeValueAtPath(normalized, "server.database.driver").Value != "postgres" || mappingNodeValueAtPath(normalized, "server.notifications.email.smtp.host").Value != "mail.example.test" || mappingNodeValueAtPath(normalized, "server.notifications.email.smtp.port").Value != "587" || mappingNodeValueAtPath(normalized, "server.notifications.email.from.email").Value != "sender@example.test" || mappingNodeValueAtPath(normalized, "server.logs.access.type").Value != "json" {
+	if mappingNodeValueAtPath(normalized, "server.port").Value != "64510" || mappingNodeValueAtPath(normalized, "server.database.driver").Value != "postgres" || mappingNodeValueAtPath(normalized, "server.notifications.email.smtp.host").Value != "mail.example.test" || mappingNodeValueAtPath(normalized, "server.notifications.email.smtp.port").Value != "587" || mappingNodeValueAtPath(normalized, "server.notifications.email.from.address").Value != "sender@example.test" || mappingNodeValueAtPath(normalized, "server.logs.access.format").Value != "json" {
 		t.Fatalf("canonical config did not normalize to runtime shape: %#v", normalized)
-	}
-}
-
-func TestMigrateGeneralServerSectionsToCanonicalLayout(t *testing.T) {
-	legacy := parseYAMLConfigTestNode(t, "server:\n  port: 64511\n  database:\n    driver: postgres\n  notifications:\n    email:\n      smtp:\n        host: mail.example.test\n        port: 587\n      from:\n        email: sender@example.test\n  logs:\n    access:\n      filename: access.log\n      format: json\n")
-	applyLegacyConfigMigrations(legacy)
-	if mappingNodeValueAtPath(legacy, "server.port").Value != "64511" || mappingNodeValueAtPath(legacy, "db.driver").Value != "postgres" || mappingNodeValueAtPath(legacy, "notify.email.smtp_host").Value != "mail.example.test" || mappingNodeValueAtPath(legacy, "notify.email.smtp_port").Value != "587" || mappingNodeValueAtPath(legacy, "notify.email.from_email").Value != "sender@example.test" || mappingNodeValueAtPath(legacy, "log.access.file").Value != "access.log" || mappingNodeValueAtPath(legacy, "log.access.type").Value != "json" {
-		t.Fatalf("legacy sections did not migrate to canonical layout: %#v", legacy)
-	}
-	if mappingNodeValueAtPath(legacy, "server.database") != nil || mappingNodeValueAtPath(legacy, "server.notifications") != nil || mappingNodeValueAtPath(legacy, "server.logs") != nil {
-		t.Fatalf("legacy server sections remain after migration: %#v", legacy)
-	}
-}
-
-func TestMigrateTrustedProxyAliasesToCanonicalKeys(t *testing.T) {
-	legacy := parseYAMLConfigTestNode(t, "server:\n  trusted_proxies:\n    additional: [192.0.2.10]\n    client_ip_header: X-Real-IP\n")
-	applyLegacyConfigMigrations(legacy)
-	if got := mappingNodeValueAtPath(legacy, "proxy.trusted"); got == nil || got.Kind != yaml.SequenceNode || len(got.Content) != 1 || got.Content[0].Value != "192.0.2.10" {
-		t.Fatalf("migrated trusted proxies = %#v, want [192.0.2.10]", got)
-	}
-	if got := mappingNodeValueAtPath(legacy, "proxy.ip_header"); got == nil || got.Value != "X-Real-IP" {
-		t.Fatalf("migrated client IP header = %#v, want X-Real-IP", got)
 	}
 }
 
@@ -216,7 +194,7 @@ func TestReadYAMLConfigSourcesKeepsParseErrorSourceIdentity(t *testing.T) {
 func TestLoadDropInInvalidScalarFallsBackToLowerSource(t *testing.T) {
 	directory := testutil.TempDir(t)
 	configPath := filepath.Join(directory, "server.yml")
-	base := "server:\n  rate_limit:\n    read:\n      requests: 123\n    write:\n      requests: 12\n"
+	base := "limit:\n  read:\n    requests: 123\n  write:\n    requests: 12\n"
 	if err := os.WriteFile(configPath, []byte(base), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +203,7 @@ func TestLoadDropInInvalidScalarFallsBackToLowerSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	dropIn := filepath.Join(dropInDirectory, "20-read.yml")
-	if err := os.WriteFile(dropIn, []byte("server:\n  rate_limit:\n    read:\n      requests: invalid\n    write:\n      requests: 7\n"), 0o600); err != nil {
+	if err := os.WriteFile(dropIn, []byte("limit:\n  read:\n    requests: invalid\n  write:\n    requests: 7\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

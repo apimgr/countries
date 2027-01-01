@@ -163,7 +163,6 @@ func New(countriesService *countries.Service, cfg *config.Config, address, port,
 		countriesService:     countriesService,
 		config:               cfg,
 		timeZone:             configuredTimeZone(),
-		degradedReasons:      config.ConfigMigrationDegradedReasons(),
 		dataDir:              paths.GetDataDir("countries"),
 		version:              version,
 		buildDate:            buildDate,
@@ -176,11 +175,7 @@ func New(countriesService *countries.Service, cfg *config.Config, address, port,
 		floodRequests:        make(map[string][]requestFloodHit),
 	}
 	if database.IsSchemaDegraded(db) {
-		s.degradedReasons = append(s.degradedReasons, "database_schema_migration_failed")
-		s.SetStartupMaintenance(true)
-	}
-	if database.IsSchemaDegraded(db) {
-		s.degradedReasons = append(s.degradedReasons, "database_schema_migration_failed")
+		s.degradedReasons = append(s.degradedReasons, "database_schema_failed")
 		s.SetStartupMaintenance(true)
 	}
 	if db != nil {

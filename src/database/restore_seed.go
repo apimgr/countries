@@ -74,7 +74,7 @@ func SeedRemoteIfEmpty(ctx context.Context, remote *sql.DB, sqlitePath string) (
 	}
 	local, err := Open(sqlitePath)
 	if err != nil {
-		return false, fmt.Errorf("migrate restored SQLite database before remote seeding: %w", err)
+		return false, fmt.Errorf("open restored SQLite database before remote seeding: %w", err)
 	}
 	defer func() {
 		if err := Close(local); resultErr == nil && err != nil {

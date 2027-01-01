@@ -26,14 +26,7 @@ type StartupSettings struct {
 func PeekStartupSettings(serverConfigPath string) StartupSettings {
 	settings := StartupSettings{PIDFile: true}
 	sources := make([]yamlConfigSource, 0)
-	startupConfigPath := serverConfigPath
-	if _, err := os.Stat(startupConfigPath); os.IsNotExist(err) && filepath.Ext(startupConfigPath) == ".yml" {
-		legacyPath := strings.TrimSuffix(startupConfigPath, ".yml") + ".yaml"
-		if _, legacyErr := os.Stat(legacyPath); legacyErr == nil {
-			startupConfigPath = legacyPath
-		}
-	}
-	appendStartupYAMLConfigSource(&sources, startupConfigPath, startupConfigPath)
+	appendStartupYAMLConfigSource(&sources, serverConfigPath, serverConfigPath)
 
 	dropInDirectory := filepath.Join(filepath.Dir(serverConfigPath), "server.d")
 	if info, err := os.Stat(dropInDirectory); err == nil && info.IsDir() {
@@ -68,12 +61,6 @@ func PeekStartupSettings(serverConfigPath string) StartupSettings {
 		if dir := yamlConfigMappingValues(backup)["dir"]; dir != nil && dir.Kind == yaml.ScalarNode && dir.Tag != "!!null" {
 			backupDir = strings.TrimSpace(dir.Value)
 		}
-		if backupDir == "" {
-			legacyBackup := values["backup"]
-			if dir := yamlConfigMappingValues(legacyBackup)["dir"]; dir != nil && dir.Kind == yaml.ScalarNode && dir.Tag != "!!null" {
-				backupDir = strings.TrimSpace(dir.Value)
-			}
-		}
 		if backupDir != "" {
 			settings.BackupDir = backupDir
 		}
@@ -88,7 +75,7 @@ func PeekStartupSettings(serverConfigPath string) StartupSettings {
 				settings.Daemonize = enabled
 			}
 		}
-		if value := values["pidfile"]; value != nil && value.Kind == yaml.ScalarNode && value.Tag != "!!null" {
+		if value := values["pid_file"]; value != nil && value.Kind == yaml.ScalarNode && value.Tag != "!!null" {
 			if enabled, err := ParseBool(value.Value, true); err == nil {
 				settings.PIDFile = enabled
 			}
@@ -106,19 +93,15 @@ func PrepareStartupConfig(serverConfigPath string) error {
 			return err
 		}
 	}
-	startupConfigPath := serverConfigPath
-	if _, err := os.Stat(startupConfigPath); os.IsNotExist(err) && filepath.Ext(startupConfigPath) == ".yml" {
-		legacyPath := strings.TrimSuffix(startupConfigPath, ".yml") + ".yaml"
-		if _, legacyErr := os.Stat(legacyPath); legacyErr == nil {
-			startupConfigPath = legacyPath
-		}
-	}
 	type startupConfigFile struct {
 		path     string
 		source   string
 		readOnly bool
 	}
-	paths := []startupConfigFile{{path: startupConfigPath, source: startupConfigPath}}
+	paths := []startupConfigFile{
+		{path: serverConfigPath, source: serverConfigPath},
+		{path: filepath.Join(filepath.Dir(serverConfigPath), "secrets.yml"), source: filepath.Join(filepath.Dir(serverConfigPath), "secrets.yml")},
+	}
 	if hasDropIns {
 		entries, err := os.ReadDir(dropInDirectory)
 		if err != nil {

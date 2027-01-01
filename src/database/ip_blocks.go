@@ -28,43 +28,6 @@ type IPBlock struct {
 	AutoBlocked  bool       `json:"auto_blocked"`
 }
 
-func ensureIPBlockColumns(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `PRAGMA table_info(ip_blocks)`)
-	if err != nil {
-		return err
-	}
-	columns := make(map[string]bool)
-	for rows.Next() {
-		var ordinal, notNull, primaryKey int
-		var name, columnType string
-		var defaultValue sql.NullString
-		if err := rows.Scan(&ordinal, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		columns[name] = true
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	for name, statement := range map[string]string{
-		"cidr":          `ALTER TABLE ip_blocks ADD COLUMN cidr TEXT NOT NULL DEFAULT ''`,
-		"offense_count": `ALTER TABLE ip_blocks ADD COLUMN offense_count INTEGER NOT NULL DEFAULT 1`,
-		"auto_blocked":  `ALTER TABLE ip_blocks ADD COLUMN auto_blocked BOOLEAN NOT NULL DEFAULT TRUE`,
-	} {
-		if !columns[name] {
-			if err := addColumn(ctx, db, statement); err != nil {
-				return fmt.Errorf("add %s column: %w", name, err)
-			}
-		}
-	}
-	return nil
-}
-
 // ReleaseAllowlistedIPBlocks removes active automatic blocks covered by trusted prefixes.
 func ReleaseAllowlistedIPBlocks(ctx context.Context, db *sql.DB, values []string) ([]string, error) {
 	if db == nil || len(values) == 0 {

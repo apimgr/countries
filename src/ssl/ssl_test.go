@@ -372,7 +372,7 @@ func TestValidateChallengeConfiguration(t *testing.T) {
 		{name: "missing certificate directory", config: LetsEncryptConfig{Enabled: true, Email: "ops@example.test"}, wantErrText: "certificate directory"},
 		{name: "invalid email", certPath: testutil.TempDir(t), config: LetsEncryptConfig{Enabled: true, Email: "not-an-email"}, wantErrText: "valid email"},
 		{name: "unsupported challenge", certPath: testutil.TempDir(t), config: LetsEncryptConfig{Enabled: true, Email: "ops@example.test", Challenge: "dns-02"}, wantErrText: "unsupported ACME challenge"},
-		{name: "missing DNS provider", certPath: testutil.TempDir(t), config: LetsEncryptConfig{Enabled: true, Email: "ops@example.test", Challenge: "dns-01"}, wantErrText: "dns_provider is required"},
+		{name: "missing DNS provider", certPath: testutil.TempDir(t), config: LetsEncryptConfig{Enabled: true, Email: "ops@example.test", Challenge: "dns-01"}, wantErrText: "dns.provider is required"},
 		{name: "missing RFC2136 nameserver", certPath: testutil.TempDir(t), config: LetsEncryptConfig{Enabled: true, Email: "ops@example.test", Challenge: "dns-01", DNSProviderType: "rfc2136", DNSCredentials: map[string]string{"DNSUPDATE_TSIG_SECRET": "private-secret"}}, wantErrText: "DNSUPDATE_NAMESERVER"},
 		{name: "valid unsigned RFC2136 configuration", certPath: testutil.TempDir(t), config: LetsEncryptConfig{Enabled: true, Email: "ops@example.test", Challenge: "dns-01", DNSProviderType: "rfc2136", DNSCredentials: map[string]string{"DNSUPDATE_NAMESERVER": "127.0.0.1:53"}}},
 	}
